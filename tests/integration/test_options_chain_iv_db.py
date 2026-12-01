@@ -142,3 +142,30 @@ def test_a_ticker_no_longer_computed_loses_its_rows(db, clean):
     assert _count(db, "chain_iv", "WHERE ticker = '^SPX'") == 0
     assert _loads(db)[("^SPX", DAY)][1] == 0
     assert _count(db, iv.EXPIRIES_TABLE, "WHERE ticker = '^SPX' AND rejection_reason = 'unknown_root'") > 0
+
+
+def test_a_holiday_snapshot_is_compared_with_the_previous_session(db, clean):
+    # Thanksgiving (2026-11-26) holds the 2026-11-25 session's quotes: unchanged
+    # from the 2026-11-25 snapshot, yet not stale (#34).
+    before, session, holiday = DAY - datetime.timedelta(days=1), DAY, DAY + datetime.timedelta(days=1)
+    traded = pd.Timestamp("2026-11-25T18:00Z")  # during the 2026-11-25 session
+    for day in (before, session, holiday):
+        chain = spx_chain().assign(date=day)
+        chain["contract_symbol"] = None
+        chain["last_trade_date"] = traded
+        for column in ("last_price", "implied_volatility"):
+            chain[column] = None
+        chain["volume"] = 0
+        chain["open_interest"] = 0
+        source = _Chain()
+        db.ensure_table(source.table, source.write_mode, companions=source.ensure_companions)
+        db.write(source.table, chain, source.write_mode, after_write=source.after_write)
+
+    with db.connect() as conn:
+        on_session = iv.load_inputs(conn, session, SCHEMA).stale
+        on_holiday = iv.load_inputs(conn, holiday, SCHEMA).stale
+    # Traded since the 2026-11-24 close: not stale on the session...
+    assert not on_session.any()
+    # ...nor on the holiday, which is compared with 2026-11-24 too, not with
+    # the identical 2026-11-25 snapshot (whose close came after the trade).
+    assert not on_holiday.any()

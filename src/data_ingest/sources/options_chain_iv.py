@@ -79,7 +79,7 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -512,16 +512,22 @@ def _chain(conn: psycopg.Connection, schema: str, day: date) -> pd.DataFrame:
     )
 
 
-def _stale(conn: psycopg.Connection, schema: str, day: date, chain: pd.DataFrame) -> np.ndarray:
-    """Per quote of `chain`: the same bid and ask as in the ticker's previous
-    snapshot, and no trade since that snapshot's session closed. Unknown, so
-    False, where the last trade time is not stored."""
+def _stale(conn: psycopg.Connection, schema: str, session: date, chain: pd.DataFrame) -> np.ndarray:
+    """Per quote of `chain`, whose quotes are from `session`: the same bid and
+    ask as in the ticker's snapshot of a previous session, and no trade since
+    that snapshot's session closed. Unknown, so False, where the last trade
+    time is not stored.
+
+    A snapshot dated `d` holds the quotes of the last session on or before
+    `d`, so one dated on or after `session` (a holiday's, or a weekend's) is
+    of the same session and is skipped: its quotes being unchanged is no
+    evidence that they stopped refreshing (#34)."""
     previous = _read(
         conn,
         sql.SQL(
             "SELECT DISTINCT ON (ticker) ticker, date FROM {}.{} WHERE date < %s ORDER BY ticker, date DESC"
         ).format(sql.Identifier(schema), sql.Identifier(SNAPSHOT_REGISTRY)),
-        (day,),
+        (session,),
     )
     if previous.empty or chain["last_trade_date"].isna().all():
         return np.zeros(len(chain), dtype=bool)
@@ -661,7 +667,7 @@ def load_inputs(conn: psycopg.Connection, day: date, schema: str = "options") ->
     inputs = DayInputs(day=day, chain=chain, stale=np.zeros(len(chain), dtype=bool), valuation=valuation)
     if chain.empty:
         return inputs
-    inputs.stale = _stale(conn, schema, day, chain)
+    inputs.stale = _stale(conn, schema, inputs.session, chain)
     american_tickers = [t for t in sorted(chain["ticker"].unique()) if t not in EUROPEAN_UNDERLYING]
     underlyings = sorted({u for u, _ in EUROPEAN_UNDERLYING.values()})
     inputs.closes = _closes(conn, american_tickers + underlyings, inputs.session)
