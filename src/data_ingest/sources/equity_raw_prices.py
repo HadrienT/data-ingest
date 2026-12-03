@@ -36,8 +36,9 @@ class EquityRawPrices(Source):
     name = "equity-raw-prices"
     description = "Daily bars as quoted, unadjusted for splits and dividends: S&P 500, ETFs, S&P 500 TR (yfinance)"
     write_mode = WriteMode.UPSERT
-    # After sp500-prices, well after the 16:00 New York close.
-    schedule = "15 22 * * 1-5"
+    # Runs with sp500-prices, on its schedule (see `_yahoo_daily`).
+    schedule = "0 22 * * 1-5"
+    batch = raw.BATCH
     lookback_days = 5
     catch_up_on = "date"
 

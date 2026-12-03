@@ -91,7 +91,9 @@ class MySource(Source):
 ```
 
 Drop it in `src/data_ingest/sources/`. The registry finds it by import, and
-Airflow generates its DAG on the next scan; it starts paused. `schema` is the
+Airflow generates its DAG on the next scan; it starts paused. Sources that
+read the same upstream can share a `batch`: one DAG runs them together, in one
+process, so the shared download is made once (see `docs/sources.md`). `schema` is the
 domain the data belongs to (`prices`, `macro`, `fundamentals`, `documents`), so
 related sources sit together in one database and can still be joined across
 domains.

@@ -1,4 +1,5 @@
-"""One Airflow DAG per registered source, generated from the registry.
+"""One Airflow DAG per registered source, or per batch of sources,
+generated from the registry.
 
 Adding a source is still just a new file in `data_ingest/sources/` — nothing
 here has to be hand-updated, the same "no list to keep in sync" reasoning
@@ -15,6 +16,12 @@ is scheduled on its inputs' Assets, so it runs once all of them have run
 since its last run. A day an input fails, it waits for that input's next
 success, and its own routine window then covers the days in between.
 
+Sources sharing a `batch` (`Source.batch`) have one DAG, named after the
+batch, whose one task runs them one after the other in one process: what
+they download from the same upstream is downloaded once. The task runs every
+source of the batch even when one fails, then fails if any did, and
+publishes every source's Asset when none did.
+
 `retries`/`retry_delay`/`execution_timeout` carry over what the old
 `data-ingest@.service` systemd unit did (`StartLimitBurst=3`,
 `RestartSec=120`, `TimeoutStartSec=1800`).
@@ -22,6 +29,7 @@ success, and its own routine window then covers the days in between.
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 import pendulum
@@ -31,7 +39,9 @@ from data_ingest.config import dsn
 from data_ingest.core.database import Database
 from data_ingest.core.runner import routine_window, run_source
 from data_ingest.core.source import Window
-from data_ingest.registry import all_sources, get_source
+from data_ingest.registry import dag_units, get_source
+
+logger = logging.getLogger("data_ingest")
 
 DEFAULT_ARGS = {
     "retries": 3,
@@ -62,23 +72,46 @@ def schedule_of(source):
     return source.schedule
 
 
-def _build_dag(source_name: str) -> DAG:
-    """One DAG for one source. The source is re-resolved by name inside the
-    task body (via `get_source`, the same lookup the CLI uses) rather than
-    closed over at build time, since the task runs later, in a fresh process.
+def run_unit(source_names, full: bool) -> int:
+    """Runs the sources in order, each in its window; raises once all have
+    run if any failed."""
+    db = Database(dsn())
+    written, failed = 0, []
+    for name in source_names:
+        src = get_source(name)
+        window = Window.everything() if full else routine_window(db, src)
+        try:
+            written += run_source(db, src, window)
+        except Exception:
+            if len(source_names) == 1:
+                raise
+            logger.exception("[%s] run failed", name)
+            failed.append(name)
+    if failed:
+        raise RuntimeError(f"failed: {', '.join(failed)}")
+    return written
+
+
+def _build_dag(unit: str, source_names) -> DAG:
+    """One DAG for one source or batch. The sources are re-resolved by name
+    inside the task body (via `get_source`, the same lookup the CLI uses)
+    rather than closed over at build time, since the task runs later, in a
+    fresh process.
     """
-    source = get_source(source_name)
-    dag_id = f"ingest_{source_name.replace('-', '_')}"
+    sources = [get_source(name) for name in source_names]
+    first = sources[0]
+    dag_id = f"ingest_{unit.replace('-', '_')}"
+    description = first.description if len(sources) == 1 else f"Ingest {', '.join(source_names)}"
 
     with DAG(
         dag_id=dag_id,
-        description=source.description or f"Ingest {source_name}",
-        schedule=schedule_of(source),
-        start_date=start_date(source),
+        description=description or f"Ingest {unit}",
+        schedule=schedule_of(first),
+        start_date=start_date(first),
         catchup=False,
         max_active_runs=1,
         default_args=DEFAULT_ARGS,
-        tags=["data-ingest", source.table.schema],
+        tags=["data-ingest", *sorted({s.table.schema for s in sources})],
         params={"full": Param(False, type="boolean", title="Backfill the entire history")},
     ) as dag:
 
@@ -86,18 +119,15 @@ def _build_dag(source_name: str) -> DAG:
         # DAG run's resolved params dict when a parameter is named `params`,
         # so `full` arrives as a native bool from the "Trigger DAG w/ config"
         # form — no Jinja templating of a CLI flag through a shell string.
-        @task(task_id="run", outlets=[asset(source_name)])
+        @task(task_id="run", outlets=[asset(name) for name in source_names])
         def run(params: dict) -> int:
-            db = Database(dsn())
-            src = get_source(source_name)
-            window = Window.everything() if params.get("full") else routine_window(db, src)
-            return run_source(db, src, window)
+            return run_unit(source_names, bool(params.get("full")))
 
         run()
 
     return dag
 
 
-for _source in all_sources():
-    _dag = _build_dag(_source.name)
+for _unit, _members in dag_units():
+    _dag = _build_dag(_unit, [s.name for s in _members])
     globals()[_dag.dag_id] = _dag

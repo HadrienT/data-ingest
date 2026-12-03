@@ -18,7 +18,6 @@ their forward comes from their own put-call parity, not from a yield.
 from __future__ import annotations
 
 import logging
-import time
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -27,12 +26,10 @@ import yfinance as yf
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
+from ._yfinance_common import retry
 from .options_chain import DEFAULT_TICKERS, is_index
 
 logger = logging.getLogger("data_ingest.dividend_yields")
-
-MAX_RETRIES = 3
-RETRY_BACKOFF_SECONDS = 1.5
 
 
 class DividendYields(Source):
@@ -80,22 +77,21 @@ def _fetch_one_yield(ticker: str) -> Optional[float]:
     not 7.4 or 0.74), unlike fast_info, which doesn't even carry a dividend
     yield field in current yfinance versions (silently returns None there,
     not an error -- caught once by actually running this against live data
-    before trusting it)."""
-    last_error: Optional[Exception] = None
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            info = yf.Ticker(ticker).info
-            dy = info.get("trailingAnnualDividendYield")
-            if dy is None:
-                return 0.0
-            dy = float(dy)
-            if not (0.0 <= dy <= _MAX_PLAUSIBLE_YIELD):
-                logger.warning("dividend-yields: implausible yield %.4f for %s, treating as 0", dy, ticker)
-                return 0.0
-            return dy
-        except Exception as exc:
-            last_error = exc
-            logger.warning("dividend-yields: attempt %d for %s failed: %s", attempt, ticker, exc)
-            time.sleep(RETRY_BACKOFF_SECONDS * attempt)
-    logger.error("dividend-yields: giving up on %s: %s", ticker, last_error)
-    return None
+    before trusting it).
+
+    None, so no row, when Yahoo gives no value or an implausible one: a
+    missing yield is not a zero one, and the consumer (options-chain-iv)
+    falls back on the ticker's latest stored row rather than on no
+    dividend at all."""
+    info = retry(lambda: yf.Ticker(ticker).info, f"dividend-yields: {ticker}")
+    if info is None:
+        return None
+    dy = info.get("trailingAnnualDividendYield")
+    if dy is None:
+        logger.warning("dividend-yields: no trailing yield for %s, no row stored", ticker)
+        return None
+    dy = float(dy)
+    if not (0.0 <= dy <= _MAX_PLAUSIBLE_YIELD):
+        logger.warning("dividend-yields: implausible yield %.4f for %s, no row stored", dy, ticker)
+        return None
+    return dy

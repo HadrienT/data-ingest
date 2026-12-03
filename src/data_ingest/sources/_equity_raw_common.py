@@ -64,20 +64,20 @@ ones that died, so a backtest on single stocks keeps a survivorship bias.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from typing import List, Tuple
 
 import numpy as np
 import pandas as pd
 
+from . import _yahoo_daily
 from ._constituents import sp500_priced
-from ._yfinance_common import download_daily_ohlcv
+from ._yfinance_common import download_daily_ohlcv  # noqa: F401  (scripts/verify_raw_prices.py, tests)
 from ..core.source import Window
 
 logger = logging.getLogger("data_ingest.equity_raw")
 
 HISTORY_START = "2000-01-01"
+BATCH = _yahoo_daily.BATCH
 
 #: Broad and sector funds. An index fund is never delisted for having done
 #: badly, so a backtest on these has no survivorship bias.
@@ -108,23 +108,17 @@ def window_start(window: Window) -> str:
     return window.start.isoformat()
 
 
-@lru_cache(maxsize=2)
-def _download(start: str, today: str) -> pd.DataFrame:
-    end = (datetime.fromisoformat(today) + timedelta(days=1)).date().isoformat()
-    tickers = universe()
-    logger.info("Fetching %s tickers with their dividends and splits from %s", len(tickers), start)
-    return download_daily_ohlcv(tickers, start, end, actions=True)
-
-
 def download(window: Window) -> pd.DataFrame:
-    """Yahoo's rows from the window's start **to today**, whatever its end
-    (see the module docstring), with the split factor `F` of each day.
+    """Yahoo's rows of `universe()` from the window's start **to today**,
+    whatever its end (see the module docstring), with the split factor `F`
+    of each day.
 
-    Cached for the process: `ingest run` over the three sources downloads
-    once. The three DAGs each download their own.
-    """
-    today = datetime.now(timezone.utc).date().isoformat()
-    return with_split_factor(_download(window_start(window), today))
+    Out of the download the US daily batch shares (`_yahoo_daily`): the
+    three sources and sp500-prices make one request a day."""
+    frame = _yahoo_daily.download(window_start(window))
+    if not frame.empty:
+        frame = frame[frame["Ticker"].isin(universe())]
+    return with_split_factor(frame)
 
 
 def with_split_factor(frame: pd.DataFrame) -> pd.DataFrame:

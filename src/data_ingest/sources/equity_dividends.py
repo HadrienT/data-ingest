@@ -26,7 +26,9 @@ class EquityDividends(Source):
     name = "equity-dividends"
     description = "Cash dividends by ex-date, per share as counted that day: S&P 500 and ETFs (yfinance)"
     write_mode = WriteMode.UPSERT
-    schedule = "20 22 * * 1-5"
+    # Runs with sp500-prices, on its schedule (see `_yahoo_daily`).
+    schedule = "0 22 * * 1-5"
+    batch = raw.BATCH
     lookback_days = 30
     catch_up_on = "ex_date"
 

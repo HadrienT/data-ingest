@@ -5,7 +5,7 @@ consumer needs to know about each one.
 
 | Source | Table | Write mode | Schedule (cron, UTC unless said) |
 |---|---|---|---|
-| `sp500-prices` | `prices.sp500_daily` | upsert | `0 22 * * 1-5` |
+| `sp500-prices` | `prices.sp500_daily` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `commodity-prices` | `prices.commodity_daily` | upsert | `30 23 * * 1-5` |
 | `fred-macro` | `macro.fred_series` | versioned | `0 23 * * 1-5` |
 | `fx-rates` | `fx.daily_rates` | upsert | `0 23 * * 1-5` |
@@ -22,9 +22,9 @@ consumer needs to know about each one.
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
 | `dtcc-fx-options` | `fx.dtcc_options` | upsert | `40 5 * * *` |
 | `rating-default-rates` | `credit.rating_default_rates` | upsert | `0 7 2 * *` |
-| `equity-raw-prices` | `prices.raw_daily` | upsert | `15 22 * * 1-5` |
-| `equity-dividends` | `prices.dividends` | upsert | `20 22 * * 1-5` |
-| `equity-splits` | `prices.splits` | upsert | `25 22 * * 1-5` |
+| `equity-raw-prices` | `prices.raw_daily` | upsert | `0 22 * * 1-5`, batch `us-daily` |
+| `equity-dividends` | `prices.dividends` | upsert | `0 22 * * 1-5`, batch `us-daily` |
+| `equity-splits` | `prices.splits` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `sp500-membership` | `prices.sp500_membership` | upsert | `10 6 * * 1` |
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
@@ -43,6 +43,19 @@ between the par yields and the T-Bills it carries everything
 for sources of their own). The yfinance price sources store Yahoo's "Close":
 restated for splits, **not adjusted for dividends**, and no row at all for a
 day without a quote.
+
+**One download for four sources.** `sp500-prices`, `equity-raw-prices`,
+`equity-dividends` and `equity-splits` read the same Yahoo bars. They form
+the batch `us-daily` (`Source.batch`): one Airflow DAG, `ingest_us_daily`,
+whose one task runs the four in one process, from one download a day of the
+union of their universes, 30 days back with the dividends and splits
+(`_yahoo_daily.py`). Each source still writes its own table and publishes
+its own Asset. The task runs all four even when one fails, then fails.
+
+**Fewer requests to Yahoo.** Every yfinance source retries through one
+helper (`retry` in `_yfinance_common.py`). A download asks again, after a
+pause, for the tickers a rate limit left empty inside an otherwise
+successful request; the run's log names those still missing.
 
 `options-chain-snapshot` is different from the other yfinance sources in one
 important way: yfinance only ever exposes the *current* option chain, never a
@@ -283,7 +296,9 @@ values, to be fixed by WP 31's literature review (lot L0).
 from `options_chain.py`, not a second list; `^SPX` and `^XSP` take their
 forward from their own parity) because it exists to serve the same
 consumer: Dupire needs a dividend yield to build a forward, and
-`sp500-prices` doesn't carry one.
+`sp500-prices` doesn't carry one. A ticker Yahoo gives no yield for, or an
+implausible one (above 20 %), has no row that day rather than a zero: a
+consumer reads the ticker's latest stored yield.
 
 `ecb-fx` stores the ECB's euro reference rates for every currency it
 publishes, daily since 1999: `value` is the number of units of `currency` per
