@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from .core.source import Source
 from . import sources as sources_package
@@ -40,6 +40,22 @@ def _discover() -> Dict[str, Source]:
 
 def all_sources() -> List[Source]:
     return sorted(_discover().values(), key=lambda s: s.name)
+
+
+def dag_units() -> List[Tuple[str, List[Source]]]:
+    """What each Airflow DAG runs: a batch's sources together, in the order
+    their inputs need (`Source.batch`), every other source alone. Named
+    after the batch or the source."""
+    from .core.runner import run_order
+
+    units: Dict[str, List[Source]] = {}
+    for source in all_sources():
+        units.setdefault(source.batch or source.name, []).append(source)
+    for name, members in units.items():
+        if len(members) > 1 and len({(s.schedule, s.schedule_timezone, tuple(s.inputs)) for s in members}) > 1:
+            raise RuntimeError(f"The sources of batch {name!r} do not share one schedule: "
+                               + ", ".join(f"{s.name} {s.schedule!r}" for s in members))
+    return sorted(((name, run_order(members)) for name, members in units.items()), key=lambda unit: unit[0])
 
 
 def get_source(name: str) -> Source:

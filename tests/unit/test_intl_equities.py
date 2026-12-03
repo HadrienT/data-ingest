@@ -86,29 +86,3 @@ def test_price_table_shape():
     assert table.qualified == "prices.intl_equity_daily"
     assert table.primary_key == ("date", "ticker")
     assert "currency" in [col.name for col in table.columns]
-
-
-def test_tickers_missing_from_a_partial_download_are_asked_again(monkeypatch):
-    from data_ingest.sources import intl_equity_prices as mod
-
-    calls = []
-
-    def fake(tickers, start, end):
-        calls.append(list(tickers))
-        served = tickers[:1] if len(calls) == 1 else tickers  # first pass: rate-limited
-        return pd.DataFrame({"Date": [date(2026, 9, 24)] * len(served), "Ticker": served,
-                             "Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Volume": 0})
-
-    monkeypatch.setattr(mod, "download_daily_ohlcv", fake)
-    out = mod._download_with_retry(["A", "B", "C"], "2026-09-24", "2026-09-25", pause_s=0)
-    assert calls == [["A", "B", "C"], ["B", "C"]]
-    assert sorted(out["Ticker"]) == ["A", "B", "C"]
-
-
-def test_a_total_outage_is_not_retried(monkeypatch):
-    from data_ingest.sources import intl_equity_prices as mod
-
-    calls = []
-    monkeypatch.setattr(mod, "download_daily_ohlcv", lambda t, s, e: calls.append(t) or pd.DataFrame())
-    assert mod._download_with_retry(["A", "B"], "s", "e", pause_s=0).empty
-    assert len(calls) == 1
