@@ -226,8 +226,9 @@ the rows an earlier computation stored. A registered load is authoritative
 for a consumer, and an empty one would hide what it can fall back on
 (quant-modeling took SPY's surface from an empty ^SPX load, #36). Its
 expiries stay with their rejection reasons. The run logs it as an error, and
-fails when that happens on the latest day it computed, after writing every
-day.
+fails when that happens on the latest stored snapshot day, after writing
+every day. An older day stays unregistered and is recomputed by each routine
+run while it is in the lookback, without failing it.
 
 **Rejections and flags.** Quotes are never dropped silently. An expiry
 is rejected (`status`, `rejection_reason` in `chain_iv_expiries`; its quotes

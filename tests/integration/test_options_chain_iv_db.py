@@ -161,6 +161,11 @@ def test_an_unusable_ticker_fails_the_run_only_on_its_latest_day(db, clean):
     run_source(db, source, Window(start=older, end=DAY))
     assert list(_loads(db)) == [("^SPX", DAY)]
 
+    # The older day alone, recomputed (its ticker is unregistered): still no failure.
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, Window(start=older, end=DAY)) == [older]
+    run_source(db, source, Window(start=older, end=DAY))
+
     # The latest day breaks too: every day is still written, then the run fails.
     _store_snapshot(db, DAY, chain=_one_sided(spx_chain()))
     with pytest.raises(RuntimeError, match=str(DAY)):
