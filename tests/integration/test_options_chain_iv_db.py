@@ -137,11 +137,37 @@ def test_a_ticker_no_longer_computed_loses_its_rows(db, clean):
     unknown = spx[spx["root"] == "SPX"].assign(root="SPXZ")
     xsp = spx[spx["root"] == "SPX"].assign(ticker="^XSP")
     _store_snapshot(db, chain=pd.concat([unknown, xsp], ignore_index=True))
-    run_source(db, source, Window(start=DAY, end=DAY))
+    with pytest.raises(RuntimeError, match=r"\^SPX"):
+        run_source(db, source, Window(start=DAY, end=DAY))
 
     assert _count(db, "chain_iv", "WHERE ticker = '^SPX'") == 0
-    assert _loads(db)[("^SPX", DAY)][1] == 0
+    # Unusable, so unregistered: no empty load for a consumer to trust (#36).
+    assert ("^SPX", DAY) not in _loads(db)
+    assert ("^XSP", DAY) in _loads(db) and _count(db, "chain_iv", "WHERE ticker = '^XSP'") > 0
     assert _count(db, iv.EXPIRIES_TABLE, "WHERE ticker = '^SPX' AND rejection_reason = 'unknown_root'") > 0
+
+
+def _one_sided(chain):
+    """Yahoo's index chain after the CBOE close: bid = ask = 0 (#36)."""
+    return chain.assign(bid=0.0, ask=0.0)
+
+
+def test_an_unusable_ticker_fails_the_run_only_on_its_latest_day(db, clean):
+    older = DAY - datetime.timedelta(days=1)
+    _store_snapshot(db, older, chain=_one_sided(spx_chain()))
+    _store_snapshot(db, DAY)
+    source = _IV()
+    # The older day alone is broken: logged, unregistered, the run succeeds.
+    run_source(db, source, Window(start=older, end=DAY))
+    assert list(_loads(db)) == [("^SPX", DAY)]
+
+    # The latest day breaks too: every day is still written, then the run fails.
+    _store_snapshot(db, DAY, chain=_one_sided(spx_chain()))
+    with pytest.raises(RuntimeError, match=str(DAY)):
+        run_source(db, source, Window(start=older, end=DAY))
+    assert _loads(db) == {}
+    assert _count(db, "chain_iv") == 0
+    assert _count(db, iv.EXPIRIES_TABLE, f"WHERE date = '{DAY}'") > 0  # the reasons stay
 
 
 def test_a_holiday_snapshot_is_compared_with_the_previous_session(db, clean):

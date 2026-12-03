@@ -68,6 +68,11 @@ class Source(ABC):
     #: `airflow/dags/data_ingest_dags.py` generates for this source.
     schedule: str = "0 22 * * 1-5"
 
+    #: The time zone `schedule` is read in (an IANA name). UTC by default; a
+    #: source tied to a market's session can follow its clock across the
+    #: daylight-saving changes instead.
+    schedule_timezone: str = "UTC"
+
     #: How far back a routine (non-full) run should look. More than one day, so
     #: a missed run or a late upstream correction is picked up by the next one.
     lookback_days: int = 5

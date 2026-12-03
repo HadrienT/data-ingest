@@ -116,6 +116,28 @@ def test_without_a_european_chain_the_curve_falls_back_to_fred():
     assert (day.expiries["discount_source"] == "fred").all()
 
 
+def test_a_ticker_that_keeps_no_quote_is_not_registered():
+    """#36: a chain whose quotes are all one-sided (Yahoo's index options
+    after the CBOE close) keeps nothing. It must not be registered as an
+    empty load, which consumers would take as authoritative."""
+    spx = spx_chain()
+    spx[["bid", "ask"]] = 0.0
+    quotes, day = iv.compute(day_inputs(pd.concat([spx, spy_chain(expiries=(date(2027, 1, 15),))], ignore_index=True)))
+    assert day.unusable == ["^SPX"]
+    assert [load["ticker"] for load in day.loads] == ["SPY"]
+    assert set(quotes["ticker"]) == {"SPY"}
+    assert {load["curve_source"] for load in day.loads} == {"fred"}
+    spx_expiries = day.expiries[day.expiries["ticker"] == "^SPX"]
+    assert set(spx_expiries["rejection_reason"]) == {"too_few_pairs", "unknown_root"}
+
+
+def test_a_day_without_any_curve_leaves_every_ticker_unusable():
+    spx = spx_chain()
+    spx[["bid", "ask"]] = 0.0
+    _, day = iv.compute(day_inputs(spx, fred={}))
+    assert day.loads == [] and day.unusable == ["^SPX"]
+
+
 def test_an_american_ticker_without_a_close_is_rejected():
     _, day = iv.compute(day_inputs(spy_chain(expiries=(date(2027, 1, 15),)), closes={}))
     assert day.expiries.iloc[0]["rejection_reason"] == "no_spot"

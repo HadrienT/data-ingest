@@ -72,5 +72,5 @@ def test_a_source_with_inputs_runs_on_their_assets(dags):
 def test_a_source_without_inputs_keeps_its_cron_and_publishes_its_asset(dags):
     _, built, Asset = dags
     snapshot = built["ingest_options_chain_snapshot"]
-    assert snapshot.kwargs["schedule"] == "30 22 * * 1-5"
+    assert snapshot.kwargs["schedule"] == "20 16 * * 1-5"
     assert snapshot.task["outlets"] == [Asset("data-ingest/options-chain-snapshot")]

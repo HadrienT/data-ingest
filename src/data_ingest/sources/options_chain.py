@@ -135,9 +135,14 @@ class OptionsChainSnapshot(Source):
     name = "options-chain-snapshot"
     description = "Daily snapshot of the full option chain, US equities and SPX/XSP (yfinance)"
     write_mode = WriteMode.SNAPSHOT
-    # After the US close (16:00 New York), same reasoning as sp500-prices'
-    # 22:00 Paris slot: close enough behind the close without chasing DST.
-    schedule = "30 22 * * 1-5"
+    # 16:20 New York, whatever the daylight saving: after the CBOE close of
+    # the index options (16:15), before Yahoo stops quoting them. Later in
+    # the evening it serves SPX and XSP with bid = ask = 0 on ~95 % of the
+    # chain (the 17:30 New York captures of 2026-11-30 to 2026-12-02 kept 6 %
+    # two-sided, against 93 % at 16:30 on 2026-12-03), while the equity
+    # chains stay quoted (#36).
+    schedule = "20 16 * * 1-5"
+    schedule_timezone = "America/New_York"
     lookback_days = 1  # there is nothing to look back over; see module docstring
 
     table = TableSpec(
