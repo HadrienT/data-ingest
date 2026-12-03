@@ -41,6 +41,15 @@ Flags, never silent drops: a quote that fails a check is stored with a bit
 set in `flags` (see `Flag`) and its consumer decides. An expiry whose forward
 cannot be computed at all has no quote rows; `chain_iv_expiries` says why.
 
+A ticker whose raw chain is not empty but keeps no quote at all is
+**unusable** that day: it gets no row in `chain_iv_loads`, since consumers
+read a registered load as authoritative and an empty one would hide what
+they can fall back on (#36: quant-modeling took SPY's surface from an empty
+^SPX load). Its expiries stay, with their rejection reasons. It is logged as
+an error, and the run fails when the latest day it computed has one, once
+every day is written: a broken capture is noticed the day it happens, not on
+every later run that recomputes the days of its lookback.
+
 Times: `ttm` is in years, ACT/365F, from the close of the NYSE session the
 chain's quotes are from (the snapshot runs after the close; a holiday's
 snapshot holds the previous session's quotes) to the settlement: 09:30 New
@@ -196,6 +205,8 @@ class _Day:
     day: date
     expiries: pd.DataFrame
     loads: List[dict] = field(default_factory=list)
+    #: Tickers with raw quotes that day but no kept quote: not registered.
+    unusable: List[str] = field(default_factory=list)
 
 
 class OptionsChainIV(Source):
@@ -259,19 +270,21 @@ class OptionsChainIV(Source):
 
     def after_write(self, cur: psycopg.Cursor, frame: pd.DataFrame) -> None:
         """Writes the day's expiries and registry rows with its quotes. A
-        ticker the day computed no quote for loses the rows an earlier run
-        stored for it, so the three tables always describe one computation."""
+        ticker the day computed no quote for loses the rows and the registry
+        row an earlier run stored for it, so the three tables always describe
+        one computation."""
         pending = self._pending
         if pending is None:
             return
-        tickers = [load["ticker"] for load in pending.loads]
-        written = set(frame["ticker"].unique())
+        tickers = [load["ticker"] for load in pending.loads] + list(pending.unusable)
+        written = set(frame["ticker"].unique()) if "ticker" in frame else set()
         empty = [t for t in tickers if t not in written]
         if empty:
-            cur.execute(
-                sql.SQL("DELETE FROM {} WHERE date = %s AND ticker = ANY(%s)").format(self._qualified(self.table.name)),
-                (pending.day, empty),
-            )
+            for name in (self.table.name, LOADS_TABLE):
+                cur.execute(
+                    sql.SQL("DELETE FROM {} WHERE date = %s AND ticker = ANY(%s)").format(self._qualified(name)),
+                    (pending.day, empty),
+                )
         cur.execute(
             sql.SQL("DELETE FROM {} WHERE date = %s AND ticker = ANY(%s)").format(self._qualified(EXPIRIES_TABLE)),
             (pending.day, tickers),
@@ -346,6 +359,7 @@ class OptionsChainIV(Source):
         with db.connect() as conn:
             days = self.days_to_compute(conn, window)
         logger.info("%s: %d day(s) to compute", self.name, len(days))
+        unusable: Dict[date, List[str]] = {}
         for day in days:
             with db.connect() as conn:
                 quotes, pending = compute_day(conn, day, self.table.schema)
@@ -356,7 +370,27 @@ class OptionsChainIV(Source):
                 self.name, day, len(quotes), len(pending.expiries), accepted,
                 pending.loads[0]["curve_source"] if pending.loads else None,
             )
+            if pending.unusable:
+                unusable[day] = pending.unusable
+            if quotes.empty:
+                # The runner writes nothing for an empty frame: clear what an
+                # earlier computation stored for the day here, in a
+                # transaction of its own.
+                self._clear(db, quotes)
             yield quotes
+        self._pending = None
+        if days and days[-1] in unusable:
+            raise RuntimeError(
+                f"{self.name} {days[-1]}: no quote kept for {', '.join(unusable[days[-1]])} although "
+                f"the raw chain has some; left unregistered (see {self.table.schema}.{EXPIRIES_TABLE})"
+            )
+
+    def _clear(self, db, quotes: pd.DataFrame) -> None:
+        with db.connect() as conn:
+            if not _table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
+                return
+            with conn.cursor() as cur:
+                self.after_write(cur, quotes)
 
 
 # ------------------------------------------------------------------ times
@@ -739,8 +773,9 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
     if curve is None:
         curve = rates.from_fred(inputs.fred)
     if curve is None:
-        logger.warning("options-chain-iv %s: no discount curve (no European parity, no FRED): nothing computed", day)
-        return pd.DataFrame(), _Day(day, pd.DataFrame(expiry_rows, columns=[c.name for c in EXPIRY_COLUMNS]))
+        logger.error("options-chain-iv %s: no discount curve (no European parity, no FRED): nothing computed", day)
+        return pd.DataFrame(), _Day(day, pd.DataFrame(expiry_rows, columns=[c.name for c in EXPIRY_COLUMNS]),
+                                    unusable=list(tickers))
     fallback = int(Flag.RATE_FALLBACK) if curve.source == "fred" else 0
 
     # 2. European expiries, refitted at the curve's DF.
@@ -820,6 +855,16 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
     for column in EXPIRY_COLUMNS:
         if column.type == "INTEGER":
             expiries[column.name] = pd.to_numeric(expiries[column.name]).round().astype("Int64")
+    kept = set(frame["ticker"].unique()) if not frame.empty else set()
+    unusable = [t for t in tickers if t not in kept]
+    for ticker in unusable:
+        raw = chain[chain["ticker"] == ticker]
+        reasons = expiries.loc[expiries["ticker"] == ticker, "rejection_reason"].value_counts()
+        two_sided = int(((raw["bid"] > 0) & (raw["ask"] > 0)).sum())
+        logger.error(
+            "options-chain-iv %s: %s keeps no quote of its %d raw ones (%d two-sided); expiries: %s. "
+            "Not registered.", day, ticker, len(raw), two_sided, dict(reasons) or "none",
+        )
     loads = [
         {
             "ticker": ticker, "date": day, "method_version": METHOD_VERSION, "valuation_time": valuation.to_pydatetime(),
@@ -827,9 +872,9 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             "spot_date": session if (EUROPEAN_UNDERLYING.get(ticker, (ticker,))[0] in closes) else None,
             "dividend_date": dividend_dates.get(ticker),
         }
-        for ticker in tickers
+        for ticker in tickers if ticker in kept
     ]
-    return frame, _Day(day, expiries, loads)
+    return frame, _Day(day, expiries, loads, unusable)
 
 
 def _american_bounds(group: pd.DataFrame, carry: american.Carry, discount: float, ttm: float):

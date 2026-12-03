@@ -3,13 +3,13 @@
 Every dataset, its table, its write mode and its schedule, followed by what a
 consumer needs to know about each one.
 
-| Source | Table | Write mode | Schedule (cron, UTC) |
+| Source | Table | Write mode | Schedule (cron, UTC unless said) |
 |---|---|---|---|
 | `sp500-prices` | `prices.sp500_daily` | upsert | `0 22 * * 1-5` |
 | `commodity-prices` | `prices.commodity_daily` | upsert | `30 23 * * 1-5` |
 | `fred-macro` | `macro.fred_series` | versioned | `0 23 * * 1-5` |
 | `fx-rates` | `fx.daily_rates` | upsert | `0 23 * * 1-5` |
-| `options-chain-snapshot` | `options.chain_snapshot` | snapshot | `30 22 * * 1-5` |
+| `options-chain-snapshot` | `options.chain_snapshot` | snapshot | `20 16 * * 1-5`, New York |
 | `options-chain-iv` | `options.chain_iv` | snapshot | after its inputs (see below) |
 | `dividend-yields` | `prices.dividend_yields` | upsert | `0 22 * * 1-5` |
 | `intl-rates` | `macro.intl_rates` | upsert | `30 21 * * 1-5` |
@@ -197,9 +197,24 @@ February 2027.
 - to the settlement: 09:30 New York on the expiry date for the `SPX` root,
   16:00 for every other.
 
-SPX and XSP options also trade overnight (Cboe GTH, from 20:15 New York).
-The 22:30 UTC snapshot falls before it. A snapshot taken during that session
-would not be synchronous with the stored closes.
+**When the chain is captured.** At 16:20 New York, whatever the daylight
+saving (`Source.schedule_timezone`): after the 16:15 CBOE close of the index
+options, as near the 16:00 stock close as it can be. Later in the evening
+Yahoo serves SPX and XSP with bid = ask = 0 on about 95 % of the chain: the
+17:30 captures of 2026-11-30 to 2026-12-02 kept 6 % of SPX two-sided, so
+not one expiry had the five pairs a parity fit needs, and the whole
+day fell back to FRED (#36). The equity chains stay quoted. SPX and XSP
+also trade overnight (Cboe GTH, from 20:15 New York); a snapshot taken
+then would not be synchronous with the stored closes.
+
+**An unusable ticker is not registered.** A ticker whose raw chain is not
+empty but keeps no quote has no row in `chain_iv_loads` that day, and loses
+the rows an earlier computation stored. A registered load is authoritative
+for a consumer, and an empty one would hide what it can fall back on
+(quant-modeling took SPY's surface from an empty ^SPX load, #36). Its
+expiries stay with their rejection reasons. The run logs it as an error, and
+fails when that happens on the latest day it computed, after writing every
+day.
 
 **Rejections and flags.** Quotes are never dropped silently. An expiry
 is rejected (`status`, `rejection_reason` in `chain_iv_expiries`; its quotes
@@ -255,8 +270,8 @@ values, to be fixed by WP 31's literature review (lot L0).
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates.
-- A ticker whose recomputation keeps no quote loses its earlier rows, so the
-  three tables always describe one computation.
+- A ticker whose recomputation keeps no quote loses its earlier rows and its
+  registry row, so the three tables always describe one computation.
 
 **Measured on 2026-11-25/26:**
 - SPX's one-year ATM vol is 19.6 %; SPY's, de-Americanized, 20.0–20.2 %.
