@@ -39,13 +39,14 @@ DEFAULT_ARGS = {
     "execution_timeout": timedelta(minutes=30),
 }
 
-# Fixed, safely-past start date: schedules are daily/weekday crons with no
-# backfill semantics of their own (`routine_window` handles a missed run: the
-# source's lookback, or everything since the last stored date), so catchup
-# stays off and this date only matters as
-# "before which Airflow has nothing to schedule". Airflow reads a DAG's cron
-# in its start date's time zone: the source's `schedule_timezone`.
+
 def start_date(source):
+    """Fixed, safely-past start date: schedules are daily/weekday crons with
+    no backfill semantics of their own (`routine_window` handles a missed
+    run: the source's lookback, or everything since the last stored date),
+    so catchup stays off and this date only matters as "before which Airflow
+    has nothing to schedule". Airflow reads a DAG's cron in its start date's
+    time zone: the source's `schedule_timezone`."""
     return pendulum.datetime(2025, 1, 1, tz=source.schedule_timezone)
 
 
