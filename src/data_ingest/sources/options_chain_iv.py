@@ -46,9 +46,11 @@ A ticker whose raw chain is not empty but keeps no quote at all is
 read a registered load as authoritative and an empty one would hide what
 they can fall back on (#36: quant-modeling took SPY's surface from an empty
 ^SPX load). Its expiries stay, with their rejection reasons. It is logged as
-an error, and the run fails when the latest day it computed has one, once
-every day is written: a broken capture is noticed the day it happens, not on
-every later run that recomputes the days of its lookback.
+an error, and the run fails when it computed the latest stored snapshot day
+and that day has one, once every day is written: a broken capture is noticed
+the day it happens, not on every later run that recomputes the older days of
+its lookback (an unregistered ticker makes its day due again), nor on a run
+whose last day is older than the latest snapshot.
 
 Times: `ttm` is in years, ACT/365F, from the close of the NYSE session the
 chain's quotes are from (the snapshot runs after the close; a holiday's
@@ -358,6 +360,7 @@ class OptionsChainIV(Source):
     def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
         with db.connect() as conn:
             days = self.days_to_compute(conn, window)
+            latest = self.latest_snapshot(conn)
         logger.info("%s: %d day(s) to compute", self.name, len(days))
         unusable: Dict[date, List[str]] = {}
         for day in days:
@@ -379,11 +382,19 @@ class OptionsChainIV(Source):
                 self._clear(db, quotes)
             yield quotes
         self._pending = None
-        if days and days[-1] in unusable:
+        if latest in unusable:
             raise RuntimeError(
-                f"{self.name} {days[-1]}: no quote kept for {', '.join(unusable[days[-1]])} although "
+                f"{self.name} {latest}: no quote kept for {', '.join(unusable[latest])} although "
                 f"the raw chain has some; left unregistered (see {self.table.schema}.{EXPIRIES_TABLE})"
             )
+
+    def latest_snapshot(self, conn: psycopg.Connection) -> Optional[date]:
+        """The latest day options-chain-snapshot stored, or None."""
+        if not _table_exists(conn, f"{self.table.schema}.{SNAPSHOT_REGISTRY}"):
+            return None
+        return conn.execute(
+            sql.SQL("SELECT max(date) FROM {}").format(self._qualified(SNAPSHOT_REGISTRY))
+        ).fetchone()[0]
 
     def _clear(self, db, quotes: pd.DataFrame) -> None:
         with db.connect() as conn:
@@ -863,7 +874,8 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         two_sided = int(((raw["bid"] > 0) & (raw["ask"] > 0)).sum())
         logger.error(
             "options-chain-iv %s: %s keeps no quote of its %d raw ones (%d two-sided); expiries: %s. "
-            "Not registered.", day, ticker, len(raw), two_sided, dict(reasons) or "none",
+            "Not registered.", day, ticker, len(raw), two_sided,
+            {str(k): int(v) for k, v in reasons.items()} or "none",
         )
     loads = [
         {
