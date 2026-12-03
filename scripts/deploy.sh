@@ -128,9 +128,9 @@ echo " ok"
 sql() { docker compose exec -T airflow-postgres psql -U airflow -d airflow -Atc "$1"; }
 airflow() { docker compose exec -T airflow-scheduler airflow "$@"; }
 
-# Wait until the dag-processor has parsed one DAG per registered source.
+# Wait until the dag-processor has parsed one DAG per source or batch.
 expected="$(docker compose exec -T airflow-scheduler python -c \
-  'from data_ingest.registry import all_sources; print(len(all_sources()))')"
+  'from data_ingest.registry import dag_units; print(len(dag_units()))')"
 for _ in $(seq 1 24); do
   [[ "$(sql "SELECT count(*) FROM dag WHERE dag_id LIKE 'ingest\_%'")" -ge "$expected" ]] && break
   sleep 5
@@ -139,7 +139,7 @@ done
 errors="$(airflow dags list-import-errors -o plain 2>/dev/null | grep -v '^No data found' || true)"
 [[ -z "$errors" ]] || fail "DAG import errors:
 $errors"
-echo "→ $expected sources registered, no import error"
+echo "→ $expected DAGs registered, no import error"
 
 # The metadata DB is the truth for the pause state (`airflow dags list` can lag).
 paused="$(sql "SELECT dag_id FROM dag WHERE dag_id LIKE 'ingest\_%' AND is_paused ORDER BY 1")"

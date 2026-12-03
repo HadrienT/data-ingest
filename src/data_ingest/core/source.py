@@ -90,6 +90,12 @@ class Source(ABC):
     #: --all` runs it after them.
     inputs: Sequence[str] = ()
 
+    #: Sources sharing a batch name run in one Airflow DAG, one after the
+    #: other in one task, so in one process: what they download from the same
+    #: upstream is downloaded once (see `sources/_yahoo_daily.py`). They share
+    #: a schedule. None: a DAG of its own.
+    batch: Optional[str] = None
+
     @abstractmethod
     def fetch(self, window: Window) -> pd.DataFrame:
         """Return rows for the window, with columns matching the table spec.

@@ -51,3 +51,49 @@ def test_prices_are_asked_unadjusted(mocker):
     download = mocker.patch.object(yfc.yf, "download", return_value=_multi_ticker_frame())
     yfc.download_daily_ohlcv(["MSFT", "BTC-USD"], "2026-10-02", "2026-10-04")
     assert download.call_args.kwargs["auto_adjust"] is False
+
+
+def _served(tickers):
+    return pd.DataFrame({"Date": [date(2026, 9, 24)] * len(tickers), "Ticker": list(tickers),
+                         "Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Volume": 0})
+
+
+def test_tickers_missing_from_a_partial_download_are_asked_again(monkeypatch):
+    calls = []
+
+    def fake(tickers, start, end, actions, attempts):
+        calls.append(list(tickers))
+        return _served(tickers[:1] if len(calls) == 1 else tickers)  # first pass: rate-limited
+
+    monkeypatch.setattr(yfc, "_download_all", fake)
+    out = yfc.download_daily_ohlcv(["A", "B", "C"], "2026-09-24", "2026-09-25", pause=0)
+    assert calls == [["A", "B", "C"], ["B", "C"]]
+    assert sorted(out["Ticker"]) == ["A", "B", "C"]
+
+
+def test_a_total_outage_is_not_asked_again(monkeypatch):
+    calls = []
+    monkeypatch.setattr(yfc, "_download_all", lambda t, s, e, a, n: calls.append(t) or pd.DataFrame())
+    assert yfc.download_daily_ohlcv(["A", "B"], "s", "e", pause=0).empty
+    assert len(calls) == 1
+
+
+def test_retry_tries_again_on_an_error_or_a_failed_result_and_gives_up(monkeypatch):
+    monkeypatch.setattr(yfc.time, "sleep", lambda s: None)
+    answers = iter([RuntimeError("429"), pd.DataFrame(), pd.DataFrame({"x": [1]})])
+
+    def call():
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert len(yfc.retry(call, "test", failed=lambda f: f.empty)) == 1
+    assert yfc.retry(lambda: 1 / 0, "test", attempts=2) is None
+
+
+def test_retry_does_not_wait_after_the_last_attempt(monkeypatch):
+    waits = []
+    monkeypatch.setattr(yfc.time, "sleep", waits.append)
+    yfc.retry(lambda: 1 / 0, "test", attempts=3, backoff=1.0)
+    assert waits == [1.0, 2.0]

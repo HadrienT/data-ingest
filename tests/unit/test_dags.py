@@ -74,3 +74,32 @@ def test_a_source_without_inputs_keeps_its_cron_and_publishes_its_asset(dags):
     snapshot = built["ingest_options_chain_snapshot"]
     assert snapshot.kwargs["schedule"] == "20 16 * * 1-5"
     assert snapshot.task["outlets"] == [Asset("data-ingest/options-chain-snapshot")]
+
+
+def test_a_batch_has_one_dag_that_publishes_every_members_asset(dags):
+    _, built, Asset = dags
+    members = ["sp500-prices", "equity-raw-prices", "equity-dividends", "equity-splits"]
+    for name in members:
+        assert f"ingest_{name.replace('-', '_')}" not in built
+    batch = built["ingest_us_daily"]
+    assert batch.kwargs["schedule"] == "0 22 * * 1-5"
+    assert sorted(a.name for a in batch.task["outlets"]) == sorted(f"data-ingest/{n}" for n in members)
+
+
+def test_a_batch_runs_every_source_then_fails_if_one_did(dags, monkeypatch):
+    module, _, _ = dags
+    ran = []
+
+    def run_source(db, source, window):
+        ran.append(source.name)
+        if source.name == "equity-raw-prices":
+            raise RuntimeError("Yahoo down")
+        return 1
+
+    monkeypatch.setattr(module, "Database", lambda dsn: None)
+    monkeypatch.setattr(module, "run_source", run_source)
+    monkeypatch.setattr(module, "Window", type("W", (), {"everything": staticmethod(lambda: None)}))
+    names = ["sp500-prices", "equity-raw-prices", "equity-dividends"]
+    with pytest.raises(RuntimeError, match="equity-raw-prices"):
+        module.run_unit(names, full=True)
+    assert ran == names

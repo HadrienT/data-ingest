@@ -15,3 +15,13 @@ def test_table_shape():
     table = DividendYields.table
     assert table.qualified == "prices.dividend_yields"
     assert table.primary_key == ("date", "ticker")
+
+
+def test_a_missing_or_implausible_yield_is_no_row(monkeypatch):
+    from data_ingest.sources import dividend_yields as mod
+
+    infos = {"A": {"trailingAnnualDividendYield": 0.012}, "B": {}, "C": {"trailingAnnualDividendYield": 0.9}}
+    monkeypatch.setattr(mod.yf, "Ticker", lambda t: type("T", (), {"info": infos[t]})())
+    assert mod._fetch_one_yield("A") == 0.012
+    assert mod._fetch_one_yield("B") is None
+    assert mod._fetch_one_yield("C") is None

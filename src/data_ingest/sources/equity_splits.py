@@ -28,7 +28,9 @@ class EquitySplits(Source):
     name = "equity-splits"
     description = "Stock splits by effective date, ratio = new shares per old share: S&P 500 and ETFs (yfinance)"
     write_mode = WriteMode.UPSERT
-    schedule = "25 22 * * 1-5"
+    # Runs with sp500-prices, on its schedule (see `_yahoo_daily`).
+    schedule = "0 22 * * 1-5"
+    batch = raw.BATCH
     lookback_days = 30
     catch_up_on = "date"
 

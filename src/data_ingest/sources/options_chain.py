@@ -55,7 +55,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import time
 from datetime import date, datetime
 from typing import List, Optional
 
@@ -67,11 +66,9 @@ from psycopg import sql
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
+from ._yfinance_common import retry
 
 logger = logging.getLogger("data_ingest.options_chain")
-
-MAX_RETRIES = 3
-RETRY_BACKOFF_SECONDS = 1.5
 
 #: Liquid, options-heavy names: broad index/sector ETFs plus mega-cap single
 #: names, chosen so a calibrated surface actually has enough strikes and
@@ -303,23 +300,14 @@ class OptionsChainSnapshot(Source):
 
 
 def _fetch_one_chain(ticker: str, snapshot_date: date) -> pd.DataFrame:
-    expirations: Optional[List[str]] = None
-    last_error: Optional[Exception] = None
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            expirations = yf.Ticker(ticker).options
-            break
-        except Exception as exc:  # yfinance raises a mix of exception types
-            last_error = exc
-            logger.warning("options-chain: attempt %d for %s failed: %s", attempt, ticker, exc)
-            time.sleep(RETRY_BACKOFF_SECONDS * attempt)
-    if expirations is None:
-        logger.error("options-chain: giving up on %s: %s", ticker, last_error)
-        return pd.DataFrame()
+    """One request for the expiries, then one per expiry, each retried on
+    its own: an expiry that keeps failing is left out (a partial chain, said
+    in the log), not a reason to drop or re-ask the others."""
+    tick = yf.Ticker(ticker)
+    expirations: Optional[List[str]] = retry(lambda: tick.options, f"options-chain: expiries of {ticker}")
     if not expirations:
         return pd.DataFrame()
 
-    tick = yf.Ticker(ticker)
     sides = []
     failed = 0
     for exp_str in expirations:
@@ -330,10 +318,8 @@ def _fetch_one_chain(ticker: str, snapshot_date: date) -> pd.DataFrame:
         if expiry <= snapshot_date:
             continue  # expiring today or already past: nothing left to quote
 
-        try:
-            chain = tick.option_chain(exp_str)
-        except Exception as exc:
-            logger.warning("options-chain: failed to fetch %s %s: %s", ticker, exp_str, exc)
+        chain = retry(lambda: tick.option_chain(exp_str), f"options-chain: {ticker} {exp_str}")
+        if chain is None:
             failed += 1
             continue
 

@@ -15,20 +15,24 @@ A day without a quote has no row.
 The universe is the S&P 500 as the membership history gives it (today's
 members, and for two years those that left: see `_constituents`), plus
 `EXTRAS`. It follows the index without a list to keep by hand.
+
+The bars come from the download this source shares with `equity-raw-prices`,
+`equity-dividends` and `equity-splits` (`_yahoo_daily`): one request to Yahoo
+a day for the four.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pandas_market_calendars as mcal
 
+from . import _yahoo_daily
 from ._constituents import sp500_priced
-from ._yfinance_common import download_daily_ohlcv
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 
@@ -63,11 +67,10 @@ class SP500Prices(Source):
     name = "sp500-prices"
     description = "Daily OHLCV for S&P 500 constituents (yfinance)"
     write_mode = WriteMode.UPSERT
-    # The US session closes at 16:00 New York. Paris is 5 or 6 hours ahead
-    # depending on how the two DST calendars line up, so a 22:00 run lands
-    # before the close for a couple of weeks a year; the upsert is idempotent
-    # and the lookback means the next run corrects it.
+    # 22:00 UTC: 17:00 or 18:00 New York, after the 16:00 close whatever the
+    # daylight saving. The batch runs its four sources together from here.
     schedule = "0 22 * * 1-5"
+    batch = _yahoo_daily.BATCH
     lookback_days = 5
     catch_up_on = "date"
 
@@ -97,16 +100,19 @@ class SP500Prices(Source):
         logger.info("Fetching %s tickers", len(tickers))
 
         if window.full:
-            start, end = "2000-01-01", datetime.now(ZoneInfo(MARKET_TZ)).strftime("%Y-%m-%d")
+            start, end = date(2000, 1, 1), datetime.now(ZoneInfo(MARKET_TZ)).date()
         else:
-            session = _last_trading_day()
-            start = (window.start or session.date()).strftime("%Y-%m-%d")
-            end = ((window.end or session.date()) + timedelta(days=1)).strftime("%Y-%m-%d")
+            session = _last_trading_day().date()
+            start, end = window.start or session, window.end or session
 
-        raw = download_daily_ohlcv(tickers, start, end)
+        raw = _yahoo_daily.download(start.isoformat())
         if raw.empty:
-            return raw
-        return raw.rename(columns=FIELDS)[list(FIELDS.values())]
+            return pd.DataFrame(columns=list(FIELDS.values()))
+        # The shared download has more tickers, and days with an event but no
+        # price: neither belongs here.
+        priced = raw[["Open", "High", "Low", "Close"]].notna().any(axis=1)
+        raw = raw[raw["Ticker"].isin(tickers) & (raw["Date"] <= end) & priced]
+        return raw.rename(columns=FIELDS)[list(FIELDS.values())].reset_index(drop=True)
 
 
 def _last_trading_day(reference_dt: Optional[datetime] = None) -> datetime:
