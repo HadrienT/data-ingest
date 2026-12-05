@@ -67,11 +67,12 @@ SPY_SIGMA = 0.2
 
 def spy_chain(expiries=(date(2027, 1, 15), date(2027, 6, 17), date(2027, 12, 17))):
     frames = []
-    session = iv.valuation_time(DAY).tz_convert(iv.NEW_YORK).date()
+    valuation = iv.valuation_time(DAY)
+    session = valuation.tz_convert(iv.NEW_YORK).date()
     for i, expiry in enumerate(expiries):
         ttm = ttm_to(expiry)
         cash = iv.project_dividends(SPY_DIVIDENDS, session, expiry)
-        carry = american.Carry(SPY_SPOT, RATE, dividends=tuple(((d - session).days / 365.0, a) for d, a in cash))
+        carry = american.Carry(SPY_SPOT, RATE, dividends=tuple((iv.dividend_time(valuation, d), a) for d, a in cash))
         strikes = np.arange(560.0, 880.0, 5.0)
 
         def price(k, is_call, carry=carry, ttm=ttm):

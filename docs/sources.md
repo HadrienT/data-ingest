@@ -184,7 +184,10 @@ being waited for: SOFR for a day is published the next morning.
    - the dividends are discrete, projected from `prices.dividends` (the last
      amount at the median gap of the last five ex-dates), **for every ticker
      with a history, the index ETFs included**. The trailing yield of
-     `prices.dividend_yields` is only the fallback.
+     `prices.dividend_yields` is only the fallback;
+   - a dividend is paid at the open (09:30 New York) of its ex-date, so it
+     is within an expiry exactly when its ex-date is on or before the
+     expiry date.
 5. **Per quote:**
    - the OTM side of every strike, and both sides within |ln K/F| < 0.02,
      the ITM one flagged `not_otm`;
@@ -283,9 +286,25 @@ values, to be fixed by WP 31's literature review (lot L0).
   - `method_version`;
   - `valuation_time`;
   - the curve's source and date;
-  - the spot and dividend dates.
+  - the spot and dividend dates;
+  - `dividend_source` (`discrete`, `yield` or `none`; NULL for SPX and XSP)
+    and `dividend_count`, its rows in `chain_iv_dividends`.
+- `options.chain_iv_dividends`: the cash dividends the American forwards
+  were built from (#41), one row per (date, ticker, ex_date), for the
+  registered tickers whose dividends are `discrete`, up to their last
+  accepted expiry:
+  - `amount`, per share;
+  - `projected`: projected from the history, or stored in `prices.dividends`
+    (announced);
+  - `ttm`: from the valuation time to 09:30 New York on the ex-date;
+  - `method_version`.
+
+  An expiry's forward is reproduced from it to rounding:
+  `F(T) = (S − Σ_{ttm_i ≤ T} amount_i e^{−r ttm_i}) / DF(T)`, with S, r
+  (`implied_rate`) and DF from `chain_iv_expiries`. SPX, XSP and the
+  tickers on a yield have no rows.
 - A ticker whose recomputation keeps no quote loses its earlier rows and its
-  registry row, so the three tables always describe one computation.
+  registry row, so the four tables always describe one computation.
 
 **Measured on 2026-11-25/26:**
 - SPX's one-year ATM vol is 19.6 %; SPY's, de-Americanized, 20.0–20.2 %.
