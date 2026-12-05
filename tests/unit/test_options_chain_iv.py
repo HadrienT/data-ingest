@@ -109,6 +109,34 @@ def test_american_vols_are_deamericanized_back_to_sigma(american_day):
     assert expiries["carry_forward_gap"].abs().max() < 0.5
 
 
+def test_the_stored_dividends_reproduce_the_american_forwards(american_day):
+    """#41: F(T) = (S - PV(dividends <= T)) / DF(T), the PV at the expiry's
+    own rate, from the stored schedule alone."""
+    _, day = american_day
+    spy = day.expiries[day.expiries["ticker"] == "SPY"]
+    schedule = day.dividends[day.dividends["ticker"] == "SPY"]
+    assert len(schedule) > 0 and schedule["projected"].all()
+    assert schedule["ex_date"].max() <= spy.loc[spy["status"] == "accepted", "expiry"].max()
+    assert schedule["ex_date"].is_unique and (schedule["method_version"] == iv.METHOD_VERSION).all()
+    for row in spy.itertuples():
+        paid = schedule[schedule["ttm"] <= row.ttm]
+        assert (paid["ex_date"] <= row.expiry).all() and (schedule.drop(paid.index)["ex_date"] > row.expiry).all()
+        pv = float((paid["amount"] * np.exp(-row.implied_rate * paid["ttm"])).sum())
+        assert row.forward == pytest.approx((row.spot - pv) / row.discount, rel=1e-12)
+    load = next(load for load in day.loads if load["ticker"] == "SPY")
+    assert load["dividend_source"] == "discrete" and load["dividend_count"] == len(schedule)
+
+
+def test_parity_and_yield_forwards_store_no_dividends(american_day):
+    _, day = american_day
+    assert set(day.dividends["ticker"]) == {"SPY"}
+    assert next(load for load in day.loads if load["ticker"] == "^SPX")["dividend_source"] is None
+    chain = spy_chain(expiries=(date(2027, 1, 15),))
+    _, by_yield = iv.compute(day_inputs(chain, dividends={}, yields={"SPY": (DAY, 0.011)}))
+    assert by_yield.dividends.empty
+    assert by_yield.loads[0]["dividend_source"] == "yield" and by_yield.loads[0]["dividend_count"] == 0
+
+
 def test_without_a_european_chain_the_curve_falls_back_to_fred():
     quotes, day = iv.compute(day_inputs(spy_chain(expiries=(date(2027, 1, 15),))))
     assert {load["curve_source"] for load in day.loads} == {"fred"}
@@ -185,6 +213,22 @@ def test_known_future_dividends_are_kept_and_projection_follows_them():
     projected = iv.project_dividends(history.reset_index(drop=True), DAY, date(2027, 3, 31))
     assert projected[0] == (date(2026, 12, 18), 2.05)
     assert projected[1][1] == 2.05
+
+
+def test_the_schedule_tells_announced_from_projected_dividends():
+    history = pd.concat([SPY_DIVIDENDS, pd.DataFrame({"ex_date": [date(2026, 12, 18)], "amount": [2.05]})])
+    schedule = iv.dividend_schedule(history.reset_index(drop=True), DAY, date(2027, 6, 30))
+    assert schedule[0] == iv.Dividend(date(2026, 12, 18), 2.05, projected=False)
+    assert all(d.projected and d.amount == 2.05 for d in schedule[1:]) and len(schedule) == 3
+
+
+def test_a_dividend_on_an_expiry_date_is_within_that_expiry():
+    """Its ex-date opens before the 16:00 settlement, across a daylight
+    saving change too (DAY is in EST, 2027-06-18 in EDT)."""
+    valuation = iv.valuation_time(DAY)
+    for expiry in (date(2026, 12, 18), date(2027, 6, 18)):
+        assert iv.dividend_time(valuation, expiry) < ttm_to(expiry)
+        assert iv.dividend_time(valuation, expiry + timedelta(days=1)) > ttm_to(expiry)
 
 
 def test_a_ticker_that_stopped_paying_projects_nothing():

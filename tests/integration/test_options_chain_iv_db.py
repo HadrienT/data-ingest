@@ -8,7 +8,7 @@ import datetime
 import pandas as pd
 import psycopg
 import pytest
-from synthetic_options import DAY, spx_chain
+from synthetic_options import DAY, SPOT, SPY_DIVIDENDS, SPY_SPOT, spx_chain, spy_chain
 
 from data_ingest.config import dsn
 from data_ingest.core.database import Database
@@ -145,6 +145,48 @@ def test_a_ticker_no_longer_computed_loses_its_rows(db, clean):
     assert ("^SPX", DAY) not in _loads(db)
     assert ("^XSP", DAY) in _loads(db) and _count(db, "chain_iv", "WHERE ticker = '^XSP'") > 0
     assert _count(db, iv.EXPIRIES_TABLE, "WHERE ticker = '^SPX' AND rejection_reason = 'unknown_root'") > 0
+
+
+def _dividends(db):
+    with db.connect() as conn:
+        return conn.execute(
+            f'SELECT ticker, date, ex_date, amount, projected, ttm, method_version '
+            f'FROM "{SCHEMA}".{iv.DIVIDENDS_TABLE} ORDER BY ticker, ex_date'
+        ).fetchall()
+
+
+def test_the_dividend_schedule_is_written_with_the_day_and_idempotently(db, clean, monkeypatch):
+    """#41: the schedule SPY's forwards were built from, written with its
+    quotes and registered; a re-run of the day leaves the same rows."""
+    monkeypatch.setattr(iv, "_closes", lambda conn, tickers, session: {"^GSPC": SPOT, "SPY": SPY_SPOT})
+    monkeypatch.setattr(iv, "_dividend_history", lambda conn, tickers, day: {"SPY": SPY_DIVIDENDS})
+    _store_snapshot(db, chain=pd.concat([spx_chain(), spy_chain(expiries=(datetime.date(2027, 6, 17),))],
+                                        ignore_index=True))
+    source = _IV()
+    run_source(db, source, Window(start=DAY, end=DAY))
+
+    stored = _dividends(db)
+    assert {r[0] for r in stored} == {"SPY"} and len(stored) == 2  # 2026-12-18, 2027-03-19
+    assert all(r[4] and r[6] == iv.METHOD_VERSION for r in stored)
+    with db.connect() as conn:
+        registry = dict(((r[0], r[1:]) for r in conn.execute(
+            f'SELECT ticker, dividend_source, dividend_count FROM "{SCHEMA}".{iv.LOADS_TABLE}')))
+    assert registry == {"SPY": ("discrete", 2), "^SPX": (None, None)}
+
+    run_source(db, source, Window.everything())
+    assert _dividends(db) == stored
+
+
+def test_an_older_registry_gains_the_dividend_columns(db, clean):
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA "{SCHEMA}"')
+        conn.execute(f'CREATE TABLE "{SCHEMA}".{iv.LOADS_TABLE} (ticker TEXT NOT NULL, date DATE NOT NULL, '
+                     f'loaded_at TIMESTAMPTZ NOT NULL, row_count INTEGER NOT NULL, checksum TEXT, '
+                     f'method_version INTEGER NOT NULL, valuation_time TIMESTAMPTZ, curve_source TEXT, '
+                     f'curve_date DATE, spot_date DATE, dividend_date DATE, PRIMARY KEY (ticker, date))')
+    _store_snapshot(db)
+    run_source(db, _IV(), Window(start=DAY, end=DAY))
+    assert _count(db, iv.LOADS_TABLE, "WHERE dividend_source IS NULL AND dividend_count IS NULL") == 1
 
 
 def _one_sided(chain):

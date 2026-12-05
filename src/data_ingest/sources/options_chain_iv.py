@@ -37,6 +37,19 @@ Per day, in this order:
    American mid is de-Americanized on a Leisen-Reimer tree
    (options/american.py); Black-76 is inverted by Jäckel's Let's Be Rational.
 
+The cash dividends an American forward was built from are stored in
+`chain_iv_dividends`, one row per dividend up to the ticker's last accepted
+expiry, so that a consumer pricing with discrete dividends uses the schedule
+the market forwards were computed with (quant-modeling WP 33, #41). A
+dividend is paid at the open (09:30 New York) of its ex-date, its `ttm`
+counted like the expiries' from the valuation time; the forward of an expiry
+of maturity T and implied rate r is
+
+    F(T) = (S - sum over ttm_i <= T of amount_i exp(-r ttm_i)) / DF(T),
+
+and `ttm_i <= T` holds exactly when the ex-date is on or before the expiry.
+The parity branch (^SPX, ^XSP) and the continuous-yield fallback write none.
+
 Flags, never silent drops: a quote that fails a check is stored with a bit
 set in `flags` (see `Flag`) and its consumer decides. An expiry whose forward
 cannot be computed at all has no quote rows; `chain_iv_expiries` says why.
@@ -90,7 +103,7 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 2
+METHOD_VERSION = 3
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -148,6 +161,7 @@ class Flag(enum.IntFlag):
 
 EXPIRIES_TABLE = "chain_iv_expiries"
 LOADS_TABLE = "chain_iv_loads"
+DIVIDENDS_TABLE = "chain_iv_dividends"
 
 EXPIRY_COLUMNS = (
     Column("date", "DATE", nullable=False),
@@ -190,7 +204,24 @@ LOAD_COLUMNS = (
     Column("curve_date", "DATE"),
     Column("spot_date", "DATE"),
     Column("dividend_date", "DATE"),
+    #: How the American forwards carry dividends: discrete (their schedule
+    #: in chain_iv_dividends), yield (the trailing yield), none; NULL for a
+    #: European ticker, whose forward comes from its parity.
+    Column("dividend_source", "TEXT"),
+    #: The ticker's rows in chain_iv_dividends that day.
+    Column("dividend_count", "INTEGER"),
 )
+
+DIVIDEND_COLUMNS = (
+    Column("date", "DATE", nullable=False),
+    Column("ticker", "TEXT", nullable=False),
+    Column("ex_date", "DATE", nullable=False),
+    Column("amount", "DOUBLE PRECISION", nullable=False),  # per share, in the option's currency
+    Column("projected", "BOOLEAN", nullable=False),  # projected, or a stored (announced) one
+    Column("ttm", "DOUBLE PRECISION", nullable=False),  # valuation time to 09:30 New York on ex_date
+    Column("method_version", "INTEGER", nullable=False),
+)
+DIVIDEND_KEY = ("date", "ticker", "ex_date")
 
 #: The columns of a chain_iv row the registry's checksum covers, in order.
 _CHECKSUM_COLUMNS = (
@@ -209,6 +240,8 @@ class _Day:
     loads: List[dict] = field(default_factory=list)
     #: Tickers with raw quotes that day but no kept quote: not registered.
     unusable: List[str] = field(default_factory=list)
+    #: The dividend schedules of the registered discrete-dividend tickers.
+    dividends: pd.DataFrame = field(default_factory=lambda: _empty(DIVIDEND_COLUMNS))
 
 
 class OptionsChainIV(Source):
@@ -263,18 +296,25 @@ class OptionsChainIV(Source):
         return sql.SQL("{}.{}").format(sql.Identifier(self.table.schema), sql.Identifier(name))
 
     def ensure_companions(self, conn: psycopg.Connection) -> None:
+        """Creates the companion tables, and adds to an existing one the
+        nullable columns added since it was created."""
         for name, columns, key in (
             (EXPIRIES_TABLE, EXPIRY_COLUMNS, EXPIRY_KEY),
             (LOADS_TABLE, LOAD_COLUMNS, ("ticker", "date")),
+            (DIVIDENDS_TABLE, DIVIDEND_COLUMNS, DIVIDEND_KEY),
         ):
             body = ",\n    ".join([c.ddl() for c in columns] + [f"PRIMARY KEY ({', '.join(key)})"])
             conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {} (\n    " + body + "\n)").format(self._qualified(name)))
+            for column in columns:
+                if column.nullable:
+                    conn.execute(sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS " + column.ddl()).format(
+                        self._qualified(name)))
 
     def after_write(self, cur: psycopg.Cursor, frame: pd.DataFrame) -> None:
-        """Writes the day's expiries and registry rows with its quotes. A
-        ticker the day computed no quote for loses the rows and the registry
-        row an earlier run stored for it, so the three tables always describe
-        one computation."""
+        """Writes the day's expiries, dividends and registry rows with its
+        quotes. A ticker the day computed no quote for loses the rows and the
+        registry row an earlier run stored for it, so the four tables always
+        describe one computation."""
         pending = self._pending
         if pending is None:
             return
@@ -287,22 +327,29 @@ class OptionsChainIV(Source):
                     sql.SQL("DELETE FROM {} WHERE date = %s AND ticker = ANY(%s)").format(self._qualified(name)),
                     (pending.day, empty),
                 )
-        cur.execute(
-            sql.SQL("DELETE FROM {} WHERE date = %s AND ticker = ANY(%s)").format(self._qualified(EXPIRIES_TABLE)),
-            (pending.day, tickers),
-        )
-        if not pending.expiries.empty:
-            names = [c.name for c in EXPIRY_COLUMNS]
-            rows = pending.expiries[names].astype(object)
-            rows = rows.where(pending.expiries[names].notna(), None)
-            with cur.copy(
-                sql.SQL("COPY {} ({}) FROM STDIN").format(
-                    self._qualified(EXPIRIES_TABLE), sql.SQL(", ").join(sql.Identifier(n) for n in names)
-                )
-            ) as copy:
-                for row in rows.itertuples(index=False, name=None):
-                    copy.write_row(row)
+        for name, columns, rows in (
+            (EXPIRIES_TABLE, EXPIRY_COLUMNS, pending.expiries),
+            (DIVIDENDS_TABLE, DIVIDEND_COLUMNS, pending.dividends),
+        ):
+            cur.execute(
+                sql.SQL("DELETE FROM {} WHERE date = %s AND ticker = ANY(%s)").format(self._qualified(name)),
+                (pending.day, tickers),
+            )
+            self._copy(cur, name, columns, rows)
         self._record_loads(cur, pending)
+
+    def _copy(self, cur: psycopg.Cursor, name: str, columns, frame: pd.DataFrame) -> None:
+        if frame.empty:
+            return
+        names = [c.name for c in columns]
+        rows = frame[names].astype(object).where(frame[names].notna(), None)
+        with cur.copy(
+            sql.SQL("COPY {} ({}) FROM STDIN").format(
+                self._qualified(name), sql.SQL(", ").join(sql.Identifier(n) for n in names)
+            )
+        ) as copy:
+            for row in rows.itertuples(index=False, name=None):
+                copy.write_row(row)
 
     def _record_loads(self, cur: psycopg.Cursor, pending: _Day) -> None:
         cur.execute("SET LOCAL extra_float_digits = 1")
@@ -315,18 +362,20 @@ class OptionsChainIV(Source):
             cur.execute(
                 sql.SQL(
                     "INSERT INTO {loads} (ticker, date, loaded_at, row_count, checksum, method_version, "
-                    "valuation_time, curve_source, curve_date, spot_date, dividend_date) "
+                    "valuation_time, curve_source, curve_date, spot_date, dividend_date, "
+                    "dividend_source, dividend_count) "
                     "SELECT %(ticker)s, %(date)s, now(), count(c.*), "
                     "md5(string_agg({row}, '|' ORDER BY c.expiry, c.root COLLATE \"C\", "
                     "c.option_type COLLATE \"C\", c.strike)), "
                     "%(method_version)s, %(valuation_time)s, %(curve_source)s, %(curve_date)s, "
-                    "%(spot_date)s, %(dividend_date)s "
+                    "%(spot_date)s, %(dividend_date)s, %(dividend_source)s, %(dividend_count)s "
                     "FROM {chain} c WHERE c.ticker = %(ticker)s AND c.date = %(date)s "
                     "ON CONFLICT (ticker, date) DO UPDATE SET loaded_at = EXCLUDED.loaded_at, "
                     "row_count = EXCLUDED.row_count, checksum = EXCLUDED.checksum, "
                     "method_version = EXCLUDED.method_version, valuation_time = EXCLUDED.valuation_time, "
                     "curve_source = EXCLUDED.curve_source, curve_date = EXCLUDED.curve_date, "
-                    "spot_date = EXCLUDED.spot_date, dividend_date = EXCLUDED.dividend_date"
+                    "spot_date = EXCLUDED.spot_date, dividend_date = EXCLUDED.dividend_date, "
+                    "dividend_source = EXCLUDED.dividend_source, dividend_count = EXCLUDED.dividend_count"
                 ).format(loads=self._qualified(LOADS_TABLE), row=row, chain=self._qualified(self.table.name)),
                 load,
             )
@@ -422,6 +471,14 @@ def settlement_time(expiry: date, settlement: str) -> pd.Timestamp:
 
 def years_between(start: pd.Timestamp, end: pd.Timestamp) -> float:
     return (end - start).total_seconds() / _SECONDS_PER_YEAR
+
+
+def dividend_time(valuation: pd.Timestamp, ex_date: date) -> float:
+    """Years from the valuation time to the open (09:30 New York) of an
+    ex-date: the stock opens without the dividend. Before 16:00 on that day,
+    so a dividend whose ex-date is an expiry date is within that expiry,
+    whatever the daylight saving between the two."""
+    return years_between(valuation, settlement_time(ex_date, "am"))
 
 
 # ----------------------------------------------------------------- quotes
@@ -641,7 +698,15 @@ def _table_exists(conn: psycopg.Connection, qualified: str) -> bool:
     return conn.execute("SELECT to_regclass(%s)", (qualified,)).fetchone()[0] is not None
 
 
-def project_dividends(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Tuple[date, float]]:
+@dataclass(frozen=True)
+class Dividend:
+    ex_date: date
+    amount: float
+    #: Projected from the history, or stored in prices.dividends (announced).
+    projected: bool
+
+
+def dividend_schedule(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Dividend]:
     """The cash dividends expected in (valuation, horizon]: those already
     known, then the last amount repeated at the median gap of the last
     DIVIDEND_HISTORY ex-dates. None when the ticker pays none, or stopped
@@ -650,7 +715,7 @@ def project_dividends(history: Optional[pd.DataFrame], valuation: date, horizon:
         return []
     ex_dates = list(pd.to_datetime(history["ex_date"]).dt.date)
     amounts = list(history["amount"].astype(float))
-    known = [(d, a) for d, a in zip(ex_dates, amounts) if valuation < d <= horizon]
+    known = [Dividend(d, a, False) for d, a in zip(ex_dates, amounts) if valuation < d <= horizon]
     if len(ex_dates) < 2:
         return known
     recent = ex_dates[-DIVIDEND_HISTORY:]
@@ -660,16 +725,25 @@ def project_dividends(history: Optional[pd.DataFrame], valuation: date, horizon:
     last_date, last_amount = ex_dates[-1], amounts[-1]
     if last_date < valuation and (valuation - last_date) > DIVIDEND_STOPPED_AFTER * gap:
         return known
-    projected = list(known)
+    schedule = list(known)
     next_date = last_date + gap
     while next_date <= horizon:
         if next_date > valuation:
-            projected.append((next_date, last_amount))
+            schedule.append(Dividend(next_date, last_amount, True))
         next_date += gap
-    return projected
+    return schedule
+
+
+def project_dividends(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Tuple[date, float]]:
+    """`dividend_schedule` as (ex_date, amount) pairs."""
+    return [(d.ex_date, d.amount) for d in dividend_schedule(history, valuation, horizon)]
 
 
 # -------------------------------------------------------------------- day
+
+
+def _empty(columns) -> pd.DataFrame:
+    return pd.DataFrame(columns=[c.name for c in columns])
 
 
 def _expiry_row(day, ticker, expiry, root, exercise, **values) -> dict:
@@ -727,6 +801,15 @@ def compute_day(conn: psycopg.Connection, day: date, schema: str = "options") ->
     return compute(load_inputs(conn, day, schema))
 
 
+def dividend_source(ticker: str, inputs: DayInputs) -> str:
+    """How `carry_of` carries an American ticker's dividends: discrete,
+    yield or none."""
+    history = inputs.dividends.get(ticker)
+    if history is not None and not history.empty:
+        return "discrete"
+    return "yield" if ticker in inputs.yields else "none"
+
+
 def carry_of(ticker: str, inputs: DayInputs, spot: float, rate: float, expiry: date) -> Tuple[american.Carry, Optional[date]]:
     """The carry of an American underlying to one expiry, and the date of
     the dividend data it rests on.
@@ -738,12 +821,13 @@ def carry_of(ticker: str, inputs: DayInputs, spot: float, rate: float, expiry: d
     |ln K/F| < 0.02 from 0.8 to 0.3 vol points (docs/sources.md). The
     continuous trailing yield (prices.dividend_yields) is the fallback for a
     ticker without history; none, for one without either."""
-    history = inputs.dividends.get(ticker)
-    if history is not None and not history.empty:
-        cash = project_dividends(history, inputs.session, expiry)
-        dividends = tuple(((d - inputs.session).days / 365.0, a) for d, a in cash)
+    source = dividend_source(ticker, inputs)
+    if source == "discrete":
+        history = inputs.dividends[ticker]
+        cash = dividend_schedule(history, inputs.session, expiry)
+        dividends = tuple((dividend_time(inputs.valuation, d.ex_date), d.amount) for d in cash)
         return american.Carry(spot=spot, rate=rate, dividends=dividends), history["ex_date"].iloc[-1]
-    if ticker in inputs.yields:
+    if source == "yield":
         yield_date, q = inputs.yields[ticker]
         return american.Carry(spot=spot, rate=rate, dividend_yield=q), yield_date
     return american.Carry(spot=spot, rate=rate), None
@@ -867,6 +951,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         if column.type == "INTEGER":
             expiries[column.name] = pd.to_numeric(expiries[column.name]).round().astype("Int64")
     kept = set(frame["ticker"].unique()) if not frame.empty else set()
+    dividends = _dividend_rows(inputs, expiries, [t for t in american_tickers if t in kept])
     unusable = [t for t in tickers if t not in kept]
     for ticker in unusable:
         raw = chain[chain["ticker"] == ticker]
@@ -883,10 +968,31 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             "curve_source": curve.source, "curve_date": curve.as_of,
             "spot_date": session if (EUROPEAN_UNDERLYING.get(ticker, (ticker,))[0] in closes) else None,
             "dividend_date": dividend_dates.get(ticker),
+            "dividend_source": None if ticker in EUROPEAN_UNDERLYING else dividend_source(ticker, inputs),
+            "dividend_count": None if ticker in EUROPEAN_UNDERLYING else int((dividends["ticker"] == ticker).sum()),
         }
         for ticker in tickers if ticker in kept
     ]
-    return frame, _Day(day, expiries, loads, unusable)
+    return frame, _Day(day, expiries, loads, unusable, dividends)
+
+
+def _dividend_rows(inputs: DayInputs, expiries: pd.DataFrame, tickers: List[str]) -> pd.DataFrame:
+    """The dividend schedule of each of `tickers` whose forwards are built
+    from discrete dividends, up to its last accepted expiry: the schedule
+    `carry_of` projects to any of its expiries is this one's head."""
+    rows = []
+    accepted = expiries[expiries["status"] == "accepted"]
+    for ticker in tickers:
+        if dividend_source(ticker, inputs) != "discrete":
+            continue
+        last = accepted.loc[accepted["ticker"] == ticker, "expiry"].max()
+        if pd.isna(last):
+            continue
+        for d in dividend_schedule(inputs.dividends[ticker], inputs.session, last):
+            rows.append({"date": inputs.day, "ticker": ticker, "ex_date": d.ex_date, "amount": d.amount,
+                         "projected": d.projected, "ttm": dividend_time(inputs.valuation, d.ex_date),
+                         "method_version": METHOD_VERSION})
+    return pd.DataFrame(rows, columns=[c.name for c in DIVIDEND_COLUMNS])
 
 
 def _american_bounds(group: pd.DataFrame, carry: american.Carry, discount: float, ttm: float):
