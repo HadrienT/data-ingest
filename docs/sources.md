@@ -29,6 +29,8 @@ consumer needs to know about each one.
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
+| `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
+| `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
 
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa
@@ -51,6 +53,18 @@ whose one task runs the four in one process, from one download a day of the
 union of their universes, 30 days back with the dividends and splits
 (`_yahoo_daily.py`). Each source still writes its own table and publishes
 its own Asset. The task runs all four even when one fails, then fails.
+
+**Crypto pairs.** `crypto-daily` stores Bitstamp's daily bars of
+`CRYPTO_PAIRS` (BTC/USD since August 2011 and ETH/USD since August 2017 by
+default) in a table of their own, `prices.crypto_daily`: a pair trades seven
+days a week, and its weekend rows would sit next to stocks that have none in
+`prices.raw_daily`. A day is a UTC day, 00:00 to 24:00, so "the next close"
+of a backtest is the next day's at midnight UTC, weekends included. The day
+in progress is never stored, and neither is a day without a trade (Bitstamp
+fills one with the previous close and a volume of zero). What a day of trading
+the pair cost, measured on the recorded book, is in
+`microstructure.daily_costs` (`microstructure-costs`, see
+`docs/order-book-capture.md`).
 
 **Fewer requests to Yahoo.** Every yfinance source retries through one
 helper (`retry` in `_yfinance_common.py`). A download asks again, after a
