@@ -10,6 +10,7 @@ trading class and expiry, `value` as published (NUMERIC, never a float):
 | SPX | monthly expiry, AM | S&P 500 Special Opening Quotation (Cboe `SET`) |
 | ES, MES | quarterly expiry (Mar, Jun, Sep, Dec) | the same SOQ (`SET`) |
 | RTY, M2K | quarterly expiry | Russell 2000 SOQ (Cboe `RLS`) |
+| NQ, MNQ | quarterly expiry | Nasdaq-100 SOQ (Nasdaq `XQO`, through FRED) |
 | SPXW | every NYSE trading day since 2022-05-16, PM | S&P 500 official close (Cboe `SPX`) |
 | XSP | every NYSE trading day since 2022-05-16, PM | Mini-SPX official close (Cboe `XSP`), checked to be SPX / 10 |
 
@@ -18,11 +19,15 @@ a holiday (`_expiries.py`). For SPXW and XSP a row is written for every
 trading day since daily expiries exist: the value is what an expiry of that
 class on that day settled at, whatever was listed.
 
-**NQ and MNQ have no row.** They settle on the Nasdaq-100 SOQ, which Nasdaq
-computes and which was not found published as a series anywhere free to
-read (Cboe's CDN refuses `NDS`; Nasdaq's quote API does not know the
-symbol), 11 December 2026. A position in them cannot be settled from here,
-and quant-trading stops the day, as it must, rather than settle on a guess.
+**NQ and MNQ** settle on the Nasdaq-100 SOQ, which Nasdaq computes and
+publishes as its index `XQO` ("Settle - NASDAQ-100"); FRED carries it as
+`NASDAQXQO` since 17 April 2009, every trading day, read here from FRED's
+CSV (`fredgraph.csv`, no key), and checked against FRED's `NASDAQ100`
+close. That `XQO` is the SOQ is read off its name and its values, not a
+specification: on 385 sessions to 10 December 2026 it was within 0.06 % of
+`^NDX`'s open at the median (0.36 % at most) against 0.54 % of its close,
+an opening value published daily. The FRED page states Nasdaq as the
+source and its copyright; whether this use is covered was not checked.
 
 **Origin.** `https://cdn.cboe.com/api/global/us_indices/daily_prices/
 <SYMBOL>_History.csv`: the CSV behind Cboe's index pages, one value per day
@@ -69,8 +74,12 @@ from ..core.spec import Column, TableSpec, WriteMode
 logger = logging.getLogger("data_ingest.final_settlements")
 
 CBOE_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
+FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
 #: Cboe symbols read: SOQs, and the closes they are checked against.
-SYMBOLS = ("SET", "RLS", "SPX", "XSP", "RUT")
+CBOE_SYMBOLS = ("SET", "RLS", "SPX", "XSP", "RUT")
+#: Series read from FRED, under the name used here: Nasdaq's SOQ and close.
+FRED_SERIES = {"XQO": "NASDAQXQO", "NDX": "NASDAQ100"}
+SYMBOLS = CBOE_SYMBOLS + tuple(FRED_SERIES)
 
 #: Trading class -> (Cboe series of its value, months it expires in).
 AM_SETTLED: Dict[str, Tuple[str, Tuple[int, ...]]] = {
@@ -79,13 +88,16 @@ AM_SETTLED: Dict[str, Tuple[str, Tuple[int, ...]]] = {
     "MES": ("SET", (3, 6, 9, 12)),
     "RTY": ("RLS", (3, 6, 9, 12)),
     "M2K": ("RLS", (3, 6, 9, 12)),
+    "NQ": ("XQO", (3, 6, 9, 12)),
+    "MNQ": ("XQO", (3, 6, 9, 12)),
 }
 #: Classes listed later than their series begins: no row before. The Micro
 #: E-minis were launched on 6 May 2019, the Russell 2000 E-mini moved to CME
 #: on 10 July 2017 (it traded on ICE before, under other symbols).
-LISTED_SINCE = {"MES": date(2019, 5, 6), "M2K": date(2019, 5, 6), "RTY": date(2017, 7, 10)}
+LISTED_SINCE = {"MES": date(2019, 5, 6), "M2K": date(2019, 5, 6), "MNQ": date(2019, 5, 6),
+                "RTY": date(2017, 7, 10)}
 #: The close each SOQ is checked against, and how far from it it may be.
-SOQ_CHECK = {"SET": "SPX", "RLS": "RUT"}
+SOQ_CHECK = {"SET": "SPX", "RLS": "RUT", "XQO": "NDX"}
 SOQ_TOLERANCE = Decimal("0.10")
 #: SPX options expire every trading day since Tuesday and Thursday expiries
 #: were added in April and May 2022; written from here on.
@@ -120,6 +132,21 @@ def parse_history(text: str) -> Series:
     for day in conflicting:
         logger.error("final-settlements: %s on %s is given twice with two values, not used", column, day)
         values.pop(day)
+    return values
+
+
+def parse_fred(text: str) -> Series:
+    """Date -> value of a FRED `fredgraph.csv` (observation_date, <ID>). A
+    day FRED leaves empty (a holiday) has no entry."""
+    values: Series = {}
+    for row in csv.DictReader(io.StringIO(text)):
+        try:
+            day = date.fromisoformat(row["observation_date"].strip())
+            value = Decimal(list(row.values())[1].strip())
+        except (KeyError, ValueError, InvalidOperation, AttributeError, IndexError):
+            continue
+        if value.is_finite() and value > 0:
+            values[day] = value
     return values
 
 
@@ -179,7 +206,7 @@ def _soq(history: Dict[str, Series], name: str, expiry: date) -> Optional[Decima
 
 class FinalSettlements(Source):
     name = "final-settlements"
-    description = "Final settlement value per expired index derivative series family: SOQs and official closes (Cboe)"
+    description = "Final settlement value per expired index derivative series family: SOQs and official closes (Cboe, Nasdaq via FRED)"
     write_mode = WriteMode.UPSERT
     # After the close in New York (17:30 or 18:30 there). Cboe's file may
     # not have the day yet: the next runs write it, ten days back.
@@ -205,7 +232,9 @@ class FinalSettlements(Source):
         today = datetime.now(NEW_YORK).date()
         start = date(1998, 1, 1) if window.full else (window.start or today - timedelta(days=self.lookback_days))
         end = min(window.end or today, today)
-        history = {symbol: parse_history(self._get(CBOE_URL.format(symbol=symbol))) for symbol in SYMBOLS}
+        history = {symbol: parse_history(self._get(CBOE_URL.format(symbol=symbol))) for symbol in CBOE_SYMBOLS}
+        for name, series in FRED_SERIES.items():
+            history[name] = parse_fred(self._get(FRED_URL.format(series=series)))
         rows = settlement_rows(history, start, end)
         logger.info("final-settlements: %d values from %s to %s", len(rows), start, end)
         return pd.DataFrame(rows, columns=self.table.column_names)

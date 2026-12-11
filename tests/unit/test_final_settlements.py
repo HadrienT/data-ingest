@@ -41,7 +41,21 @@ def test_monthly_and_quarterly_classes():
         assert rows[(cls, SEP)] == Decimal("7657.35")
     assert rows[("RTY", SEP)] == rows[("M2K", SEP)] == Decimal("2873.23")
     assert rows[("SPXW", NOV)] == Decimal("6910.39") and rows[("XSP", NOV)] == Decimal("691.04")
-    assert not any(cls in ("NQ", "MNQ") for cls, _ in rows)
+    assert not any(cls in ("NQ", "MNQ") for cls, _ in rows)  # no XQO given
+
+
+def test_nasdaq_futures_settle_on_xqo_checked_against_the_close():
+    h = history(XQO={SEP: 29613.68, NOV: 26000.0}, NDX={SEP: 29644.17, NOV: 26100.0})
+    rows = by_class(fs.settlement_rows(h, SEP, NOV))
+    assert rows[("NQ", SEP)] == rows[("MNQ", SEP)] == Decimal("29613.68")
+    assert ("NQ", NOV) not in rows  # not a quarterly expiry
+    far = history(XQO={SEP: 35000.0}, NDX={SEP: 29644.17})
+    assert not any(cls == "NQ" for cls, _ in by_class(fs.settlement_rows(far, SEP, SEP)))
+
+
+def test_parse_fred_skips_empty_days():
+    text = "observation_date,NASDAQXQO\n2026-09-18,29613.68\n2026-09-21,\n"
+    assert fs.parse_fred(text) == {SEP: Decimal("29613.68")}
 
 
 def test_a_holiday_friday_settles_on_thursday():
@@ -84,18 +98,26 @@ def test_no_row_before_a_product_was_listed():
     assert classes == {"SPX", "ES"}
 
 
-def test_fetch_reads_cboe_and_frames_the_rows():
+def test_fetch_reads_cboe_and_fred_and_frames_the_rows():
     files = {
         "SET": "DATE,SET\n09/18/2026,7657.350000\n",
         "RLS": "DATE,RLS\n09/18/2026,2873.230000\n",
         "SPX": "DATE,SPX\n09/18/2026,7650.500000\n",
         "XSP": "DATE,OPEN,HIGH,LOW,CLOSE\n09/18/2026,1,1,1,765.050000\n",
         "RUT": "DATE,RUT\n09/18/2026,2860.396500\n",
+        "NASDAQXQO": "observation_date,NASDAQXQO\n2026-09-18,29613.68\n",
+        "NASDAQ100": "observation_date,NASDAQ100\n2026-09-18,29644.170\n",
     }
-    source = fs.FinalSettlements(get=lambda url: files[url.rsplit("/", 1)[1].split("_")[0]])
+
+    def get(url):
+        if "fredgraph" in url:
+            return files[url.split("id=")[1]]
+        return files[url.rsplit("/", 1)[1].split("_")[0]]
+
+    source = fs.FinalSettlements(get=get)
     frame = source.fetch(Window(start=SEP, end=SEP))
     assert list(frame.columns) == ["trading_class", "expiry", "value"]
-    assert sorted(frame["trading_class"]) == ["ES", "M2K", "MES", "RTY", "SPX", "SPXW", "XSP"]
+    assert sorted(frame["trading_class"]) == ["ES", "M2K", "MES", "MNQ", "NQ", "RTY", "SPX", "SPXW", "XSP"]
 
 
 def test_table_is_what_quant_trading_reads():

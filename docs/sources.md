@@ -466,9 +466,10 @@ repeated. CME's own files cannot be fetched by a script under its terms.
 derivative series family, `refdata.final_settlements (trading_class, expiry,
 value)`, as quant-trading reads it: the SOQ for SPX monthlies and for ES,
 MES, RTY and M2K quarterlies, the official close for SPXW and XSP (every
-trading day since 2022-05-16), from Cboe's published index histories. A value
-is written only when the file has it for that exact trading day and it is
-plausible; otherwise no row, and quant-trading stops the day. **NQ and MNQ
-have no row**: the Nasdaq-100 SOQ was not found published anywhere free.
+trading day since 2022-05-16), from Cboe's published index histories; for NQ
+and MNQ quarterlies the Nasdaq-100 SOQ, Nasdaq's `XQO` read from FRED
+(`NASDAQXQO`, since 2009). A value is written only when the file has it for
+that exact trading day and it is plausible; otherwise no row, and
+quant-trading stops the day.
 The rules are in the module's docstring. The choice of a source for an option
 chain history is [`option-history.md`](option-history.md).
