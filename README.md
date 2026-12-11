@@ -18,7 +18,7 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 24.
+one source among 26.
 
 ## What it collects
 
@@ -33,7 +33,8 @@ one source among 24.
 | Fundamentals | About 60 XBRL concepts from every 10-K and 10-Q, filing index | SEC EDGAR |
 | Credit | One-year default rates per rating category | ESMA CEREP |
 | Factors | Fama-French three and five factors, momentum | Kenneth French data library |
-| Microstructure | Catalogue of captured order book files, one-minute bars | This repository's capture |
+| Crypto | Daily bars of BTC/USD and ETH/USD since 2011 and 2017 | Bitstamp |
+| Microstructure | Catalogue of captured order book files, one-minute bars, daily quoted and effective spreads | This repository's capture |
 
 [`docs/sources.md`](docs/sources.md) lists every source with its table and
 schedule, and what a consumer must know about each one.

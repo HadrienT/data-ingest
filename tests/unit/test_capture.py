@@ -14,6 +14,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from data_ingest.capture.bars import COLUMNS, minute_bars
+from data_ingest.capture.costs import COLUMNS as COST_COLUMNS, day_costs
 from data_ingest.capture.bitstamp import Instrument, Normaliser, Snapshot, to_int
 from data_ingest.capture.book import Book
 from data_ingest.capture.events import Event, EventType, Side, read_events, write_header
@@ -24,6 +25,7 @@ from data_ingest.capture.verify import verify
 from data_ingest.capture.writer import DayWriter
 from data_ingest.sources.capture_catalogue import CaptureCatalogue, scan
 from data_ingest.sources.microstructure_bars import MicrostructureBars
+from data_ingest.sources.microstructure_costs import MicrostructureCosts
 
 BTCUSD = Instrument("bitstamp", "btcusd", price_decimals=2, qty_decimals=8)
 #: 2026-10-11 21:35:45 UTC, in microseconds.
@@ -644,6 +646,81 @@ def test_a_minute_is_never_in_the_bars_of_two_days(tmp_path, monkeypatch):
     frame = MicrostructureBars().fetch(Window.everything())
     assert [(row.date.day, row.ts.day, row.ts.hour, row.cancels) for row in frame.itertuples()] == [
         (11, 11, 21, 0), (12, 12, 0, 1)]
+
+
+# ── daily costs ──────────────────────────────────────────────────────────────
+
+
+def test_the_costs_of_a_day_are_its_spreads_and_what_it_traded(tmp_path):
+    costs = dict(zip(COST_COLUMNS, day_costs(day_with_two_minutes(tmp_path), date(2026, 10, 11), 2, 8)))
+
+    assert (costs["events"], costs["gaps"]) == (10, 1)
+    # 4 ticks for 30 s, 2 for 20 s, 4 for 19 s; from the last trade to the
+    # fresh book the feed had a hole, and after it nothing more happened.
+    assert costs["quoted_seconds"] == pytest.approx(69)
+    assert costs["quoted_spread_mean"] == pytest.approx((4 * 49 + 2 * 20) / 69 * 0.01)
+    assert costs["quoted_spread_median"] == pytest.approx(0.04)
+    assert costs["quoted_spread_rel_mean"] == pytest.approx((4 / 102 * 49 + 2 / 103 * 20) / 69)
+    assert (costs["trades"], costs["fills"]) == (2, 2)
+    assert (costs["volume"], costs["notional"]) == pytest.approx((6e-8, (1.04 * 4 + 1.00 * 2) * 1e-8))
+    # The buyer paid 1 tick over a mid of 103, the seller 2 under a mid of 102.
+    assert costs["effective_trades"] == 2
+    assert costs["effective_half_spread"] == pytest.approx(0.015)
+    assert costs["effective_half_spread_rel"] == pytest.approx((1 / 103 + 2 / 102) / 2)
+
+
+def test_the_fills_of_one_aggressive_order_are_one_trade_against_the_mid_before_it(tmp_path):
+    def at(seconds, seq, order_id, price, qty, kind, side):
+        ts = M0 + seconds * SECOND
+        return Event(ts, ts, seq, order_id, price, qty, kind, side)
+
+    writer = DayWriter(tmp_path, BTCUSD, date(2026, 10, 11))
+    writer.write([
+        at(1, 0, 0, 0, 0, EventType.CLEAR, Side.BUY),
+        at(1, 0, 11, 100, 10, EventType.ADD, Side.BUY),
+        at(1, 0, 12, 102, 1, EventType.ADD, Side.SELL),
+        at(1, 0, 13, 105, 3, EventType.ADD, Side.SELL),
+        # A buyer takes the 102 offer and part of the 105 one.
+        at(5, 0, 12, 102, 1, EventType.TRADE, Side.BUY),
+        at(5, 0, 13, 105, 1, EventType.TRADE, Side.BUY),
+    ])
+    writer.close()
+    costs = dict(zip(COST_COLUMNS, day_costs(writer.path, date(2026, 10, 11), 2, 8)))
+    assert (costs["trades"], costs["fills"], costs["effective_trades"]) == (1, 2, 1)
+    # At 103.5 for a mid of 101 before the first fill.
+    assert costs["effective_half_spread"] == pytest.approx(0.025)
+
+
+def test_the_costs_of_a_day_leave_out_what_its_file_holds_of_the_day_before(tmp_path):
+    feed = Feed()
+    recorder = recording(tmp_path, feed)
+    midnight = T0 + 3 * 3600 * 1_000_000  # 00:35:45 UTC, the next day
+    recorder.on_message(feed.message("deleted", 20, BUY, "83405.00", "0.30000000", at=midnight), midnight * 1000 + 30)
+    recorder.close()
+    costs = dict(zip(COST_COLUMNS, day_costs(recorder.writer.path, date(2026, 10, 12), 2, 8)))
+    # The book as the 11th left it held from midnight to 00:35:45.
+    assert costs["events"] == 1
+    assert costs["quoted_seconds"] == pytest.approx(35 * 60 + 45, abs=0.01)
+    assert costs["quoted_spread_median"] == pytest.approx(5.0)
+
+
+def test_the_costs_source_measures_the_days_that_are_over(tmp_path, monkeypatch):
+    from data_ingest.core.source import Window
+    from data_ingest.sources import microstructure_costs
+
+    path = day_with_two_minutes(tmp_path)
+    (tmp_path / "bitstamp" / "btcusd" / "broken.json").write_text("{")
+    monkeypatch.setattr(microstructure_costs, "CAPTURE_DIR", tmp_path)
+    source = MicrostructureCosts()
+    frame = source.fetch(Window.everything(), today=date(2026, 10, 12))
+    assert list(frame.columns) == source.table.column_names and len(frame) == 1
+    assert frame.iloc[0][["venue", "pair", "date", "trades"]].tolist() == ["bitstamp", "btcusd", date(2026, 10, 11), 2]
+    # The day in progress is not one yet; a window after the day reads nothing.
+    assert source.fetch(Window.everything(), today=date(2026, 10, 11)).empty
+    assert source.fetch(Window(start=date(2026, 10, 12), end=date(2026, 10, 13)), today=date(2026, 10, 13)).empty
+    # A day whose events were removed keeps the row it already has.
+    path.unlink()
+    assert source.fetch(Window.everything(), today=date(2026, 10, 12)).empty
 
 
 # ── the command line ─────────────────────────────────────────────────────────
