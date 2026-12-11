@@ -1,0 +1,231 @@
+"""The terms of the listed derivatives in `refdata`, shared by
+`derivative-products` and `derivative-contracts`.
+
+Leading underscore so the registry's auto-discovery skips this module.
+
+**Products.** One `Product` per trading class (the option root, or the
+future's root): what every contract of the class shares. The values are the
+exchanges' contract specifications, the same quant-trading cross-checks
+(`quant_trading/products/specs.py`, read 2026-12-11), from:
+
+- CME Group, contract specifications of the E-mini and Micro E-mini S&P 500,
+  Nasdaq-100 and Russell 2000 futures;
+- Cboe, SPX, SPX Weeklys (SPXW) and XSP product specifications;
+- OCC, "Characteristics and Risks of Standardized Options" for the equity and
+  ETF options: American, physical delivery of 100 shares unless adjusted.
+
+The ticks of RTY, M2K (0.10 point, CME's FAQ "Return of the Russell 2000")
+and XSP (0.01 on every series, Cboe's XSP specification) were checked on
+2026-12-11. `valid_from` is
+the day the row's terms are asserted from, the product's launch when it
+launched after 2010 (the micro futures, RTY on CME), else 2010-01-01, and for
+the equity options the first chains captured: earlier terms (tick regimes,
+SPX's settlement before 1992) were not checked. A change of terms is a new
+row with a later `valid_from`, the old one closed by `valid_to`, never an
+edit of the old row.
+
+**Contract keys** are quant-trading's `Contract.key`
+(`quant_trading/domain/contracts.py`): `FUT:CME:MES:USD:20270319`,
+`OPT:CBOE:SPXW:USD:20261218:C:6000`, `OPT:SMART:AAPL:USD:20270115:P:252.5`.
+quant-trading looks a contract up by that key, so it is built here exactly as
+it builds it.
+
+**Futures** have no chain to read them from: their contracts come from the
+listing rule. Quarterly (March, June, September, December), expiring on the
+third Friday of the month, or on the NYSE session before it when that Friday
+is not one (the final settlement is the Special Opening Quotation of the
+index, computed from that morning's NYSE opens). What can be wrong: a rule
+is not a listing. A contract CME has not listed yet, or one it lists outside
+the cycle, is not seen; the listing date is not known, so `valid_from` is a
+year before the expiry, a bound inside CME's listing depth (at least five
+quarters), not the day it was listed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from functools import lru_cache
+from typing import Dict, List, Optional, Sequence
+
+import psycopg
+from psycopg import sql
+
+D = Decimal
+
+
+@dataclass(frozen=True)
+class Product:
+    trading_class: str
+    sec_type: str  # "FUT" | "OPT", quant-trading's SecType values
+    symbol: str  # the underlying, as quant-trading's Contract.symbol
+    exchange: str  # as quant-trading keys it: CME, CBOE, SMART
+    multiplier: Decimal
+    tick_size: Decimal  # the minimum tick
+    #: Price-dependent ticks: `tick_above` applies at `tick_threshold` and
+    #: above, `tick_size` below. None: one tick throughout.
+    tick_threshold: Optional[Decimal]
+    tick_above: Optional[Decimal]
+    exercise_style: Optional[str]  # "european" | "american"; None for a future
+    settlement_type: str  # "cash" | "physical"
+    #: When the final settlement value is fixed: "am", the Special Opening
+    #: Quotation of the expiry day; "pm", the official close. None for a
+    #: physically settled option, which delivers shares.
+    settlement_time: Optional[str]
+    timezone: str  # the listing exchange's
+    deliverable: str
+    valid_from: date
+    valid_to: Optional[date] = None
+    note: str = ""
+
+
+def _future(root: str, index: str, multiplier: str, tick: str, launched: date, note: str = "") -> Product:
+    return Product(
+        root, "FUT", root, "CME", D(multiplier), D(tick), None, None, None, "cash", "am", "America/Chicago",
+        f"cash: {multiplier} USD x the Special Opening Quotation of {index}", launched, note=note,
+    )
+
+
+def _index_option(root: str, index: str, tick: str, threshold: Optional[str], above: Optional[str],
+                  settlement_time: str, launched: date, note: str = "") -> Product:
+    return Product(
+        root, "OPT", index, "CBOE", D(100), D(tick), D(threshold) if threshold else None,
+        D(above) if above else None, "european", "cash", settlement_time, "America/Chicago",
+        f"cash: 100 USD x the intrinsic value at the "
+        f"{'Special Opening Quotation' if settlement_time == 'am' else 'official close'} of {index}",
+        launched, note=note,
+    )
+
+
+#: The first day of option chains captured (options-chain-snapshot); the
+#: equity option terms are asserted from it.
+CHAINS_FROM = date(2026, 10, 1)
+
+#: SPY, QQQ and IWM quote in 0.01 throughout (Penny Interval Program); the
+#: other names of options-chain-snapshot in 0.01 below 3.00, 0.05 above.
+PENNY_THROUGHOUT = ("SPY", "QQQ", "IWM")
+EQUITY_ROOTS = ("SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA")
+
+
+def _equity_option(root: str) -> Product:
+    penny = root in PENNY_THROUGHOUT
+    return Product(
+        root, "OPT", root, "SMART", D(100), D("0.01"), None if penny else D("3.00"), None if penny else D("0.05"),
+        "american", "physical", None, "America/New_York", f"100 shares of {root}", CHAINS_FROM,
+    )
+
+
+PRODUCTS: Dict[str, Product] = {p.trading_class: p for p in (
+    _future("ES", "SPX", "50", "0.25", date(2010, 1, 1)),
+    _future("MES", "SPX", "5", "0.25", date(2019, 5, 6)),
+    _future("NQ", "NDX", "20", "0.25", date(2010, 1, 1)),
+    _future("MNQ", "NDX", "2", "0.25", date(2019, 5, 6)),
+    _future("RTY", "RUT", "50", "0.10", date(2017, 7, 10)),
+    _future("M2K", "RUT", "5", "0.10", date(2019, 5, 6)),
+    _index_option("SPX", "SPX", "0.05", "3.00", "0.10", "am", date(2010, 1, 1)),
+    _index_option("SPXW", "SPX", "0.05", "3.00", "0.10", "pm", date(2010, 1, 1)),
+    _index_option("XSP", "XSP", "0.01", None, None, "pm", date(2010, 1, 1)),
+    *(_equity_option(root) for root in EQUITY_ROOTS),
+)}
+
+
+def product_version(trading_class: str, on: date) -> Optional[Product]:
+    """The product row of `trading_class` valid on `on`, None if none is."""
+    product = PRODUCTS.get(trading_class)
+    if product is None or on < product.valid_from or (product.valid_to and on > product.valid_to):
+        return None
+    return product
+
+
+# ---------------------------------------------------------------- keys
+
+def canonical_decimal(value: Decimal) -> str:
+    """quant-trading's `_canonical_decimal`: no exponent, no trailing zeros."""
+    return format(value.normalize(), "f")
+
+
+def contract_key(product: Product, expiry: date, right: Optional[str] = None,
+                 strike: Optional[Decimal] = None, multiplier: Optional[Decimal] = None) -> str:
+    """quant-trading's `Contract.key` of a future or an option of `product`."""
+    parts = [product.sec_type, product.exchange, product.trading_class, "USD", expiry.strftime("%Y%m%d")]
+    if right is not None and strike is not None:
+        parts += [right, canonical_decimal(strike)]
+    mult = product.multiplier if multiplier is None else multiplier
+    if product.sec_type == "OPT" and mult != D(100):
+        parts.append(f"x{canonical_decimal(mult)}")  # an adjusted deliverable
+    return ":".join(parts)
+
+
+def occ_symbol(root: str, expiry: date, right: str, strike: Decimal) -> str:
+    """The 21-character OSI symbol, as OCC and IBKR's `localSymbol` write it:
+    the root padded to six, yymmdd, C or P, the strike in thousandths on
+    eight digits."""
+    thousandths = int((strike * 1000).to_integral_value())
+    return f"{root:<6}{expiry:%y%m%d}{right}{thousandths:08d}"
+
+
+# --------------------------------------------------------- futures rule
+
+def third_friday(year: int, month: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(4 - first.weekday()) % 7 + 14)
+
+
+@lru_cache(maxsize=1)
+def _nyse_sessions() -> frozenset:
+    import pandas_market_calendars as mcal
+
+    schedule = mcal.get_calendar("NYSE").schedule("2000-01-01", f"{date.today().year + 3}-12-31")
+    return frozenset(schedule.index.date)
+
+
+def quarterly_expiry(year: int, month: int, sessions: Optional[frozenset] = None) -> date:
+    """The final settlement day of a quarterly index future: the third
+    Friday, or the NYSE session before it when the Friday is a holiday."""
+    sessions = _nyse_sessions() if sessions is None else sessions
+    day = third_friday(year, month)
+    while day not in sessions:
+        day -= timedelta(days=1)
+    return day
+
+
+#: How long before its expiry a quarterly contract is taken as listed.
+LISTED_BEFORE_EXPIRY = timedelta(days=365)
+
+
+def quarterly_expiries(first: date, last: date, sessions: Optional[frozenset] = None) -> List[date]:
+    """Every quarterly expiry from `first` to `last`, both included."""
+    out = []
+    for year in range(first.year, last.year + 1):
+        for month in (3, 6, 9, 12):
+            expiry = quarterly_expiry(year, month, sessions)
+            if first <= expiry <= last:
+                out.append(expiry)
+    return out
+
+
+# ------------------------------------------------------ dated versions
+
+def ensure_no_overlap(conn: psycopg.Connection, schema: str, table: str, key: Sequence[str]) -> None:
+    """Adds, once, the constraint that no two rows of the same `key` are
+    valid on the same day: their [valid_from, valid_to] ranges (NULL valid_to
+    open-ended) may not overlap. btree_gist is a trusted extension: the
+    database's owner can create it."""
+    name = f"{table}_no_overlap"
+    exists = conn.execute(
+        "SELECT 1 FROM pg_constraint WHERE conname = %s AND conrelid = %s::regclass",
+        (name, f"{schema}.{table}"),
+    ).fetchone()
+    if exists:
+        return
+    conn.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+    conn.execute(
+        sql.SQL(
+            "ALTER TABLE {}.{} ADD CONSTRAINT {} EXCLUDE USING gist ({}, "
+            "daterange(valid_from, valid_to, '[]') WITH &&)"
+        ).format(
+            sql.Identifier(schema), sql.Identifier(table), sql.Identifier(name),
+            sql.SQL(", ").join(sql.SQL("{} WITH =").format(sql.Identifier(k)) for k in key),
+        )
+    )

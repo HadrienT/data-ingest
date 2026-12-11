@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Iterator, Optional, Sequence
 
 import pandas as pd
 
-from .spec import TableSpec, WriteMode
+from .spec import Dataset, TableSpec, WriteMode
 
 if TYPE_CHECKING:
     import psycopg
@@ -96,6 +96,14 @@ class Source(ABC):
     #: a schedule. None: a DAG of its own.
     batch: Optional[str] = None
 
+    #: The datasets of this source whose last day `refdata.dataset_coverage`
+    #: publishes (see `Dataset`). None: one dataset named after the source,
+    #: over the whole table, dated by its default column (`coverage_column`);
+    #: a source with no such column has none. An empty tuple opts out, for a
+    #: table whose dates are not "how far the data goes" (a calendar a year
+    #: ahead, a contract's validity).
+    coverage: Optional[Sequence[Dataset]] = None
+
     @abstractmethod
     def fetch(self, window: Window) -> pd.DataFrame:
         """Return rows for the window, with columns matching the table spec.
@@ -129,6 +137,26 @@ class Source(ABC):
         of what was loaded: it commits or rolls back with the rows. Most
         sources need nothing here.
         """
+
+    def coverage_column(self) -> Optional[str]:
+        """The DATE column that says how far the table goes: `catch_up_on`,
+        else a primary-key column named `date`, else None. Not any DATE
+        column: an S&P 500 entry date or a rating period's start says
+        nothing about how recent the data is."""
+        if self.catch_up_on:
+            return self.catch_up_on
+        types = {c.name: c.type for c in self.table.columns}
+        return "date" if "date" in self.table.primary_key and types["date"] == "DATE" else None
+
+    def datasets(self) -> list[Dataset]:
+        """The datasets `refdata.dataset_coverage` lists for this source,
+        each with its column resolved."""
+        declared = self.coverage
+        if declared is None:
+            column = self.coverage_column()
+            return [Dataset(self.name, column)] if column else []
+        default = self.coverage_column()
+        return [d if d.column else Dataset(d.name, default, d.where) for d in declared]
 
     def default_window(self) -> Window:
         return Window.recent(self.lookback_days)

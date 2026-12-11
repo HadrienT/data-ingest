@@ -102,3 +102,20 @@ class TableSpec:
         into NaN. The writers convert these before copying.
         """
         return [c.name for c in self.columns if c.nullable]
+
+
+@dataclass(frozen=True)
+class Dataset:
+    """A named slice of a source's table whose last day consumers check
+    (`refdata.dataset_coverage`, see sources/dataset_coverage.py).
+
+    `column` is the DATE column that dates the rows, None for the source's
+    default (its `catch_up_on`, else a primary-key column named
+    `date`). `where` restricts the rows: (column, value) pairs of TEXT columns, all equal, so a
+    dataset can be one product of a table that holds several, e.g.
+    ``Dataset("cme_settlements_es", where=(("root", "ES"),))``.
+    """
+
+    name: str
+    column: str | None = None
+    where: Sequence[tuple[str, str]] = ()

@@ -1,0 +1,210 @@
+"""The reference data against a real Postgres (#43): the dated versions
+cannot overlap, the contracts are inserted once, the calendar's coverage is
+written with its sessions, the coverage reads each dataset's last day.
+
+Every table lives in test schemas, dropped afterwards."""
+
+import dataclasses
+import datetime
+
+import pandas as pd
+import psycopg
+import pytest
+
+from data_ingest.config import dsn
+from data_ingest.core.database import Database
+from data_ingest.core.runner import run_source
+from data_ingest.core.source import Source, Window
+from data_ingest.core.spec import Column, Dataset, TableSpec
+from data_ingest.sources import dataset_coverage
+from data_ingest.sources.derivative_contracts import DerivativeContracts
+from data_ingest.sources.derivative_products import DerivativeProducts
+from data_ingest.sources.exchange_calendars import ExchangeCalendars
+from data_ingest.sources.options_chain import OptionsChainSnapshot
+
+pytestmark = pytest.mark.postgres
+
+REF, OPT = "test_refdata", "test_refdata_options"
+
+
+@pytest.fixture(scope="module")
+def db():
+    try:
+        with psycopg.connect(dsn(), connect_timeout=3):
+            pass
+    except Exception as exc:
+        pytest.skip(f"No Postgres reachable at {dsn()}: {exc}")
+    return Database(dsn())
+
+
+@pytest.fixture(autouse=True)
+def clean(db):
+    def drop():
+        with db.connect() as conn:
+            for schema in (REF, OPT):
+                conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+    drop()
+    yield
+    drop()
+
+
+class _Products(DerivativeProducts):
+    table = dataclasses.replace(DerivativeProducts.table, schema=REF)
+
+
+class _Contracts(DerivativeContracts):
+    table = dataclasses.replace(DerivativeContracts.table, schema=REF)
+    chain = (OPT, "chain_snapshot")
+
+
+class _Chain(OptionsChainSnapshot):
+    table = dataclasses.replace(OptionsChainSnapshot.table, schema=OPT)
+
+
+class _Calendars(ExchangeCalendars):
+    table = dataclasses.replace(ExchangeCalendars.table, schema=REF)
+
+
+def test_products_cannot_have_two_versions_valid_on_one_day(db):
+    assert run_source(db, _Products(), Window.recent(0)) > 0
+    assert run_source(db, _Products(), Window.recent(0)) > 0  # replaced, not doubled
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT count(*) FROM {REF}.products WHERE trading_class = 'ES'").fetchone()[0] == 1
+        assert conn.execute(f"SELECT multiplier FROM {REF}.products WHERE trading_class = 'MES'").fetchone()[0] == 5
+    with pytest.raises(psycopg.errors.ExclusionViolation), db.connect() as conn:
+        conn.execute(
+            f"INSERT INTO {REF}.products SELECT trading_class, DATE '2020-01-01', valid_to, sec_type, symbol, exchange, "
+            f"currency, multiplier, tick_size, tick_threshold, tick_above, exercise_style, settlement_type, "
+            f"settlement_time, timezone, deliverable, note FROM {REF}.products WHERE trading_class = 'ES'"
+        )
+
+
+def _chain_rows(day, root="SPXW", strikes=(6000.0, 6012.5)):
+    return pd.DataFrame([{
+        "date": day, "ticker": "^SPX", "expiry": datetime.date(2026, 12, 18), "root": root,
+        "contract_symbol": None, "last_trade_date": None, "option_type": side, "strike": k,
+        "bid": 1.0, "ask": 1.1, "last_price": None, "volume": 0, "open_interest": 0, "implied_volatility": None,
+    } for k in strikes for side in ("call", "put")])
+
+
+def test_contracts_are_inserted_once_and_never_overlap(db):
+    chain = _Chain()
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    db.write(chain.table, _chain_rows(datetime.date(2026, 12, 1)), chain.write_mode)
+    db.write(chain.table, _chain_rows(datetime.date(2026, 12, 2), strikes=(6000.0, 6012.5, 6100.0)), chain.write_mode)
+
+    contracts = _Contracts()
+    first = run_source(db, contracts, Window.everything())
+    assert first > 6
+    assert run_source(db, contracts, Window.everything()) == 0  # nothing new
+    with db.connect() as conn:
+        rows = dict(conn.execute(
+            f"SELECT contract_key, valid_from FROM {REF}.contracts WHERE trading_class = 'SPXW'").fetchall())
+        assert rows == {
+            "OPT:CBOE:SPXW:USD:20261218:C:6000": datetime.date(2026, 12, 1),
+            "OPT:CBOE:SPXW:USD:20261218:P:6000": datetime.date(2026, 12, 1),
+            "OPT:CBOE:SPXW:USD:20261218:C:6012.5": datetime.date(2026, 12, 1),
+            "OPT:CBOE:SPXW:USD:20261218:P:6012.5": datetime.date(2026, 12, 1),
+            "OPT:CBOE:SPXW:USD:20261218:C:6100": datetime.date(2026, 12, 2),
+            "OPT:CBOE:SPXW:USD:20261218:P:6100": datetime.date(2026, 12, 2),
+        }
+        assert conn.execute(
+            f"SELECT count(*) FROM {REF}.contracts WHERE contract_key = 'FUT:CME:ES:USD:20261218'").fetchone()[0] == 1
+
+    # An adjustment is a new version: the old one closed, the next one after.
+    with db.connect() as conn:
+        key = "OPT:CBOE:SPXW:USD:20261218:C:6000"
+        conn.execute(f"UPDATE {REF}.contracts SET valid_to = '2026-12-09' WHERE contract_key = %s", (key,))
+        conn.execute(
+            f"INSERT INTO {REF}.contracts (contract_key, valid_from, valid_to, sec_type, symbol, trading_class, "
+            f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
+            f"deliverable, origin) SELECT contract_key, '2026-12-10', expiry, sec_type, symbol, trading_class, "
+            f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
+            f"deliverable, 'test' FROM {REF}.contracts WHERE contract_key = %s", (key,))
+    with pytest.raises(psycopg.errors.ExclusionViolation), db.connect() as conn:
+        conn.execute(
+            f"INSERT INTO {REF}.contracts (contract_key, valid_from, valid_to, sec_type, symbol, trading_class, "
+            f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
+            f"deliverable, origin) SELECT contract_key, '2026-12-05', expiry, sec_type, symbol, trading_class, "
+            f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
+            f"deliverable, 'test' FROM {REF}.contracts WHERE contract_key = %s AND valid_from = '2026-12-10'", (key,))
+
+
+def test_an_overlapping_contract_fails_the_run(db):
+    contracts = _Contracts()
+    run_source(db, contracts, Window.everything())
+    with db.connect() as conn:
+        conn.execute(f"DELETE FROM {REF}.contracts WHERE contract_key = 'FUT:CME:ES:USD:20261218'")
+        conn.execute(
+            f"INSERT INTO {REF}.contracts (contract_key, valid_from, valid_to, sec_type, symbol, trading_class, "
+            f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
+            f"deliverable, origin) VALUES ('FUT:CME:ES:USD:20261218', '2025-01-01', '2026-12-18', 'FUT', 'ES', "
+            f"'ES', 'CME', 'USD', 50, 0.25, '2026-12-18', '2026-12-18', 'America/Chicago', 'cash', 'x', 'test')")
+    # The stored key is not repeated: a full run reads every key.
+    assert run_source(db, contracts, Window.everything()) == 0
+    with db.connect() as conn:
+        conn.execute(f"DELETE FROM {REF}.contracts WHERE contract_key = 'FUT:CME:ES:USD:20261218'")
+        conn.execute(
+            f"INSERT INTO {REF}.contracts (contract_key, valid_from, valid_to, sec_type, symbol, trading_class, "
+            f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
+            f"deliverable, origin) VALUES ('FUT:CME:ES:USD:20261218', '2026-01-01', NULL, 'FUT', 'ES', "
+            f"'ES', 'CME', 'USD', 50, 0.25, '2026-12-18', '2026-12-18', 'America/Chicago', 'cash', 'x', 'test')")
+
+    class Forgetful(_Contracts):
+        def _stored_keys(self, conn, start):
+            return set()
+
+    with pytest.raises(RuntimeError, match="overlap"):
+        run_source(db, Forgetful(), Window.everything())
+
+
+def test_calendar_coverage_is_written_with_the_sessions(db):
+    calendars = _Calendars()
+    run_source(db, calendars, Window.recent(0))
+    with db.connect() as conn:
+        coverage = dict(conn.execute(f"SELECT exchange, first_day FROM {REF}.calendar_coverage").fetchall())
+        assert set(coverage) == {"NYSE", "NASDAQ", "CBOE", "CME"}
+        early = conn.execute(
+            f"SELECT early_close, close_at FROM {REF}.exchange_sessions WHERE exchange = 'NYSE' AND day = '2026-11-27'"
+        ).fetchone()
+        assert early == (True, datetime.datetime(2026, 11, 27, 18, 0, tzinfo=datetime.timezone.utc))
+        assert conn.execute(
+            f"SELECT count(*) FROM {REF}.exchange_sessions WHERE day = '2026-11-26' AND exchange <> 'CME'"
+        ).fetchone()[0] == 0
+
+
+class _Settlements(Source):
+    name = "test-settlements"
+    table = TableSpec(REF, "settlements", (Column("date", "DATE", nullable=False), Column("root", "TEXT", nullable=False)),
+                      primary_key=("date", "root"))
+    coverage = (Dataset("cme_settlements_es", where=(("root", "ES"),)), Dataset("test-settlements"))
+
+    def fetch(self, window):
+        return pd.DataFrame()
+
+
+class _Missing(_Settlements):
+    name = "test-missing"
+    table = dataclasses.replace(_Settlements.table, name="missing")
+    coverage = None
+
+
+class _Coverage(dataset_coverage.DatasetCoverage):
+    table = dataclasses.replace(dataset_coverage.DatasetCoverage.table, schema=REF)
+
+
+def test_dataset_coverage(db, monkeypatch):
+    settlements = _Settlements()
+    db.ensure_table(settlements.table)
+    db.write(settlements.table, pd.DataFrame({
+        "date": [datetime.date(2026, 12, 9), datetime.date(2026, 12, 10)], "root": ["ES", "NQ"]}))
+    import data_ingest.registry as registry
+    monkeypatch.setattr(registry, "all_sources", lambda: [settlements, _Missing()])
+    run_source(db, _Coverage(), Window.recent(0))
+    with db.connect() as conn:
+        got = {r[0]: r[1:] for r in conn.execute(f"SELECT dataset, last_day, filter FROM {REF}.dataset_coverage")}
+    assert got == {
+        "cme_settlements_es": (datetime.date(2026, 12, 9), "root = ES"),
+        "test-settlements": (datetime.date(2026, 12, 10), None),
+        "test-missing": (None, None),
+    }
