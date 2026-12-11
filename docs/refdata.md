@@ -61,11 +61,9 @@ before the expiry for the AM-settled SPX root), right, strike, the OSI symbol
 can be valid on the same day**: an exclusion constraint on the key and
 `[valid_from, valid_to]` (extension `btree_gist`).
 
-**`con_id` is NULL.** IBKR's contract id comes from IBKR's contract details,
-which needs an IBKR session. Undecided: a data-ingest source with a read-only
-IBKR session (recommended, since data-ingest owns ingestion), or quant-trading
-publishing what it reads. Either fills the column; `derivative-contracts`
-only inserts contracts it has not stored, so it never overwrites it.
+**No IBKR contract id.** quant-trading reads the `conId` from IBKR's contract
+details, builds the contract's key from them and checks it against this
+table; a disagreement stops its day. data-ingest opens no IBKR session.
 
 **OCC adjustments** (split, spin-off, special dividend) change the
 deliverable, the root (AAPL1) and so the key (`x<multiplier>`). Designed as a

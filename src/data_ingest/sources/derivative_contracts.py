@@ -21,13 +21,11 @@ whose trading stops the evening before its Special Opening Quotation; the
 expiry for every other), the strike, the right and the OSI symbol. `valid_to`
 is the expiry: the contract does not exist after it.
 
-**`con_id`, IBKR's contract id, is NULL.** It can only be read from IBKR's
-contract details, which needs a session with IBKR. Who opens it is the
-maintainer's decision: a data-ingest source with a read-only IBKR session
-(recommended: data-ingest owns ingestion, quant-trading's ADR-011), or
-quant-trading publishing what it reads. Whichever does it updates the
-column; this source never writes it again, since it only inserts contracts
-it has not stored.
+**No IBKR contract id.** The table holds no `conId`: quant-trading reads it
+from IBKR's contract details, builds the contract's key from them and checks
+that key against this table, a disagreement stopping its day. Storing the id
+here would mean an IBKR session in data-ingest, sharing quant-trading's
+gateway, for a value quant-trading already gets where it needs it.
 
 **Adjustments.** An OCC adjustment (split, spin-off, special dividend)
 changes a contract's deliverable: OCC gives it a new root (AAPL1) and the
@@ -128,7 +126,6 @@ def _row(product: Product, expiry: date, valid_from: date, origin: str, right: O
         "settlement_time": product.settlement_time,
         "deliverable": product.deliverable,
         "occ_symbol": occ_symbol(product.trading_class, expiry, right, strike) if right else None,
-        "con_id": None,
         "adjusted_from": None,
         "origin": origin,
     }
@@ -196,12 +193,11 @@ class DerivativeContracts(Source):
             Column("settlement_time", "TEXT"),  # am (SOQ), pm (close)
             Column("deliverable", "TEXT", nullable=False),
             Column("occ_symbol", "TEXT"),
-            Column("con_id", "BIGINT"),  # IBKR, not filled yet (see above)
             Column("adjusted_from", "TEXT"),  # the key an OCC adjustment replaced
             Column("origin", "TEXT", nullable=False),  # chain, listing-rule
         ),
         primary_key=("contract_key", "valid_from"),
-        indexes=(("trading_class", "expiry"), ("con_id",)),
+        indexes=(("trading_class", "expiry"),),
     )
 
     def fetch(self, window: Window) -> pd.DataFrame:
