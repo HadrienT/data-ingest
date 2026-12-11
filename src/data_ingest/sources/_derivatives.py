@@ -14,7 +14,9 @@ exchanges' contract specifications, the same quant-trading cross-checks
 - OCC, "Characteristics and Risks of Standardized Options" for the equity and
   ETF options: American, physical delivery of 100 shares unless adjusted.
 
-Values marked † were not confirmed on the exchange's page; `valid_from` is
+The ticks of RTY, M2K (0.10 point, CME's FAQ "Return of the Russell 2000")
+and XSP (0.01 on every series, Cboe's XSP specification) were checked on
+2026-12-11. `valid_from` is
 the day the row's terms are asserted from, the product's launch when it
 launched after 2010 (the micro futures, RTY on CME), else 2010-01-01, and for
 the equity options the first chains captured: earlier terms (tick regimes,
@@ -119,11 +121,11 @@ PRODUCTS: Dict[str, Product] = {p.trading_class: p for p in (
     _future("MES", "SPX", "5", "0.25", date(2019, 5, 6)),
     _future("NQ", "NDX", "20", "0.25", date(2010, 1, 1)),
     _future("MNQ", "NDX", "2", "0.25", date(2019, 5, 6)),
-    _future("RTY", "RUT", "50", "0.10", date(2017, 7, 10), "tick †"),
-    _future("M2K", "RUT", "5", "0.10", date(2019, 5, 6), "tick †"),
+    _future("RTY", "RUT", "50", "0.10", date(2017, 7, 10)),
+    _future("M2K", "RUT", "5", "0.10", date(2019, 5, 6)),
     _index_option("SPX", "SPX", "0.05", "3.00", "0.10", "am", date(2010, 1, 1)),
     _index_option("SPXW", "SPX", "0.05", "3.00", "0.10", "pm", date(2010, 1, 1)),
-    _index_option("XSP", "XSP", "0.01", None, None, "pm", date(2010, 1, 1), "tick since 2010 †"),
+    _index_option("XSP", "XSP", "0.01", None, None, "pm", date(2010, 1, 1)),
     *(_equity_option(root) for root in EQUITY_ROOTS),
 )}
 
