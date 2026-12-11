@@ -320,6 +320,16 @@ consumer: Dupire needs a dividend yield to build a forward, and
 implausible one (above 20 %), has no row that day rather than a zero: a
 consumer reads the ticker's latest stored yield.
 
+It also covers the equities of the CAC 40, DAX, FTSE 100 and Nikkei 225 (the
+universe of `intl-equity-prices`), for quant-modeling's products on them
+(#30). Their yield is computed, not read from Yahoo's `.info`, whose
+trailing yield divides a dividend in the paying currency by a price in the
+quote's: a London line in pence came out a hundred times too small. It is
+the dividends detached in the 365 days up to the last close, over that
+close, from one daily download of the year (dividends and close in the same
+unit). A line with under a year of history has no row; a full year without
+a dividend is a yield of zero.
+
 `ecb-fx` stores the ECB's euro reference rates for every currency it
 publishes, daily since 1999: `value` is the number of units of `currency` per
 euro, and any cross rate follows by division (USD/JPY = JPY per EUR ÷ USD per
