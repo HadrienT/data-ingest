@@ -18,15 +18,16 @@ their forward comes from their own put-call parity, not from a yield.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
-from typing import List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, List, Optional
 
 import pandas as pd
 import yfinance as yf
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
-from ._yfinance_common import retry
+from ._constituents import all_members
+from ._yfinance_common import download_daily_ohlcv, retry
 from .options_chain import DEFAULT_TICKERS, is_index
 
 logger = logging.getLogger("data_ingest.dividend_yields")
@@ -34,7 +35,7 @@ logger = logging.getLogger("data_ingest.dividend_yields")
 
 class DividendYields(Source):
     name = "dividend-yields"
-    description = "Daily trailing dividend yield for the vol-surface ticker universe (yfinance)"
+    description = "Daily trailing dividend yield, option-chain universe and international equities (yfinance)"
     write_mode = WriteMode.UPSERT
     schedule = "0 22 * * 1-5"
     lookback_days = 1  # a point-in-time snapshot of "today's known trailing yield", not a series to backfill
@@ -54,6 +55,11 @@ class DividendYields(Source):
     def tickers(self) -> List[str]:
         return [t for t in DEFAULT_TICKERS if not is_index(t)]
 
+    def intl_tickers(self) -> List[str]:
+        """The equities of `intl-equity-prices`' indices, each once (Airbus
+        is in two of them), without the indices themselves."""
+        return sorted({m.ticker for m in all_members() if m.kind == "equity"})
+
     def fetch(self, window: Window) -> pd.DataFrame:
         today = datetime.now(timezone.utc).date()
         rows = []
@@ -61,6 +67,13 @@ class DividendYields(Source):
             yield_value = _fetch_one_yield(ticker)
             if yield_value is not None:
                 rows.append({"date": today, "ticker": ticker, "trailing_yield": yield_value})
+        intl = self.intl_tickers()
+        start = (today - timedelta(days=_HISTORY_DAYS)).isoformat()
+        history = download_daily_ohlcv(intl, start, (today + timedelta(days=1)).isoformat(), actions=True)
+        intl_yields = trailing_yields(history)
+        for ticker, yield_value in intl_yields.items():
+            rows.append({"date": today, "ticker": ticker, "trailing_yield": yield_value})
+        logger.info("dividend-yields: %d international yields for %d equities", len(intl_yields), len(intl))
 
         if not rows:
             return pd.DataFrame(columns=self.table.column_names)
@@ -70,6 +83,46 @@ class DividendYields(Source):
 #: Above this, treat the field as a data error rather than a real yield --
 #: no equity or broad-index ETF legitimately yields 20%+ trailing.
 _MAX_PLAUSIBLE_YIELD = 0.20
+
+
+#: How far back the international download goes: a year, plus room for a
+#: last close a few days old and for the check that the history spans it.
+_HISTORY_DAYS = 400
+#: A history must start this close to a year before its last close to give
+#: a yield: a line listed in the year has had fewer than a year's dividends.
+_YEAR = timedelta(days=365)
+_YEAR_SLACK = timedelta(days=7)
+
+
+def trailing_yields(history: pd.DataFrame) -> Dict[str, float]:
+    """Per ticker, the dividends detached in the 365 days up to its last
+    close, over that close, from `download_daily_ohlcv(..., actions=True)`
+    rows (Date, Ticker, Close, Dividends). Dividends and close are in the
+    unit Yahoo quotes the line in, so the ratio needs no conversion.
+
+    No entry for a ticker without a close, whose history does not reach a
+    year back, or whose yield is implausible. No dividend in a full year is
+    a yield of zero: the company paid none."""
+    out: Dict[str, float] = {}
+    if history.empty:
+        return out
+    for ticker, rows in history.groupby("Ticker"):
+        priced = rows[rows["Close"].notna() & (rows["Close"] > 0)]
+        if priced.empty:
+            logger.warning("dividend-yields: no close for %s, no row stored", ticker)
+            continue
+        last = priced.sort_values("Date").iloc[-1]
+        last_day: date = last["Date"]
+        if priced["Date"].min() > last_day - _YEAR + _YEAR_SLACK:
+            logger.warning("dividend-yields: %s has under a year of history, no row stored", ticker)
+            continue
+        in_year = rows[(rows["Date"] > last_day - _YEAR) & (rows["Date"] <= last_day)]
+        value = float(in_year["Dividends"].sum()) / float(last["Close"])
+        if not (0.0 <= value <= _MAX_PLAUSIBLE_YIELD):
+            logger.warning("dividend-yields: implausible yield %.4f for %s, no row stored", value, ticker)
+            continue
+        out[str(ticker)] = value
+    return out
 
 
 def _fetch_one_yield(ticker: str) -> Optional[float]:
