@@ -32,6 +32,17 @@ consumer needs to know about each one.
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 
+## Terms of use
+
+The data is stored for personal, internal use: research, backtests and a
+paper trading account on this machine. Several upstreams allow no more:
+Yahoo Finance's terms are for personal use, Cboe's index files may be read
+but not redistributed, and Nasdaq keeps its copyright on the series FRED
+republishes (`NASDAQXQO`). Decided on 2026-12-11 (#44): these sources are
+used on that basis, and **their values do not leave the machine**, not in a
+public repository, an export, a public page or an online demo. A consumer
+that would publish them needs a licensed source first.
+
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa
 yields and the ICE BofA credit OAS — aggregate, by rating (AAA → CCC) and, for
