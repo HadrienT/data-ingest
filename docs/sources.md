@@ -29,6 +29,13 @@ consumer needs to know about each one.
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
+| `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
+| `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
+| `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
+| `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
+
+The four `refdata` sources, the reference data quant-trading reads (calendars,
+contracts, dataset coverage), are described in [refdata.md](refdata.md).
 
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa

@@ -18,7 +18,7 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 24.
+one source among 28.
 
 ## What it collects
 
@@ -34,6 +34,7 @@ one source among 24.
 | Credit | One-year default rates per rating category | ESMA CEREP |
 | Factors | Fama-French three and five factors, momentum | Kenneth French data library |
 | Microstructure | Catalogue of captured order book files, one-minute bars | This repository's capture |
+| Reference data | Exchange calendars, index futures and option contracts with their terms, the last day of every dataset | pandas_market_calendars, exchange specifications, the stored chains |
 
 [`docs/sources.md`](docs/sources.md) lists every source with its table and
 schedule, and what a consumer must know about each one.
@@ -94,7 +95,7 @@ Drop it in `src/data_ingest/sources/`. The registry finds it by import, and
 Airflow generates its DAG on the next scan; it starts paused. Sources that
 read the same upstream can share a `batch`: one DAG runs them together, in one
 process, so the shared download is made once (see `docs/sources.md`). `schema` is the
-domain the data belongs to (`prices`, `macro`, `fundamentals`, `documents`), so
+domain the data belongs to (`prices`, `macro`, `fundamentals`, `documents`, `refdata`), so
 related sources sit together in one database and can still be joined across
 domains.
 
