@@ -29,6 +29,19 @@ consumer needs to know about each one.
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
+| `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
+| `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
+
+## Terms of use
+
+The data is stored for personal, internal use: research, backtests and a
+paper trading account on this machine. Several upstreams allow no more:
+Yahoo Finance's terms are for personal use, Cboe's index files may be read
+but not redistributed, and Nasdaq keeps its copyright on the series FRED
+republishes (`NASDAQXQO`). Decided on 2026-12-11 (#44): these sources are
+used on that basis, and **their values do not leave the machine**, not in a
+public repository, an export, a public page or an online demo. A consumer
+that would publish them needs a licensed source first.
 
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa
@@ -448,3 +461,26 @@ library revises its history at each CRSP vintage, so the table is versioned
 like `fred-macro`; `factors.french_daily_latest` is the current vintage.
 `SMB` differs between the two sets: take the factors of one regression from
 one `dataset`.
+
+`index-futures-daily` stores the daily settlement of each quarterly
+contract of the E-mini and Micro E-mini S&P 500, Nasdaq-100 and Russell 2000
+(ES, MES, NQ, MNQ, RTY, M2K): one row per contract and per CME trade date,
+**not a continuous series**, so the roll stays the strategy's decision. The
+settlement is Yahoo's close of the contract (ESZ26.CME), which matched the
+prices of CME's 15:00 Chicago settlement window rather than the last trade.
+Yahoo serves a contract only while it is listed: there is no history of
+expired contracts, and the table builds it from the first run on. No open
+interest, and the latest session's volume is sometimes the previous one
+repeated. CME's own files cannot be fetched by a script under its terms.
+
+`final-settlements` is the cash settlement value of each expired index
+derivative series family, `refdata.final_settlements (trading_class, expiry,
+value)`, as quant-trading reads it: the SOQ for SPX monthlies and for ES,
+MES, RTY and M2K quarterlies, the official close for SPXW and XSP (every
+trading day since 2022-05-16), from Cboe's published index histories; for NQ
+and MNQ quarterlies the Nasdaq-100 SOQ, Nasdaq's `XQO` read from FRED
+(`NASDAQXQO`, since 2009). A value is written only when the file has it for
+that exact trading day and it is plausible; otherwise no row, and
+quant-trading stops the day.
+The rules are in the module's docstring. The choice of a source for an option
+chain history is [`option-history.md`](option-history.md).
