@@ -45,11 +45,14 @@ def all_sources() -> List[Source]:
 def dag_units() -> List[Tuple[str, List[Source]]]:
     """What each Airflow DAG runs: a batch's sources together, in the order
     their inputs need (`Source.batch`), every other source alone. Named
-    after the batch or the source."""
+    after the batch or the source. A manual source (no schedule and no
+    inputs, see `Source.schedule`) has none."""
     from .core.runner import run_order
 
     units: Dict[str, List[Source]] = {}
     for source in all_sources():
+        if source.schedule is None and not source.inputs:
+            continue
         units.setdefault(source.batch or source.name, []).append(source)
     for name, members in units.items():
         if len(members) > 1 and len({(s.schedule, s.schedule_timezone, tuple(s.inputs)) for s in members}) > 1:

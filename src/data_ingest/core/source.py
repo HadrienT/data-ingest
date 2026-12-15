@@ -65,8 +65,11 @@ class Source(ABC):
     write_mode: WriteMode = WriteMode.UPSERT
 
     #: Cron expression for the routine run, consumed by the Airflow DAG that
-    #: `airflow/dags/data_ingest_dags.py` generates for this source.
-    schedule: str = "0 22 * * 1-5"
+    #: `airflow/dags/data_ingest_dags.py` generates for this source. None:
+    #: a manual source, run by hand from the command line (`ingest run`),
+    #: which gets no DAG, such as a loader of files that only exist on the
+    #: host (`_chain_history.ChainHistoryLoader`).
+    schedule: Optional[str] = "0 22 * * 1-5"
 
     #: The time zone `schedule` is read in (an IANA name). UTC by default; a
     #: source tied to a market's session can follow its clock across the

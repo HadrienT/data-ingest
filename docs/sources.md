@@ -41,8 +41,15 @@ consumer needs to know about each one.
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
 | `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
 | `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
+| `chain-history-thetadata` | `options.chain_history` | snapshot | manual |
+| `chain-history-optionsdx` | `options.chain_history` | snapshot | manual |
+| `chain-history-github-mirror` | `options.chain_history` | snapshot | manual |
 
-The last four sources, the reference data quant-trading reads (calendars,
+A **manual** source (`schedule = None`) has no Airflow DAG: it is run by hand
+with `ingest run <source>`, from the host, because it reads files the Airflow
+containers do not mount. The `chain-history-*` loaders are the three so far.
+
+The four `refdata` sources, the reference data quant-trading reads (calendars,
 contracts, dataset coverage), are described in [refdata.md](refdata.md).
 
 ## Terms of use
@@ -602,3 +609,56 @@ that exact trading day and it is plausible; otherwise no row, and
 quant-trading stops the day.
 The rules are in the module's docstring. The choice of a source for an option
 chain history is [`option-history.md`](option-history.md).
+
+### The option chain history (`options.chain_history`, #51)
+
+End-of-day option chains of several sources in one table, for the
+option-strategy backtests (quant-backtest B18). The contract is identified as
+in `options.chain_snapshot`, `(date, ticker, expiry, root, option_type,
+strike)`, with the same conventions (`^SPX` with the roots `SPX` and
+`SPXW`, `^XSP`, an ETF's root its ticker), **plus the source**: where two
+sources cover a day, both are kept, and choosing between them is the
+consumer's decision. The primary key is `(source, date, ticker, expiry, root,
+option_type, strike)`, and a load replaces one `(source, date, ticker)` as a
+whole (snapshot mode).
+
+| Source value | Loaded by | Tickers | Period | Quote time |
+|---|---|---|---|---|
+| `thetadata` | `chain-history-thetadata` (backfill files of #50) | ^SPX (SPX, SPXW), ^XSP, SPY, QQQ, IWM | 2023-06-01 to 2026-12-10 | 17:15 New York report: last NBBO by then |
+| `optionsdx` | `chain-history-optionsdx` | ^SPX, SPY, QQQ (`OPTIONSDX_UNDERLYINGS`) | 2010 (QQQ 2012) to 2023 | 16:00 New York |
+| `github-mirror` | `chain-history-github-mirror` | SPY, QQQ, IWM | 2008 (QQQ 2011) to 2025-12 | the close, said by its README; not stored |
+
+Columns: `bid`, `ask`, `bid_size`, `ask_size`, `last_price`, `volume`,
+`open_interest` (the mirror only), `underlying_price` (OptionsDX's
+`UNDERLYING_LAST`, the mirror's close of the day; none in ThetaData's
+report), `quote_time` and `last_trade_date` (ThetaData only; NULL when the
+contract did not trade that day). NULL is what a source does not give; a zero
+is a zero the source gave (a missing bid). Vendor implied vols and Greeks are
+not stored: the mirror's are unusable, and `options-chain-iv` is to compute
+one method across sources.
+
+- **SPX roots in OptionsDX.** Its files have no root. A monthly dated on its
+  last trading day (the Thursday, until mid-2016) is stored as `SPX` at its
+  settlement Friday; a third-Friday expiry from late 2016 on, the Thursday
+  next to it then, and an expiry dated a non-session day are stored with the
+  root `SPX/SPXW`: ambiguous, kept rather than guessed. Every other expiry is
+  `SPXW`. The rule is in `chain_history_optionsdx.py`.
+- **Non-session days** are dropped at load (the mirror's 2024-01-15), and
+  logged.
+- **Load registry**: `options.chain_history_loads (source, date, ticker,
+  origin, row_count, loaded_at)`, one row per stored `(source, date,
+  ticker)`, written in the same transaction as the rows. `origin` names the
+  file (or month of a file) with its fingerprint and the loader's version; a
+  loader skips what is registered, so a stopped load resumes, and a changed
+  file is read again. To force a reload, delete the loader's registry rows:
+  `DELETE FROM options.chain_history_loads WHERE source = 'optionsdx'`.
+- **Acceptance checks** (#50, #51): `scripts/check_chain_history.py` counts,
+  per source and ticker, the sessions missing, the crossed quotes, the
+  monthly expiries quoted under both SPX and SPXW, and the days whose
+  put-call parity is violated beyond the spread
+  (`data_ingest/options/history_checks.py`), on the files or, with `--db`,
+  on the stored rows.
+- **Files**: `THETADATA_DIR`, `OPTIONSDX_DIR` and `OPTIONS_DATASET_HIST_DIR`
+  (default `~/data/thetadata`, `~/data/optionsdx`,
+  `~/data/options-dataset-hist`); OptionsDX's archives are read through the
+  `7z` program.
