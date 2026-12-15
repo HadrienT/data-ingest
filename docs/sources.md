@@ -277,6 +277,8 @@ flagged `expiry_rejected`) when:
 | European | `parity_dispersion`: residual dispersion above the median half-band |
 | European | `parity_bounds`: over half the pairs outside the bid/ask parity bounds |
 | European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
+| European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54) |
+| European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from FRED (#54) |
 | American | `parity_dispersion`: the de-Americanized parity forwards near the money spread wider than their half-band |
 | American | `no_spot`: no close for the session; no quote rows |
 
