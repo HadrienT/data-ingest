@@ -30,26 +30,53 @@ monthly's last trading day):
 - an expiry dated L while no expiry is dated S that day: the AM monthly,
   dated on its last trading day (2010 to mid-2016, checked on every
   quarterly expiry): **root SPX, expiry S**;
-- an expiry dated S, or dated L while one is dated S: **ambiguous**, root
-  `SPX/SPXW`, expiry as given. From late 2016 the third Friday has one row
-  per strike although both roots are listed, and which one OptionsDX kept
-  is unknown; the Thursday next to it is then either the AM monthly (2016,
-  2018) or an SPXW Thursday weekly (from 2022);
+- an expiry dated S, from September 2016 (`AM_DATED_ON_S_FROM`), quoted
+  before S, S a Friday and not in `UNRESOLVED_MONTHLIES`: **root SPX**
+  (#73). From late 2016 the file has one row per strike on S although both
+  roots are listed, and the row is the AM monthly's. Where ThetaData has
+  both roots (June to December 2023, 7 expiries), every (type, strike) the
+  file quotes before S is listed under SPX (8 % are not under SPXW), and
+  so is every one of the expiries 2024 to 2029 quoted then (mostly not yet
+  listed as SPXW). Its at-the-money straddle is nearer SPX's than SPXW's
+  on 52 of the last eight sessions' 53 where both quote it, 25 of 25 on
+  the last four, where the two differ by up to a third. Before 2023, the
+  at-the-money variance of the S expiry was placed on the curve of the PM
+  weeklies around it, in sessions: on the four sessions before S, an AM
+  expiry sits about halfway between the session before S and S, a PM one
+  at S (measured on ThetaData's 42 monthlies 2023-2026, with the
+  Monday-Wednesday-Friday weeklies of the earlier years only). The file's
+  expiries sit with the AM ones: 78 of the 86 Friday expiries of 2016-09
+  to 2023-12 are attributed. `UNRESOLVED_MONTHLIES` are those where the AM
+  reading is not at least 100 times likelier than the PM one (December
+  2023, one of them, is settled by the overlap), plus December 2018, whose
+  expiry is dated L on some days and S on others. The figures come from
+  `scripts/measure_optionsdx_spx_roots.py`;
+- an expiry dated S otherwise: **ambiguous**, root `SPX/SPXW`, expiry as
+  given. That is an unresolved month, S a Thursday (April 2019 and 2022),
+  or the quotes of S itself: the AM monthly has settled that morning, yet
+  the rows keep its strikes and some of the previous session's quotes;
+- an expiry dated L while one is dated S, from 2022, S a Friday: the
+  Thursday SPXW weekly (all its strikes are ThetaData's SPXW in 2023), root
+  **SPXW**; before 2022 (December 2018, April 2019) or when S is a
+  Thursday: ambiguous;
 - an expiry dated a day that is not an NYSE session (a few Sundays in 2019,
   two holidays): ambiguous too;
 - any other expiry: a PM-settled weekly, end-of-month or quarterly,
   **root SPXW**.
 
 `options-chain-iv` knows no settlement for `SPX/SPXW` and rejects those
-expiries (`unknown_root`): kept, never guessed.
+expiries (`unknown_root`): kept, never guessed. A change of this rule bumps
+`SPX_ROOTS_VERSION`, which reloads the SPX files only.
 
 **Licence.** None published; the site gives the data "as-is". Used under
 this repository's rule: personal, internal use, never redistributed
 (docs/sources.md, "Terms of use").
 
 **What can be wrong.**
-- The monthly SPX expiries from late 2016 are ambiguous (above): a backtest
-  that needs the AM monthly there needs another source.
+- The monthly SPX expiries from late 2016 are attributed by price (above),
+  not by the vendor. Eight of them (`UNRESOLVED_MONTHLIES`), the two
+  dated on a Thursday and every expiry's own day S stay ambiguous: a
+  backtest that needs the AM monthly there needs another source.
 - The equity options' monthly expiries before 2015 may be dated on the
   Saturday OCC listed them for (the GitHub mirror does): stored as given.
 - The vendor states "an error tolerance of less than 1%" and "a
@@ -87,6 +114,19 @@ SUPPORTED = {
 }
 DEFAULT_UNDERLYINGS = ("spx", "spy", "qqq")
 AMBIGUOUS_ROOT = "SPX/SPXW"
+#: The first settlement day S on which the AM monthly is dated on S itself
+#: and attributed by the module docstring's rule (#73).
+AM_DATED_ON_S_FROM = date(2016, 9, 16)
+#: The monthly expiries of that span that the price test could not settle.
+UNRESOLVED_MONTHLIES = frozenset({
+    date(2016, 11, 18), date(2016, 12, 16), date(2017, 3, 17), date(2017, 6, 16), date(2017, 11, 17),
+    date(2018, 12, 21), date(2021, 6, 18), date(2022, 12, 16),
+})
+#: From this year, an expiry dated L next to one dated S is a Thursday SPXW.
+THURSDAY_WEEKLIES_FROM = 2022
+#: Bumped when the SPX root rule changes: the SPX units' origins change with
+#: it, so the next run reads them again, and only them.
+SPX_ROOTS_VERSION = 2
 
 _ARCHIVE = re.compile(r"^(?P<sym>[a-z]+)_eod_\d{4}.*\.7z$")
 _INNER = re.compile(r"^(?P<sym>[a-z]+)_eod_(?P<year>\d{4})(?P<month>\d{2})\.txt$")
@@ -201,6 +241,13 @@ def _previous_session(day: date) -> date:
     return day
 
 
+def _attributed(settlement: date) -> bool:
+    """Whether an expiry dated on its settlement day S is the AM monthly
+    when quoted before S (the module docstring's rule)."""
+    return (settlement >= AM_DATED_ON_S_FROM and settlement.weekday() == 4
+            and settlement not in UNRESOLVED_MONTHLIES)
+
+
 def spx_roots(dates: pd.Series, expiries: pd.Series) -> Tuple[pd.Series, pd.Series]:
     """Root and expiry of each SPX row by the module docstring's rule."""
     frame = pd.DataFrame({"date": dates.to_numpy(), "expiry": expiries.to_numpy()})
@@ -214,10 +261,17 @@ def spx_roots(dates: pd.Series, expiries: pd.Series) -> Tuple[pd.Series, pd.Seri
             s = monthly_settlement(*month)
             settle[month] = (s, _previous_session(s))
         s, last_trading = settle[month]
-        if not is_session(expiry) or expiry == s:
+        if not is_session(expiry):
             decided.append((AMBIGUOUS_ROOT, expiry))
+        elif expiry == s:
+            decided.append(("SPX", s) if quote_date < s and _attributed(s) else (AMBIGUOUS_ROOT, s))
         elif expiry == last_trading:
-            decided.append((AMBIGUOUS_ROOT, expiry) if s in listed[quote_date] else ("SPX", s))
+            if s not in listed[quote_date]:
+                decided.append(("SPX", s))
+            elif s.weekday() == 4 and s.year >= THURSDAY_WEEKLIES_FROM:
+                decided.append(("SPXW", expiry))
+            else:
+                decided.append((AMBIGUOUS_ROOT, expiry))
         else:
             decided.append(("SPXW", expiry))
     pairs["root"] = [d[0] for d in decided]
@@ -271,7 +325,8 @@ class ChainHistoryOptionsDX(ChainHistoryLoader):
         for month, underlying, archive, member, crc in self.members():
             last = (pd.Timestamp(month) + pd.offsets.MonthEnd(0)).date()
             yield Unit(
-                origin=self.versioned(f"{archive.name}/{member}@{crc}"),
+                origin=self.versioned(f"{archive.name}/{member}@{crc}"
+                                      + (f"+spx-roots-v{SPX_ROOTS_VERSION}" if underlying == "spx" else "")),
                 first=month,
                 last=last,
                 read=lambda archive=archive, member=member, underlying=underlying: parse_optionsdx(

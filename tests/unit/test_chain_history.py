@@ -16,7 +16,7 @@ from data_ingest.registry import all_sources, dag_units, get_source
 from data_ingest.sources import _chain_history as history
 from data_ingest.sources.chain_history_github_mirror import ChainHistoryGitHubMirror, parse_mirror
 from data_ingest.sources.chain_history_optionsdx import (
-    AMBIGUOUS_ROOT, ChainHistoryOptionsDX, monthly_settlement, parse_optionsdx, spx_roots,
+    AMBIGUOUS_ROOT, SPX_ROOTS_VERSION, ChainHistoryOptionsDX, monthly_settlement, parse_optionsdx, spx_roots,
 )
 from data_ingest.sources.chain_history_thetadata import ChainHistoryThetaData
 from synthetic_history import theta_line, write_theta
@@ -120,13 +120,35 @@ def test_spx_roots_rule():
     assert list(stored) == [date(2012, 6, 15), date(2012, 6, 8), date(2012, 6, 29), date(2019, 4, 21)]
 
 
-def test_spx_roots_third_friday_listed_is_ambiguous():
-    quote = date(2022, 6, 1)
-    dates = pd.Series([quote, quote])
-    expiries = pd.Series([date(2022, 6, 16), date(2022, 6, 17)])
+def test_spx_roots_third_friday_is_the_am_monthly_before_its_day():
+    # 2022-06-17: the AM monthly dated on S, the Thursday SPXW weekly next to it.
+    dates = pd.Series([date(2022, 6, 1), date(2022, 6, 1), date(2022, 6, 16), date(2022, 6, 17)])
+    expiries = pd.Series([date(2022, 6, 16), date(2022, 6, 17), date(2022, 6, 17), date(2022, 6, 17)])
     roots, stored = spx_roots(dates, expiries)
+    # On S itself the AM monthly has settled: the rows stay ambiguous.
+    assert list(roots) == ["SPXW", "SPX", "SPX", AMBIGUOUS_ROOT]
+    assert list(stored) == [date(2022, 6, 16)] + [date(2022, 6, 17)] * 3
+    # A far expiry quoted in the last files: checked on ThetaData's 2023 rows.
+    roots, _ = spx_roots(pd.Series([date(2023, 12, 1)]), pd.Series([date(2026, 12, 18)]))
+    assert list(roots) == ["SPX"]
+
+
+@pytest.mark.parametrize("quote, expiry", [
+    (date(2017, 6, 1), date(2017, 6, 16)),  # unresolved by the price test
+    (date(2022, 4, 1), date(2022, 4, 14)),  # Good Friday: S is a Thursday
+    (date(2016, 6, 1), date(2016, 6, 17)),  # before the AM monthly was dated on S
+])
+def test_spx_roots_third_friday_outside_the_rule_is_ambiguous(quote, expiry):
+    roots, stored = spx_roots(pd.Series([quote]), pd.Series([expiry]))
+    assert list(roots) == [AMBIGUOUS_ROOT] and list(stored) == [expiry]
+
+
+def test_spx_roots_thursday_next_to_s_before_2022_is_ambiguous():
+    # December 2018: the expiry is dated L on some days, with S listed too.
+    dates = pd.Series([date(2018, 12, 3), date(2018, 12, 3)])
+    expiries = pd.Series([date(2018, 12, 20), date(2018, 12, 21)])
+    roots, _ = spx_roots(dates, expiries)
     assert list(roots) == [AMBIGUOUS_ROOT, AMBIGUOUS_ROOT]
-    assert list(stored) == [date(2022, 6, 16), date(2022, 6, 17)]
 
 
 @pytest.mark.skipif(shutil.which("7z") is None, reason="needs the 7z program")
@@ -144,6 +166,8 @@ def test_optionsdx_units_read_the_archives(tmp_path):
     frame = history.finish(units[0].read(), "optionsdx", units[0].origin)
     assert len(frame) == 4
     assert set(frame["ticker"]) == {"^SPX"} and set(frame["root"]) == {"SPX", "SPXW"}
+    # The SPX files carry the root rule's version: a new rule reloads them.
+    assert units[0].origin.endswith(f"+spx-roots-v{SPX_ROOTS_VERSION}")
 
 
 # ----------------------------------------------------------- GitHub mirror

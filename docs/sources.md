@@ -640,10 +640,17 @@ one method across sources.
 
 - **SPX roots in OptionsDX.** Its files have no root. A monthly dated on its
   last trading day (the Thursday, until mid-2016) is stored as `SPX` at its
-  settlement Friday; a third-Friday expiry from late 2016 on, the Thursday
-  next to it then, and an expiry dated a non-session day are stored with the
-  root `SPX/SPXW`: ambiguous, kept rather than guessed. Every other expiry is
-  `SPXW`. The rule is in `chain_history_optionsdx.py`.
+  settlement Friday. From late 2016 the third-Friday expiry has one row per
+  strike, and its rows quoted before that Friday are the AM monthly's: they
+  match ThetaData's SPX, not its SPXW, wherever both exist (2023), and their
+  near-expiry variance sits where an AM expiry's does on the PM weeklies'
+  curve. They are stored as `SPX` (#73), except in eight months where that
+  test is not clear-cut, on the expiry day itself, and in the two months
+  whose expiry is a Thursday. The Thursday next to the third Friday is the
+  SPXW weekly from 2022. What is left, and any expiry dated a non-session
+  day, is stored with the root `SPX/SPXW`: ambiguous, kept rather than
+  guessed. Every other expiry is `SPXW`. The rule and its evidence are in
+  `chain_history_optionsdx.py`.
 - **Non-session days** are dropped at load (the mirror's 2024-01-15), and
   logged.
 - **Load registry**: `options.chain_history_loads (source, date, ticker,
