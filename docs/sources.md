@@ -39,6 +39,7 @@ consumer needs to know about each one.
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
 | `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
 | `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
+| `options-chain-thetadata` | `options.chain_history` | snapshot | `30 6 * * 2-6`, New York |
 | `chain-history-thetadata` | `options.chain_history` | snapshot | manual |
 | `chain-history-optionsdx` | `options.chain_history` | snapshot | manual |
 | `chain-history-github-mirror` | `options.chain_history` | snapshot | manual |
@@ -560,7 +561,7 @@ whole (snapshot mode).
 
 | Source value | Loaded by | Tickers | Period | Quote time |
 |---|---|---|---|---|
-| `thetadata` | `chain-history-thetadata` (backfill files of #50) | ^SPX (SPX, SPXW), ^XSP, SPY, QQQ, IWM | 2023-06-01 to 2026-12-10 | 17:15 New York report: last NBBO by then |
+| `thetadata` | `chain-history-thetadata` (backfill files of #50), then `options-chain-thetadata` every session (#62) | ^SPX (SPX, SPXW), ^XSP, SPY, QQQ, IWM | from 2023-06-01 | 17:15 New York report: last NBBO by then |
 | `optionsdx` | `chain-history-optionsdx` | ^SPX, SPY, QQQ (`OPTIONSDX_UNDERLYINGS`) | 2010 (QQQ 2012) to 2023 | 16:00 New York |
 | `github-mirror` | `chain-history-github-mirror` | SPY, QQQ, IWM | 2008 (QQQ 2011) to 2025-12 | the close, said by its README; not stored |
 
@@ -598,3 +599,12 @@ one method across sources.
   (default `~/data/thetadata`, `~/data/optionsdx`,
   `~/data/options-dataset-hist`); OptionsDX's archives are read through the
   `7z` program.
+
+**`options-chain-thetadata`, every session (#62).** It asks the Theta
+Terminal (docs/operations.md, "ThetaData") for each session after the last
+one stored for `thetadata`, the morning after (the free account's delay),
+and writes it with the backfill loader's parser: the backfill and the daily
+rows are one series. Yahoo's `options.chain_snapshot` goes on next to it:
+on the ETF options both are the same closing NBBO; on the index options
+ThetaData's chains are fuller and their parity tighter (#62). A session the
+terminal has no data for is not written and fails the run.

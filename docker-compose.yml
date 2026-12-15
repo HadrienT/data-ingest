@@ -53,6 +53,8 @@ x-airflow-common:
     SEC_USER_AGENT: ${SEC_USER_AGENT:-}
     SEC_TICKERS: ${SEC_TICKERS:-}
     CAPTURE_DIR: /data/capture
+    # The Theta Terminal on this stack's network (theta-terminal below).
+    THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/logs:/opt/airflow/logs
@@ -111,6 +113,7 @@ services:
       SEC_USER_AGENT: ${SEC_USER_AGENT:-}
       SEC_TICKERS: ${SEC_TICKERS:-}
       CAPTURE_DIR: /data/capture
+      THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
     # Runs to completion: for manual/ad-hoc runs only. The schedule itself is
@@ -145,6 +148,35 @@ services:
     healthcheck:
       # The sidecar of each pair's open day is rewritten every 15 seconds.
       test: ["CMD-SHELL", "[ $$(find /data/capture -name '*.json' -mmin -2 | wc -l) -ge $$(echo $$CAPTURE_PAIRS | tr , ' ' | wc -w) ]"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # --- ThetaData: the Theta Terminal, for options-chain-thetadata. ---------
+  # ThetaData's local gateway (a Java program, ThetaData's jar and the
+  # account's creds.txt in THETA_TERMINAL_DIR, which never enter the
+  # repository or the image). It listens on every interface whatever its
+  # config.toml says (#50), so it has NO published port: only the services
+  # of this stack reach it, at http://theta-terminal:25503; nothing on the
+  # host's network does. Behind a profile, so that no deploy starts it
+  # while another terminal holds the login (two terminals with one account
+  # log each other out): start it by hand once, docs/operations.md.
+  theta-terminal:
+    image: eclipse-temurin:21-jre
+    profiles: ["thetadata"]
+    restart: unless-stopped
+    # The owner of THETA_TERMINAL_DIR, so creds.txt (mode 600) can be read.
+    user: "${THETA_UID:-1000}:${THETA_GID:-1000}"
+    working_dir: /opt/theta
+    command: ["java", "-jar", "/opt/theta/ThetaTerminalv3.jar"]
+    volumes:
+      # The terminal writes its telemetry spool there.
+      - ${THETA_TERMINAL_DIR:-~/ThetaTerminal}:/opt/theta
+    expose:
+      - "25503"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://127.0.0.1:25503/ || exit 1"]
       interval: 60s
       timeout: 10s
       retries: 3
