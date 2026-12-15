@@ -18,13 +18,13 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 32.
+one source among 33.
 
 ## What it collects
 
 | Domain | Data | Origin |
 |---|---|---|
-| US equities | Daily prices, raw prices with dividends and splits kept apart, S&P 500 membership since 1996 | Yahoo Finance |
+| US equities | Daily prices, raw prices with dividends and splits kept apart, S&P 500 membership since 1996 and why members stopped trading | Yahoo Finance, SEC EDGAR |
 | International equities | CAC 40, DAX, FTSE 100 and Nikkei 225: constituents and indices since 2000 | Yahoo Finance |
 | Options | Daily chain snapshots on liquid names and SPX/XSP, dividend yields; implied vols, forwards and discounts computed from them | Yahoo Finance |
 | Rates and macro | Treasury curve, SOFR, VIX, credit spreads by rating; EUR, GBP, CHF and JPY rates and government curves | FRED, ECB, Bank of England, SNB, Bank of Japan, Japan MoF |
