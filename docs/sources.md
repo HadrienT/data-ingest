@@ -31,6 +31,8 @@ consumer needs to know about each one.
 | `sp500-delistings` | `prices.sp500_delistings` | upsert | `0 6 * * 0` |
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `q-factors` | `factors.q_factors` | versioned | `15 9 * * 6` |
+| `bab-factor` | `factors.bab` | upsert | after `equity-raw-prices`, `equity-dividends`, `equity-splits`, `sp500-membership` and `fred-macro` |
+| `tsmom-factor` | `factors.tsmom` | upsert | after `sp500-prices`, `ecb-fx` and `fred-macro` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
 | `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
@@ -587,7 +589,15 @@ that "You may not reproduce, modify, copy, alter in any way, distribute
 [...] or publish any information obtained from this Website without AQR's
 express prior written consent", and the data set pages grant nothing more.
 Copying the files into this database is a copy; it needs AQR's written
-consent first.
+consent first. Instead (#69), **BAB and TSMOM are rebuilt from their papers'
+methods** on the data held here: `bab-factor` (Frazzini and Pedersen 2014, on
+the S&P 500 members point in time) writes `factors.bab`, `tsmom-factor`
+(Moskowitz, Ooi and Pedersen 2012, on 24 equity indices, commodity series,
+currencies and Treasury yields) writes `factors.tsmom`, both monthly and
+daily and **in decimal**. They are replications, with a survivorship bias
+for BAB and a thin, partly proxied universe for TSMOM; the method and every
+departure from the papers are in [replicated-factors.md](replicated-factors.md).
+QMJ is not rebuilt: it needs the accounting items of past members (#60).
 
 `index-futures-daily` stores the daily settlement of each quarterly
 contract of the E-mini and Micro E-mini S&P 500, Nasdaq-100 and Russell 2000
