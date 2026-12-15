@@ -732,13 +732,14 @@ def test_the_command_records_every_pair_it_is_given(tmp_path, monkeypatch):
 
     seen = {}
 
-    async def fake_run(root, pairs, check_interval, max_bytes):
-        seen.update(root=root, pairs=pairs, check_interval=check_interval, max_bytes=max_bytes)
+    async def fake_run(root, pairs, check_interval, max_bytes, max_days):
+        seen.update(root=root, pairs=pairs, check_interval=check_interval, max_bytes=max_bytes, max_days=max_days)
 
     monkeypatch.setattr(service, "run", fake_run)
-    assert cli.main(["capture", "--pair", "btcusd,nearusd", "--dir", str(tmp_path), "--max-gb", "1.5"]) == 0
+    assert cli.main(["capture", "--pair", "btcusd,nearusd", "--dir", str(tmp_path), "--max-gb", "1.5",
+                     "--max-days", "14"]) == 0
     assert seen == {"root": tmp_path, "pairs": ["btcusd", "nearusd"], "check_interval": 600.0,
-                    "max_bytes": 1_500_000_000}
+                    "max_bytes": 1_500_000_000, "max_days": 14}
 
 
 # ── live ─────────────────────────────────────────────────────────────────────
@@ -764,3 +765,18 @@ def test_live_feed_replays_to_the_book_the_exchange_publishes(tmp_path):
     (other,) = tmp_path.glob("bitstamp/nearusd/*.qmev")
     report = verify(other)
     assert report["events"] > 300 and report["invalid_events"] == 0 and report["checkpoints"]["failed"] == 0
+
+
+def test_days_older_than_the_retention_go(tmp_path):
+    for day in (9, 10, 11, 12):
+        writer = DayWriter(tmp_path, BTCUSD, date(2026, 10, day))
+        writer.write([Event(1, 1, 0, 0, 0, 0, EventType.CLEAR, Side.BUY)])
+        writer.checkpoint(snapshot())
+        writer.close(closed=True)
+    today = date(2026, 10, 12)
+    # Two days before today are kept: the 10th and the 11th; the 9th goes.
+    assert tidy(tmp_path, today, max_days=2) == {"compressed": 3, "removed": 1}
+    kept = sorted(path.name for path in tmp_path.rglob("*.qmev*"))
+    assert kept == ["btcusd-2026-10-10.qmev.xz", "btcusd-2026-10-11.qmev.xz", "btcusd-2026-10-12.qmev"]
+    assert (tmp_path / "bitstamp" / "btcusd" / "btcusd-2026-10-09.json").exists()
+    assert tidy(tmp_path, today, max_days=2) == {"compressed": 0, "removed": 0}

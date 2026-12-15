@@ -89,26 +89,52 @@ which makes it about four times smaller; `xz -d` gives back the file
 is the smallest of the three on these files (4.3 times against 3.8 and 3.1 on
 twenty minutes of BTC/USD) and Python reads it without a dependency.
 
-**Retention** is a budget, not a number of days: `CAPTURE_MAX_GB` in `.env`
-(40 by default; 0 keeps everything). When the directory weighs more, the
-service removes the events and the checkpoints of the oldest days, whatever
-the pair, until it fits. The day being recorded is never touched. The sidecar
+**Retention** is two weeks: `CAPTURE_MAX_DAYS` in `.env` (14 by default,
+decided on 2026-12-15, #18; 0 keeps every day). The events and the
+checkpoints of a day more than 14 days before today are removed, whatever the
+pair. `CAPTURE_MAX_GB` (40 by default; 0 for no limit) stays as a guard: when
+the directory weighs more, the oldest days go too, until it fits. The day being recorded is never touched. The sidecar
 of a removed day stays, and so do its rows in Postgres: what was computed
 from a file outlives it. A day that is gone cannot be had again, Bitstamp
 does not serve the history of its orders.
 
-**Volume**, extrapolated from those minutes of a Monday morning: 11.7 million
-events and 0.58 GB a day for BTC/USD while the day is open, 0.13 GB once
-compressed, plus 16 MB of checkpoints. About 0.15 GB a day in all, so the
-default budget holds some 270 days. A full day
-has not been measured yet, and a busy one will weigh several times more: the
-catalogue below measures every day from now on (`events`, `bytes`), and the
-budget is to be set again on a measured week.
+**Volume**, measured on the 64 full days of 12 October to 14 December 2026
+(`microstructure.capture_files`): BTC/USD's activity doubled over the
+period. From 4 November on, a day held 28.6 million events on average (47
+million at most), and weighed 0.33 GB once compressed (0.55 GB at most),
+plus 14 MB of checkpoints; the open day is about 2.4 times its compressed
+size. The first estimate, from twenty minutes of a quiet Monday morning, was
+0.15 GB a day. Two weeks are thus about 5 GB, 8 on the busiest days seen,
+well inside the 40 GB guard.
 
 **Holes.** A message is sometimes missing from the feed: one of BTC/USD's was
 lost twice in ten minutes on one connection while another connection, open at
 the same time, received it. Each costs a fresh book in the file (0.5 MB for
 BTC/USD). The rate is in the catalogue (`gaps`, `chain_breaks`), per day.
+
+**Acceptance** (#18): the full day of 14 December 2026, 34.0 million events,
+replayed by `capture-verify` with a book that refuses an invalid event, gives
+the book the exchange published at each of its 143 checkpoints (every order,
+side, price and quantity), with one hole (one number skipped, a reconnection),
+no crossed book, and no time going backwards.
+
+Measured on the full days:
+
+| days | gaps a day | reconnections | broken chains | checkpoints that differ from the exchange's |
+|---|---|---|---|---|
+| 12 to 22 October (11) | 33.5 | 10 | 302 | 62 of 1,380 |
+| 23 October to 3 November (12) | 8.1 | 4 | 0 | 90 of 1,724 |
+| 4 November to 14 December (41) | 0.54 | 12 | 0 | 1 of 5,889 |
+
+The early weeks were worse, for a reason not found: no change to the
+capture's code falls on 23 October or 4 November, when the broken chains and
+then most of the failed checkpoints stopped (the feed's side or the network
+are what is left). Since 4 November a day has
+one hole every other day on average, most of them a reconnection, and its
+book matches the exchange's at every checkpoint but one in six thousand. No
+crossed book was recorded. Messages about an order the recorder did not know,
+or with an empty quantity (`unknown_order`, `empty_order` in the sidecar),
+are about 170 a day, out of 28 million: counted, and left out of the book.
 
 **In Postgres**, computed from the files and never the reverse. The capture
 itself does not touch the database, so it records through an outage; three

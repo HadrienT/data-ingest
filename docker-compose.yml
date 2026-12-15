@@ -122,7 +122,8 @@ services:
   # Connections to Bitstamp's public order book feed that stay open and write
   # one event file per pair and per day (src/data_ingest/capture/). It needs
   # neither Postgres nor an account. It also compresses the days that are
-  # over and removes the oldest ones above CAPTURE_MAX_GB. Recreating it
+  # over and removes those older than CAPTURE_MAX_DAYS, and the oldest ones
+  # above CAPTURE_MAX_GB. Recreating it
   # leaves a hole of a few seconds in the day's files, so it is only recreated
   # when its image changes.
   capture:
@@ -137,6 +138,7 @@ services:
       CAPTURE_DIR: /data/capture
       CAPTURE_PAIRS: ${CAPTURE_PAIRS:-btcusd}
       CAPTURE_MAX_GB: ${CAPTURE_MAX_GB:-40}
+      CAPTURE_MAX_DAYS: ${CAPTURE_MAX_DAYS:-14}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture
     command: ["capture", "--pair", "${CAPTURE_PAIRS:-btcusd}"]
