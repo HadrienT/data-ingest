@@ -103,3 +103,21 @@ def test_a_batch_runs_every_source_then_fails_if_one_did(dags, monkeypatch):
     with pytest.raises(RuntimeError, match="equity-raw-prices"):
         module.run_unit(names, full=True)
     assert ran == names
+
+
+def test_no_static_execution_timeout_cuts_a_full_run_short(dags):
+    module, built, _ = dags
+    assert "execution_timeout" not in module.DEFAULT_ARGS
+    assert module.FULL_RUN_TIMEOUT > module.RUN_TIMEOUT
+
+
+def test_time_limit_raises_once_the_limit_has_passed(dags):
+    import time
+    from datetime import timedelta
+
+    module, _, _ = dags
+    with pytest.raises(module.RunTimeout):
+        with module.time_limit(timedelta(seconds=0.05)):
+            time.sleep(1)
+    with module.time_limit(timedelta(seconds=5)):
+        pass

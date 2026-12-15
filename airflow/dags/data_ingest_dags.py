@@ -22,14 +22,21 @@ they download from the same upstream is downloaded once. The task runs every
 source of the batch even when one fails, then fails if any did, and
 publishes every source's Asset when none did.
 
-`retries`/`retry_delay`/`execution_timeout` carry over what the old
-`data-ingest@.service` systemd unit did (`StartLimitBurst=3`,
-`RestartSec=120`, `TimeoutStartSec=1800`).
+`retries`/`retry_delay` and the 30-minute limit of a routine run carry over
+what the old `data-ingest@.service` systemd unit did (`StartLimitBurst=3`,
+`RestartSec=120`, `TimeoutStartSec=1800`). A full run (`{"full": true}`)
+reads the whole history and takes hours for some sources
+(`options-chain-iv`, `microstructure-*`), so the limit is set inside the task
+from its `full` param, `RUN_TIMEOUT` or `FULL_RUN_TIMEOUT`: Airflow's
+`execution_timeout` is fixed per task and would kill every full run at 30
+minutes, each retry starting over.
 """
 
 from __future__ import annotations
 
 import logging
+import signal
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pendulum
@@ -46,8 +53,32 @@ logger = logging.getLogger("data_ingest")
 DEFAULT_ARGS = {
     "retries": 3,
     "retry_delay": timedelta(minutes=2),
-    "execution_timeout": timedelta(minutes=30),
 }
+
+RUN_TIMEOUT = timedelta(minutes=30)
+FULL_RUN_TIMEOUT = timedelta(hours=12)
+
+
+class RunTimeout(Exception):
+    """The run outlived its limit (`RUN_TIMEOUT` or `FULL_RUN_TIMEOUT`)."""
+
+
+@contextmanager
+def time_limit(limit: timedelta):
+    """Raises `RunTimeout` in the block once `limit` has passed. The task
+    body runs in the main thread of its own process, as Airflow's own
+    `execution_timeout` (SIGALRM as well) requires."""
+
+    def expire(signum, frame):
+        raise RunTimeout(f"run exceeded {limit}")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, limit.total_seconds())
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def start_date(source):
@@ -121,7 +152,9 @@ def _build_dag(unit: str, source_names) -> DAG:
         # form — no Jinja templating of a CLI flag through a shell string.
         @task(task_id="run", outlets=[asset(name) for name in source_names])
         def run(params: dict) -> int:
-            return run_unit(source_names, bool(params.get("full")))
+            full = bool(params.get("full"))
+            with time_limit(FULL_RUN_TIMEOUT if full else RUN_TIMEOUT):
+                return run_unit(source_names, full)
 
         run()
 
