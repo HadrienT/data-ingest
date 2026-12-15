@@ -49,6 +49,14 @@ ingest run --all             # every source; one failure does not stop the rest
 ingest status                # rows and date range per source
 ```
 
+`ingest status` reads no large table whole. A source that is one slice of a
+shared table (each loader of `options.chain_history`, by its `source`
+column) is shown for that slice. Rows are counted below 5 million (planner's
+estimate), shown as `~N (rows estimated)` above, and taken from the load
+registry where the source keeps one (`options.chain_history_loads`). On a
+large table the date range is read only through an index (MIN/MAX on the
+leading columns); otherwise it shows `? -> ?`.
+
 ## Write modes
 
 The mode is the interesting part of a source's declaration, because different

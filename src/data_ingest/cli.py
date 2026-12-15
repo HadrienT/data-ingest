@@ -16,6 +16,7 @@ import asyncio
 import logging
 import signal
 import sys
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import List, Optional
@@ -84,18 +85,66 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+#: Above this many rows (the planner's estimate), `ingest status` shows the
+#: estimate rather than counting, and gives the date range only when an index
+#: answers it: a count or a MIN/MAX over a table of that size is a full scan
+#: of it (options.chain_history: about 150M rows, tens of GB, #75).
+EXACT_COUNT_LIMIT = 5_000_000
+
+
+@dataclass(frozen=True)
+class Stored:
+    """What `ingest status` says of a source's rows."""
+
+    rows: int
+    how: str  # "counted", "estimated" (planner) or "registry" (Source.stored_rows)
+    first: Optional[object] = None
+    last: Optional[object] = None
+    bounded: bool = True  # False when the range was not read: it needs a full scan
+
+
+def stored(db: Database, source, exact_limit: int = EXACT_COUNT_LIMIT) -> Stored:
+    """The rows of `source` and the range of the column that dates them.
+
+    A source declaring one dataset (`Source.datasets`) is that dataset's
+    slice of its table (the `source` column of a shared table), dated by the
+    dataset's column; any other source is its whole table, dated by its
+    first DATE column. Read without scanning a large table: the rows from
+    the source's registry when it keeps one, else counted below
+    `exact_limit` and estimated above; the range read only through an
+    index on a large table."""
+    datasets = source.datasets()
+    where = datasets[0].where if len(datasets) == 1 else ()
+    dated = datasets[0].column if len(datasets) == 1 else None
+    dated = dated or next((c.name for c in source.table.columns if c.type == "DATE"), None)
+
+    rows, how = source.stored_rows(db), "registry"
+    if rows is None:
+        rows, how = db.estimated_rows(source.table, where), "estimated"
+        if rows < exact_limit:
+            rows, how = db.row_count(source.table, where), "counted"
+    if dated is None:
+        return Stored(rows, how)
+    found = db.bounds(source.table, dated, where, indexed_only=rows >= exact_limit)
+    if found is None:
+        return Stored(rows, how, bounded=False)
+    return Stored(rows, how, *found)
+
+
+def status_line(name: str, table: str, s: Stored) -> str:
+    count = f"~{s.rows}" if s.how == "estimated" else str(s.rows)
+    span = f"{s.first} -> {s.last}" if s.bounded else "? -> ? (no index on the date)"
+    notes = {"estimated": "  (rows estimated)", "registry": "  (rows from the load registry)"}
+    return f"{name:<16} {table:<22} {count:>10} rows  {span}{notes.get(s.how, '')}"
+
+
 def cmd_status(_args: argparse.Namespace) -> int:
     db = Database(dsn())
     for source in all_sources():
         if not db.table_exists(source.table):
             print(f"{source.name:<16} {source.table.qualified:<22} not created yet")
             continue
-        count = db.row_count(source.table)
-        # The first DATE column dates the rows ("date" for most sources; the
-        # SEC tables have none by that name).
-        dated = next((c.name for c in source.table.columns if c.type == "DATE"), None)
-        first, last = db.bounds(source.table, dated) if dated else (None, None)
-        print(f"{source.name:<16} {source.table.qualified:<22} {count:>10} rows  {first} -> {last}")
+        print(status_line(source.name, source.table.qualified, stored(db, source)))
     return 0
 
 
