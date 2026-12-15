@@ -158,6 +158,19 @@ def test_an_overlapping_contract_fails_the_run(db):
         run_source(db, Forgetful(), Window.everything())
 
 
+def test_an_adjusted_root_without_a_memo_fails_the_run_after_the_write(db):
+    chain = _Chain()
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    day = datetime.date(2026, 12, 1)
+    db.write(chain.table, pd.concat([_chain_rows(day), _chain_rows(day, root="SPXW1", strikes=(6000.0,))]),
+             chain.write_mode)
+    with pytest.raises(RuntimeError, match="SPXW1"):
+        run_source(db, _Contracts(), Window.everything())
+    with db.connect() as conn:
+        classes = dict(conn.execute(f"SELECT trading_class, count(*) FROM {REF}.contracts GROUP BY 1").fetchall())
+    assert classes["SPXW"] == 4 and "SPXW1" not in classes
+
+
 def test_calendar_coverage_is_written_with_the_sessions(db):
     calendars = _Calendars()
     run_source(db, calendars, Window.recent(0))

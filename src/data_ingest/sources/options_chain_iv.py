@@ -65,6 +65,19 @@ the day it happens, not on every later run that recomputes the older days of
 its lookback (an unregistered ticker makes its day due again), nor on a run
 whose last day is older than the latest snapshot.
 
+A European ticker is checked against the stored index close: the median
+of ln(F DF / S) over its accepted expiries up to 30 days, where F DF is the
+spot less a few basis points of dividends, must stay within 50 bp of zero
+(`SPOT_CHECK_BP`). A chain that fails is of another moment than the close:
+every expiry is rejected (`spot_mismatch`) and the ticker is unusable.
+
+**Holidays** (#54). A snapshot dated a day that is not an NYSE session holds
+the previous session's quotes for the ETFs and stocks, but not for the
+index options: on Thanksgiving 2026, Yahoo's SPX and XSP quotes put the index
+63 bp above the previous close, a later quote. The European tickers are not
+computed on such a day (`non_session_day`, not registered, a warning and not
+an error), and the day's curve then comes from FRED.
+
 Times: `ttm` is in years, ACT/365F, from the close of the NYSE session the
 chain's quotes are from (the snapshot runs after the close; a holiday's
 snapshot holds the previous session's quotes) to the settlement: 09:30 New
@@ -103,7 +116,7 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 3
+METHOD_VERSION = 4
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -125,6 +138,14 @@ SHORT_MATURITY = 7.0 / 365.0
 MAX_PARITY_DISPERSION = 1.0
 #: ...and so is one where more than this share of pairs break the bounds.
 MAX_BOUND_VIOLATIONS = 0.5
+#: The European chains' check against the index close (#54): over the
+#: accepted expiries up to this maturity, the median of ln(F DF / S) must be
+#: within this many basis points of zero. F DF is the spot less the dividends
+#: to the expiry, a few basis points on a month; the quotes' asynchrony with
+#: the 16:00 close moved it by up to 22 bp on the sessions of December 2026,
+#: a quote taken after the index moved (2026-11-26) by 63.
+SPOT_CHECK_MATURITY = 30.0 / 365.0
+SPOT_CHECK_BP = 50.0
 #: American diagnostics: the band around the carry forward where the parity
 #: forward is measured, and the fewest pairs it needs.
 AMERICAN_PARITY_BAND = 0.05
@@ -240,6 +261,9 @@ class _Day:
     loads: List[dict] = field(default_factory=list)
     #: Tickers with raw quotes that day but no kept quote: not registered.
     unusable: List[str] = field(default_factory=list)
+    #: Tickers deliberately not computed that day, with the reason: not
+    #: registered either, but expected, so not an error (#54).
+    withheld: Dict[str, str] = field(default_factory=dict)
     #: The dividend schedules of the registered discrete-dividend tickers.
     dividends: pd.DataFrame = field(default_factory=lambda: _empty(DIVIDEND_COLUMNS))
 
@@ -318,7 +342,7 @@ class OptionsChainIV(Source):
         pending = self._pending
         if pending is None:
             return
-        tickers = [load["ticker"] for load in pending.loads] + list(pending.unusable)
+        tickers = [load["ticker"] for load in pending.loads] + list(pending.unusable) + list(pending.withheld)
         written = set(frame["ticker"].unique()) if "ticker" in frame else set()
         empty = [t for t in tickers if t not in written]
         if empty:
@@ -746,6 +770,16 @@ def _empty(columns) -> pd.DataFrame:
     return pd.DataFrame(columns=[c.name for c in columns])
 
 
+def spot_gap_bp(rows: List[dict]) -> Optional[float]:
+    """The median of ln(F DF / S), in basis points, over a European
+    ticker's accepted expiries up to SPOT_CHECK_MATURITY: how far its quotes
+    put the index from the stored close. None without a close or such an
+    expiry."""
+    gaps = [np.log(r["forward"] * r["discount"] / r["spot"]) for r in rows
+            if r["status"] == "accepted" and r["spot"] and r["ttm"] <= SPOT_CHECK_MATURITY]
+    return float(np.median(gaps)) * 1e4 if gaps else None
+
+
 def _expiry_row(day, ticker, expiry, root, exercise, **values) -> dict:
     row = {c.name: None for c in EXPIRY_COLUMNS}
     row.update(date=day, ticker=ticker, expiry=expiry, root=root, exercise=exercise, method_version=METHOD_VERSION)
@@ -848,10 +882,20 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
     expiry_rows: List[dict] = []
     quotes: List[pd.DataFrame] = []
 
-    # 1. Free parity fits of the European expiries, and the day's curve.
+    # 1. Free parity fits of the European expiries, and the day's curve. On
+    # a day that is not a session (a holiday's snapshot), the index chains
+    # are not the previous session's quotes (Yahoo refreshes them later, at
+    # another level of the index): they are not computed, and give the curve
+    # nothing (#54).
     groups = []
     nodes = []
+    withheld: Dict[str, str] = {}
     for (ticker, root, expiry), group in chain[chain["ticker"].isin(european)].groupby(["ticker", "root", "expiry"]):
+        if day != session:
+            withheld[ticker] = "non_session_day"
+            expiry_rows.append(_expiry_row(day, ticker, expiry, root, "european", status="rejected",
+                                           rejection_reason="non_session_day", n_quotes=0))
+            continue
         settlement = SETTLEMENT.get(root)
         if settlement is None:
             expiry_rows.append(_expiry_row(day, ticker, expiry, root, "european", status="rejected",
@@ -870,10 +914,11 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
     if curve is None:
         logger.error("options-chain-iv %s: no discount curve (no European parity, no FRED): nothing computed", day)
         return pd.DataFrame(), _Day(day, pd.DataFrame(expiry_rows, columns=[c.name for c in EXPIRY_COLUMNS]),
-                                    unusable=list(tickers))
+                                    unusable=[t for t in tickers if t not in withheld], withheld=withheld)
     fallback = int(Flag.RATE_FALLBACK) if curve.source == "fred" else 0
 
     # 2. European expiries, refitted at the curve's DF.
+    european_rows: Dict[str, List[Tuple[pd.DataFrame, dict]]] = {}
     for ticker, root, expiry, group, ttm, free in groups:
         discount = float(curve.discount(ttm))
         underlying, scale = EUROPEAN_UNDERLYING[ticker]
@@ -885,8 +930,9 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
                     free_discount=free.discount if free is not None else None,
                     free_discount_se=free.discount_se if free is not None else None)
         if fitted is None or not np.isfinite(fitted.forward):
-            expiry_rows.append(_expiry_row(day, ticker, expiry, root, "european", status="rejected",
-                                           rejection_reason="too_few_pairs", n_quotes=0, **base))
+            european_rows.setdefault(ticker, []).append((pd.DataFrame(), _expiry_row(
+                day, ticker, expiry, root, "european", status="rejected",
+                rejection_reason="too_few_pairs", n_quotes=0, **base)))
             continue
         ratio = fitted.dispersion / max(fitted.half_band, 1e-12)
         reason = None
@@ -897,14 +943,29 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         exp = _Expiry(ttm, fitted.forward, discount, "european", "parity",
                       fallback | (int(Flag.EXPIRY_REJECTED) if reason else 0), fitted.outlier_strikes)
         rows = quote_rows(group, exp, stale[group.index].to_numpy())
-        quotes.append(rows)
-        expiry_rows.append(_expiry_row(
+        european_rows.setdefault(ticker, []).append((rows, _expiry_row(
             day, ticker, expiry, root, "european", forward=fitted.forward,
             implied_yield=(base["implied_rate"] - np.log(fitted.forward / spot) / ttm) if spot else None,
             parity_forward=fitted.forward, parity_dispersion=fitted.dispersion, parity_half_band=fitted.half_band,
             n_pairs=fitted.n_pairs, n_bound_violations=fitted.bound_violations, n_quotes=len(rows),
             status="rejected" if reason else "accepted", rejection_reason=reason, **base,
-        ))
+        )))
+    for ticker, results in european_rows.items():
+        gap = spot_gap_bp([row for _, row in results])
+        if gap is not None and abs(gap) > SPOT_CHECK_BP:
+            # The chain is not of the stored close's moment: no quote is kept,
+            # so the ticker is unusable that day, an error.
+            logger.error("options-chain-iv %s: %s's parity forwards are %+.0f bp from the stored close "
+                         "(median of ln(F DF / S) up to %d days, limit %.0f): every expiry rejected",
+                         day, ticker, gap, round(SPOT_CHECK_MATURITY * 365), SPOT_CHECK_BP)
+            for _, row in results:
+                row.update(status="rejected", rejection_reason="spot_mismatch", n_quotes=0)
+                expiry_rows.append(row)
+            continue
+        for rows, row in results:
+            if not rows.empty:
+                quotes.append(rows)
+            expiry_rows.append(row)
 
     # 3. American expiries, at the curve's DF and the carry forward.
     dividend_dates: Dict[str, Optional[date]] = {}
@@ -952,7 +1013,9 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             expiries[column.name] = pd.to_numeric(expiries[column.name]).round().astype("Int64")
     kept = set(frame["ticker"].unique()) if not frame.empty else set()
     dividends = _dividend_rows(inputs, expiries, [t for t in american_tickers if t in kept])
-    unusable = [t for t in tickers if t not in kept]
+    unusable = [t for t in tickers if t not in kept and t not in withheld]
+    for ticker, reason in withheld.items():
+        logger.warning("options-chain-iv %s: %s not computed (%s). Not registered.", day, ticker, reason)
     for ticker in unusable:
         raw = chain[chain["ticker"] == ticker]
         reasons = expiries.loc[expiries["ticker"] == ticker, "rejection_reason"].value_counts()
@@ -973,7 +1036,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         }
         for ticker in tickers if ticker in kept
     ]
-    return frame, _Day(day, expiries, loads, unusable, dividends)
+    return frame, _Day(day, expiries, loads, unusable, dividends=dividends, withheld=withheld)
 
 
 def _dividend_rows(inputs: DayInputs, expiries: pd.DataFrame, tickers: List[str]) -> pd.DataFrame:

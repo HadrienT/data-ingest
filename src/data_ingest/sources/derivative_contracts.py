@@ -33,15 +33,29 @@ multiplier or the deliverable changes, which changes its quant-trading key
 (`x<multiplier>`). It is stored as a new version, never by editing the old
 row: the old key's row gets `valid_to` the day before the adjustment takes
 effect, and the new key's row starts that day, with `adjusted_from` naming
-the old key. No source of OCC adjustment memos is wired yet: until one is,
-an adjusted root is skipped (above), so an adjusted contract is missing
-rather than wrong, and quant-trading fails closed on it.
+the old key. The adjusted versions are not written yet (#49): OCC's
+Information Memos, which state the new deliverable, may not be read by a
+program (OCC's website terms; docs/refdata.md). Until they are, an adjusted
+root is skipped (above), so an adjusted contract is missing rather than
+wrong, and quant-trading fails closed on it.
 
 **Checks.** No two versions of a contract may be valid on the same day: an
 exclusion constraint on (contract_key, [valid_from, valid_to]). A write that
 would store a contract the constraint refuses fails the run instead of being
 dropped. Each contract takes the terms of its product, whose values are
 tested against the exchanges' specifications (tests/unit/test_refdata.py).
+
+An adjusted root (a digit in the root: AAPL1, 2AAPL) seen in the chains of
+the run's window must be accounted for by an OCC memo copied by hand into
+`_derivatives.OCC_MEMOS`. One that is not fails the run, after the other
+contracts are written: the adjustment is then seen the day it reaches the
+chains, rather than when quant-trading misses a contract. What can be
+wrong: the check only sees what the chains show, and Yahoo's chains may
+leave an adjusted root out; an adjustment that keeps the root (a 4-for-1
+split, where OCC divides the strikes and multiplies the positions) has no
+digit to see: its contracts read as new strikes of the same class, and the
+old strikes' rows stay valid to their expiry, contracts that no longer exist
+reading as listed.
 
 Runs after options-chain-snapshot. A routine run reads the snapshots of its
 lookback; `--full` reads every stored one, which the first run should do.
@@ -69,6 +83,7 @@ from ._derivatives import (
     ensure_no_overlap,
     occ_symbol,
     quarterly_expiries,
+    unexplained_adjusted_roots,
 )
 
 logger = logging.getLogger("data_ingest.derivative_contracts")
@@ -159,6 +174,24 @@ def option_rows(seen: pd.DataFrame, sessions: Optional[tuple] = None) -> tuple[L
     return rows, unknown
 
 
+def check_adjusted_roots(seen: pd.DataFrame, name: str = "derivative-contracts") -> None:
+    """Fails when the chain's (root, ..., first_seen) rows hold an adjusted
+    root no OCC memo accounts for. Run after the frame is written, so the
+    other contracts are stored all the same."""
+    if seen.empty:
+        return
+    first_seen = seen.groupby("root")["first_seen"].min().to_dict()
+    unexplained = unexplained_adjusted_roots(first_seen)
+    if not unexplained:
+        return
+    for root, why in unexplained.items():
+        logger.error("%s: adjusted root %s %s", name, root, why)
+    raise RuntimeError(
+        f"{name}: {len(unexplained)} adjusted roots without an OCC memo ({', '.join(unexplained)}): "
+        "read their Information Memo on infomemo.theocc.com and add it to _derivatives.OCC_MEMOS"
+    )
+
+
 class DerivativeContracts(Source):
     name = "derivative-contracts"
     description = "Listed index futures, index and equity option contracts, dated (refdata)"
@@ -218,6 +251,7 @@ class DerivativeContracts(Source):
         new = frame[~frame["contract_key"].isin(stored)].reset_index(drop=True)
         logger.info("%s: %d contracts, %d new", self.name, len(frame), len(new))
         yield new
+        check_adjusted_roots(seen, self.name)
 
     def _seen_in_chains(self, conn: psycopg.Connection, start: Optional[date]) -> pd.DataFrame:
         columns = ["root", "expiry", "option_type", "strike", "first_seen"]
