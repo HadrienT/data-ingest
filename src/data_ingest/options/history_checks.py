@@ -17,10 +17,18 @@ say how much of it holds.
   dispersion compared with its median bid/ask half-band. A day **violates
   parity beyond the spread** when the median of that ratio over its expiries
   is above 1, the threshold at which `options-chain-iv` rejects an expiry
-  (`MAX_PARITY_DISPERSION`). On American options (the ETFs) the fit holds
-  only up to the early exercise premium of the puts, so their expiries are
-  taken to `AMERICAN_MAX_DAYS` only and their figure is an upper bound of
-  the inconsistency.
+  (`MAX_PARITY_DISPERSION`). On American options (the ETFs) European
+  parity holds only where neither side is worth exercising early: their
+  expiries are taken to `AMERICAN_MAX_DAYS` only, and fitted on the strikes
+  at or below the forward only, where the put is out of the money (#74).
+  Above the forward, the in-the-money put carries an early exercise
+  premium, about the interest on the strike to expiry, which bends C - P
+  away from the line: at the 2023-2025 rates it exceeds SPY's half-band on
+  enough expiries to flag 7.7 % of ThetaData's SPY days, none of which
+  breaks parity on the strikes below the forward. Below the forward the
+  in-the-money call is worth exercising only before an ex-date: on
+  ThetaData's SPY, QQQ and IWM, 3 of the 3,112 expiries spanning one break
+  parity there.
 """
 
 from __future__ import annotations
@@ -75,7 +83,10 @@ def _parity(rows: pd.DataFrame, day: date, european: bool) -> dict:
     near = rows[(days >= 1) & (days <= limit)]
     ratios, pairs, violations = [], 0, 0
     for _, group in near.groupby(["root", "expiry"]):
-        fit = parity.fit(group[["option_type", "strike", "bid", "ask"]].astype({"strike": float}))
+        chain = group[["option_type", "strike", "bid", "ask"]].astype({"strike": float})
+        if not european:
+            chain = _puts_out_of_the_money(chain)
+        fit = parity.fit(chain)
         if fit is None or not np.isfinite(fit.forward) or not fit.half_band > 0:
             continue
         ratios.append(fit.dispersion / fit.half_band)
@@ -87,6 +98,17 @@ def _parity(rows: pd.DataFrame, day: date, european: bool) -> dict:
         "parity_pairs": pairs,
         "parity_bound_violations": violations,
     }
+
+
+def _puts_out_of_the_money(chain: pd.DataFrame) -> pd.DataFrame:
+    """The strikes at or below the forward's first guess (where C - P
+    crosses zero), where an American put is out of the money and carries no
+    early exercise premium."""
+    both = parity.pairs(chain)
+    if both.empty:
+        return chain
+    forward = parity.first_forward(both)
+    return chain[chain["strike"] <= forward]
 
 
 def monthly_expiry(year: int, month: int) -> date:
