@@ -157,4 +157,6 @@ id="$(docker compose ps -q "${CAPTURE[@]}")"
 echo "→ capture running, writing to $capture_dir"
 
 docker image prune -f >/dev/null
+# What runs now, for scripts/auto-deploy.sh: HEAD alone does not say it.
+git rev-parse HEAD >"$(git rev-parse --absolute-git-dir)/deployed-commit"
 echo "✓ deployed $COMMIT_SHA"
