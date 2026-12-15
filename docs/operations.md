@@ -51,6 +51,43 @@ Two DAGs schedule work that belongs to other repositories and import nothing fro
   looked at, not repeated (the script retries each request itself). The summary is in
   the task log and on AgenticEnv#71.
 
+## ThetaData
+
+`options-chain-thetadata` asks a Theta Terminal, ThetaData's local gateway
+(a Java program), for the end-of-day chains of the last sessions (#62). The
+terminal runs as the compose service `theta-terminal`:
+
+- **Not reachable from the network.** The terminal listens on every
+  interface whatever its `config.toml` says (#50), so the service publishes
+  no port: only this stack's containers reach it, at
+  `http://theta-terminal:25503` (`THETADATA_URL` in the Airflow and `ingest`
+  services). Nothing listens on the host's 25503 or 25520.
+- **Its files stay on the host.** `THETA_TERMINAL_DIR` (default
+  `~/ThetaTerminal`: `ThetaTerminalv3.jar`, `config.toml` and `creds.txt`,
+  the account's login) is mounted into a stock Java image
+  (`eclipse-temurin:21-jre`), as its owner (`THETA_UID`/`THETA_GID`, 1000 by
+  default); nothing of it enters the repository or an image.
+- **One terminal per account.** Two terminals logged in with the same
+  account log each other out (HTTP 478). The service is behind the compose
+  profile `thetadata`, so a deploy never starts it: it is started once by
+  hand, and `restart: unless-stopped` keeps it up across reboots.
+
+```bash
+docker compose --profile thetadata up -d theta-terminal    # start (once)
+docker compose logs -f theta-terminal                      # its log
+docker compose exec airflow-scheduler curl -s -o /dev/null -w '%{http_code}\n' \
+  'http://theta-terminal:25503/v3/option/history/eod?symbol=SPY&expiration=*&start_date=20261211&end_date=20261211&max_dte=3&strike_range=1&format=csv'
+```
+
+From the host's command line (no published port), run the source in a
+compose container: `docker compose run --rm ingest run options-chain-thetadata`.
+
+**When a session is served.** ThetaData builds its end-of-day report at
+17:15 New York; the free account serves it with a day's delay. The DAG runs
+at 06:30 New York, Tuesday to Saturday, for every session since the last one
+stored; a session the terminal does not serve yet fails the run (and its
+retries), loudly, and the next run asks for it again.
+
 ## Deployment
 
 **Updating is automatic**: merging into `main` deploys. Every two minutes a
