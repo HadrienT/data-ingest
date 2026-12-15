@@ -29,14 +29,18 @@ Instant facts (a balance-sheet figure at a date) have `period_start` NULL and
 
 A routine run keeps the facts filed in the last `lookback_days`; `--full`
 keeps everything since the company started filing XBRL (2009 for the largest).
+A company the table has no filing of from before the last year (one that
+joined the index since the last `--full`) gets its whole history on a routine
+run too: EDGAR answers with every fact anyway, only what is kept changes. On
+2026-12-15, 51 of the 524 companies had only their 2026 filings.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from datetime import date
-from typing import Iterable, List, Tuple
+from datetime import date, timedelta
+from typing import Collection, Iterable, Iterator, List, Optional, Tuple
 
 import pandas as pd
 
@@ -140,6 +144,11 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
 )
 
 
+#: A company with a stored filing this long before a routine run's window has
+#: its history; one without gets all of it.
+HISTORY_DAYS = 365
+
+
 class SecFundamentals(Source):
     name = "sec-fundamentals"
     description = "10-K / 10-Q financial-statement facts for the S&P 500 (SEC EDGAR XBRL)"
@@ -181,15 +190,38 @@ class SecFundamentals(Source):
             return [t.strip() for t in configured.split(",") if t.strip()]
         return sp500_tickers()
 
-    def fetch(self, window: Window) -> pd.DataFrame:
+    def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
+        yield self.fetch(window, self._with_history(db, window))
+
+    def _with_history(self, db, window: Window) -> Optional[Collection[int]]:
+        """The CIKs whose history is stored: a filing from more than
+        HISTORY_DAYS before the window. None on a full run, or before the
+        table exists (every company is then fetched whole)."""
+        if window.full or window.start is None:
+            return None
+        with db.connect() as conn:
+            if conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is None:
+                return None
+            rows = conn.execute(
+                f"SELECT DISTINCT cik FROM {self.table.qualified} WHERE filed < %s",
+                (window.start - timedelta(days=HISTORY_DAYS),),
+            ).fetchall()
+        return {row[0] for row in rows}
+
+    def fetch(self, window: Window, with_history: Optional[Collection[int]] = None) -> pd.DataFrame:
+        """The facts filed in the window; the whole history of a company not
+        in `with_history`, when that is given."""
         client = SecClient()
-        filed_since = None if window.full else window.start
         frames = []
         for cik, tickers in resolve_ciks(client, self.tickers()).items():
             payload = client.get_json(COMPANY_FACTS_URL.format(cik=cik))
             if payload is None:
                 logger.info("%s (CIK %d) has no XBRL facts", tickers, cik)
                 continue
+            filed_since = None if window.full else window.start
+            if filed_since is not None and with_history is not None and cik not in with_history:
+                logger.info("%s (CIK %d): no history stored, its every filing is kept", tickers, cik)
+                filed_since = None
             rows = list(parse_company_facts(payload, tickers, filed_since))
             if rows:
                 frames.append(pd.DataFrame(rows, columns=self.table.column_names))
