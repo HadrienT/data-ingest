@@ -65,6 +65,15 @@ class SecClient:
 
     def get_json(self, url: str) -> Optional[dict]:
         """The decoded body, or None for a 404 (a CIK with no XBRL facts)."""
+        response = self._get(url)
+        return None if response is None else response.json()
+
+    def get_text(self, url: str) -> Optional[str]:
+        """The body as text (a filing's document), or None for a 404."""
+        response = self._get(url)
+        return None if response is None else response.text
+
+    def _get(self, url: str) -> Optional[requests.Response]:
         for attempt in range(1, MAX_RETRIES + 1):
             wait = MIN_INTERVAL - (time.monotonic() - self._last)
             if wait > 0:
@@ -83,7 +92,7 @@ class SecClient:
                         "contact address, e.g. 'Jane Doe jane@example.com'."
                     )
                 if response.status_code < 400:
-                    return response.json()
+                    return response
                 logger.warning("%s: HTTP %d (attempt %d)", url, response.status_code, attempt)
             time.sleep(RETRY_BACKOFF_SECONDS * attempt)
         raise RuntimeError(f"EDGAR request failed {MAX_RETRIES} times: {url}")
