@@ -25,6 +25,7 @@ the summary, how to read the tables, and what was measured.
 | `debt_current` | Compustat DLC | `DebtCurrent`; else current maturities (`LongTermDebtCurrent`, `LongTermDebtAndCapitalLeaseObligationsCurrent`) + short-term borrowings (`ShortTermBorrowings`, `CommercialPaper`) |
 | `debt_long_term` | Compustat DLTT | `LongTermDebtNoncurrent`, `LongTermDebtAndCapitalLeaseObligations`, `LongTermDebt - LongTermDebtCurrent` |
 | `debt_total` | DLTT + DLC | `debt_long_term + debt_current` (a missing term as zero); else `DebtLongtermAndShorttermCombinedAmount` |
+| `shares_outstanding` | common shares outstanding, in shares, all classes | `dei:EntityCommonStockSharesOutstanding` (cover page), else `us-gaap:CommonStockSharesOutstanding` (balance sheet); one row per filing, see below |
 
 When no tag of an item is present in a filing for a period, the item has
 **no row**: a missing figure is never written as a zero. A zero the filing
@@ -51,6 +52,48 @@ ORDER BY cik, period_end DESC, filed DESC;
 
 `fiscal_year` and `fiscal_period` are the filing's, as EDGAR gives them,
 not the figure's: read the period from `period_end` and `duration_days`.
+
+## Shares outstanding
+
+`shares_outstanding` is the input of market equity (quant-backtest B12):
+the count of the latest filing known on a day, times the split ratios since
+that filing, times the close. It differs from the other items in four ways.
+
+- **One row per filing.** The cover-page count (`dei`) is dated a few days to
+  weeks after the period end (the median is a week before `filed`), the
+  balance-sheet count at the period end, so the two never share a
+  `period_end` and the fallback is chosen per filing: the latest-dated count
+  of `EntityCommonStockSharesOutstanding` when the filing tags it, else the
+  latest-dated `CommonStockSharesOutstanding` (the current balance sheet,
+  not the prior year's column). `period_end` is the date of the count,
+  `duration_days` 0.
+- **Split adjustment starts at `filed`.** SEC rules (SAB Topic 4C) have a
+  split made before a filing is issued reflected in the share counts of that
+  filing, the balance sheet's included. A consumer multiplies the count by
+  the ratios of the splits from `filed` on: **a split on the filing day
+  counts, one before it does not.** A split effective on the very day the
+  filing went out may already be in the count; it is counted again, a rare
+  error accepted for a simple rule.
+- **Share classes are summed**, as Fama and French sum them, by the XBRL
+  convention rather than by an addition here: `sec_facts` holds the facts of
+  EDGAR's company facts API, which keeps only the facts without a dimension,
+  and a share count without a class dimension is the total over the classes.
+  A company that tags its cover-page count only per class has no `dei` fact
+  and falls back to the balance-sheet total (Alphabet, News Corp), or has no
+  row when that is per class too (Meta, Airbnb, DoorDash, Lennar, Tyson...).
+  The data cannot tell a single class tagged without its dimension, a
+  filer's error, from the total. Summing counts is right for market equity
+  when the classes trade at about the same price; for Berkshire Hathaway's A
+  and B shares (1 to 1,500) it would not be, and the consumer has to know.
+  (Berkshire has a count only for 2009 to 2011.)
+- **A zero is not a count.** A tagged zero, or a count dated after its own
+  filing (a typo of the year), is not read and the next count is used: a
+  listed company has shares, and a zero would make its market equity zero.
+
+Where a filing tags both counts, 96 % agree within 5 %; about 0.5 % differ by
+a factor near 1,000 (one of the two tagged in thousands), in either
+direction. Nothing corrects it: a count that jumps a thousandfold between a
+company's filings is to be distrusted.
 
 ## Coverage
 
@@ -87,6 +130,21 @@ members of the time; "facts" is `members_with_facts / members`:
 | 2022 | 90 | 88 | 90 | 88 | 57 | 58 | 90 | 73 | 75 |
 | 2024 | 97 | 94 | 95 | 94 | 61 | 62 | 95 | 75 | 80 |
 | 2026 | 100 | 98 | 99 | 97 | 62 | 63 | 99 | 79 | 82 |
+
+`shares_outstanding`, measured the same day from the `sec_facts` stored
+(before its first computation): 510 of the 529 companies have a count, from
+29,679 filings by the cover page and 399 by the balance-sheet fallback; 19
+companies use the fallback in their latest filing. In percent of the
+members, any filing / a 10-K's count:
+
+| Year | 2010 | 2012 | 2014 | 2016 | 2018 | 2020 | 2022 | 2024 | 2026 |
+|---|---|---|---|---|---|---|---|---|---|
+| share | 52 | 54 | 56 | 63 | 69 | 77 | 84 | 90 | 92 |
+| share_annual | 44 | 53 | 56 | 62 | 69 | 76 | 83 | 89 | 91 |
+
+It follows book equity a few points below; the 19 companies without any
+count are mostly companies with several share classes that tag their counts
+only per class.
 
 2009 is near zero for annual figures (3 %): XBRL became mandatory for the
 largest filers in mid-2009, and their first tagged 10-Ks came in 2010.

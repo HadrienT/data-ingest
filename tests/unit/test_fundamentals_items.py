@@ -177,10 +177,73 @@ def test_only_usd_facts_are_read():
     assert compute_items(pd.DataFrame(columns=list(fact("Assets", 1)))).empty
 
 
+COVER = date(2024, 2, 10)  # the cover page's date, after FY_END
+
+
+def shares(concept, value, end=COVER, **kw):
+    return fact(concept, value, end=end, unit="shares", **kw)
+
+
+def test_shares_outstanding_prefers_the_cover_page_count():
+    out = items_of(
+        shares("EntityCommonStockSharesOutstanding", 1000),
+        shares("CommonStockSharesOutstanding", 990, end=FY_END),
+        shares("CommonStockSharesOutstanding", 950, end=date(2022, 12, 31)),
+        fact("Assets", 5000),
+    )
+    so = one(out, "shares_outstanding")  # one row for the filing, not one per date
+    assert (so["value"], so["concept"], so["period_end"]) == (1000, "EntityCommonStockSharesOutstanding", COVER)
+    assert so["duration_days"] == 0 and pd.isna(so["period_start"])
+    assert so["filed"] == date(2024, 2, 20)
+    assert one(out, "total_assets")["value"] == 5000
+
+
+def test_shares_outstanding_falls_back_to_the_latest_balance_sheet_count():
+    out = items_of(
+        shares("CommonStockSharesOutstanding", 990, end=FY_END),
+        shares("CommonStockSharesOutstanding", 950, end=date(2022, 12, 31)),  # the prior year's column
+    )
+    so = one(out, "shares_outstanding")
+    assert (so["value"], so["concept"], so["period_end"]) == (990, "CommonStockSharesOutstanding", FY_END)
+
+
+def test_shares_outstanding_takes_the_later_of_two_cover_page_dates():
+    out = items_of(shares("EntityCommonStockSharesOutstanding", 980, end=FY_END),
+                   shares("EntityCommonStockSharesOutstanding", 1000))
+    assert one(out, "shares_outstanding")["period_end"] == COVER
+
+
+def test_shares_outstanding_is_per_filing_and_absent_without_a_count():
+    out = items_of(
+        shares("EntityCommonStockSharesOutstanding", 1000, accession="acc-1"),
+        shares("CommonStockSharesOutstanding", 1200, end=date(2024, 12, 31), accession="acc-2",
+               filed=date(2025, 2, 20)),
+        fact("Assets", 5000, accession="acc-3"),
+    )
+    so = out[out["item"] == "shares_outstanding"].set_index("accession")
+    assert so.loc["acc-1", "concept"] == "EntityCommonStockSharesOutstanding"  # acc-2's tag is not borrowed
+    assert so.loc["acc-2", "concept"] == "CommonStockSharesOutstanding"
+    assert "acc-3" not in so.index  # no count: no row, not a zero
+    # A count in another unit, or a share count of a USD concept, is not read.
+    assert items_of(fact("EntityCommonStockSharesOutstanding", 1000)).empty
+    assert items_of(shares("Assets", 1000)).empty
+
+
+def test_a_zero_or_future_dated_count_is_not_read():
+    out = items_of(shares("EntityCommonStockSharesOutstanding", 0),
+                   shares("EntityCommonStockSharesOutstanding", 1000, end=date(2025, 2, 10)),  # after filed
+                   shares("CommonStockSharesOutstanding", 990, end=FY_END))
+    so = one(out, "shares_outstanding")
+    assert (so["value"], so["concept"]) == (990, "CommonStockSharesOutstanding")
+    assert items_of(shares("CommonStockSharesOutstanding", 0)).empty
+
+
 def test_output_matches_the_table():
-    out = items_of(fact("Assets", 5000), fact("Revenues", 1000, days=364))
+    out = items_of(fact("Assets", 5000), fact("Revenues", 1000, days=364),
+                   shares("EntityCommonStockSharesOutstanding", 1000))
     assert list(out.columns) == FundamentalsItems.table.column_names
     assert set(out["item"]) <= set(ITEMS)
+    assert list(out["item"]) == sorted(out["item"], key=ITEMS.index)
 
 
 def test_sec_fundamentals_stores_every_concept_the_mapping_reads():

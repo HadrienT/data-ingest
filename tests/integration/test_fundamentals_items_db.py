@@ -59,9 +59,10 @@ class _Coverage(FundamentalsItemCoverage):
     membership_table = f"{SCHEMA}.sp500_membership"
 
 
-def _fact(concept, value, accession, filed, end=date(2023, 12, 31), days=0, cik=1, tickers="ABC"):
+def _fact(concept, value, accession, filed, end=date(2023, 12, 31), days=0, cik=1, tickers="ABC",
+          taxonomy="us-gaap", unit="USD"):
     return {
-        "cik": cik, "tickers": tickers, "taxonomy": "us-gaap", "concept": concept, "unit": "USD",
+        "cik": cik, "tickers": tickers, "taxonomy": taxonomy, "concept": concept, "unit": unit,
         "period_start": None if days == 0 else end - pd.Timedelta(days=days), "period_end": end,
         "duration_days": days, "value": float(value), "fiscal_year": end.year, "fiscal_period": "FY",
         "form": "10-K", "filed": filed, "accession": accession, "frame": None,
@@ -137,3 +138,16 @@ def test_a_routine_run_computes_old_filings_never_computed(db):
     _write_facts(db, [_fact("Assets", 5000, "acc-old", date(2015, 2, 20), end=date(2014, 12, 31))])
     assert run_source(db, _Items(), Window.recent(30)) == 1
     assert run_source(db, _Items(), Window.recent(30)) == 0  # computed: no longer due
+
+
+def test_a_filing_with_share_counts_only_gives_shares_outstanding(db):
+    filed = date(2024, 2, 20)
+    _write_facts(db, [
+        _fact("EntityCommonStockSharesOutstanding", 1000, "acc-1", filed, end=date(2024, 2, 10),
+              taxonomy="dei", unit="shares"),
+        _fact("CommonStockSharesOutstanding", 990, "acc-1", filed, unit="shares"),
+        _fact("CommonStockSharesOutstanding", 900, "acc-2", date(2023, 2, 20), end=date(2022, 12, 31),
+              unit="shares"),
+    ])
+    assert run_source(db, _Items(), Window.recent(30)) == 2
+    assert _items(db) == {("acc-1", "shares_outstanding"): 1000, ("acc-2", "shares_outstanding"): 900}

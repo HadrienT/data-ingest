@@ -115,7 +115,7 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "InventoryNet",
             "Goodwill",
             "PropertyPlantAndEquipmentNet",
-            "CommonStockSharesOutstanding",
+            "CommonStockSharesOutstanding",  # fundamentals-items' shares_outstanding, after the dei count
             # Debt -- what a structural credit model reads
             "DebtCurrent",
             "LongTermDebtCurrent",

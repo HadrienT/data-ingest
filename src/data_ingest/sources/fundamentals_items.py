@@ -22,7 +22,8 @@ filing, as EDGAR gives them, not of the figure: the prior-year column of a
 keep the durations the filings report: a quarter (~91 days), a year to date
 (~182, ~273) or a fiscal year (~364). Nothing is derived: a fourth quarter is
 not reported as such, and a consumer that wants it subtracts the nine months
-from the year. Only facts in USD are read.
+from the year. Only facts in USD are read, except for `shares_outstanding`
+(in shares, below).
 
 **The mapping.** For each item, the tags are tried in the order below and the
 first one present in the filing for that period gives the value; `concept`
@@ -100,6 +101,32 @@ Debt (instants):
   `DebtLongtermAndShorttermCombinedAmount` (often a footnote figure, which
   may include other items). Operating leases are not debt here.
 
+Shares (an instant, in shares):
+
+- `shares_outstanding` (common shares outstanding, for market equity):
+  `dei:EntityCommonStockSharesOutstanding`, the count on the cover page,
+  else `us-gaap:CommonStockSharesOutstanding`, the count on the balance
+  sheet. Unlike the other items, the fallback is chosen per filing, not per
+  period: the cover-page count is dated a few weeks after the balance sheet,
+  so the two never share a `period_end`. One row per filing: the latest
+  `period_end` of the first tag the filing has (a few filings also tag the
+  cover-page count at the period end; the later date is the cover page's).
+  `period_end` is the date of the count, `filed` the date it is known from.
+  SEC rules (SAB Topic 4C) have a split made before a filing is issued
+  reflected in its share counts, so a consumer adjusts for the splits from
+  `filed` on: a split on the filing day counts, one before it does not.
+  Several share classes: `sec_facts` holds only the facts without a
+  dimension (below), and a fact without a class dimension is, by XBRL's
+  convention, the total over the classes: the classes summed, as Fama and
+  French sum them. A company that tags its counts only per class (Alphabet
+  and Meta on the cover page) has no `dei` fact: the balance-sheet total is
+  then used, or there is no row. The data cannot tell a class tagged
+  without its dimension (a filer's error) from the total.
+  A count of zero (some 90 facts) or dated after its filing (some 25: a typo
+  of the year) is a tagging error, not a figure: it is not read, and the
+  next count is used. This is the one item where a tagged zero is dropped:
+  a listed company has shares, and a zero would give a zero market equity.
+
 What can be wrong:
 
 - **A tag means what the company made it mean.** `Revenues` is the total for
@@ -119,6 +146,12 @@ What can be wrong:
   see a change of tag.
 - **Only non-dimensional facts** reach `sec_facts` (EDGAR's company facts
   API): a figure a company tags only on a segment or class axis is absent.
+  This is why some companies with several share classes (Meta, Airbnb,
+  Lennar...) have no `shares_outstanding` at all.
+- **Share counts in the wrong scale.** Where a filing tags both counts,
+  96 % agree within 5 %; about 0.5 % differ by a factor near 1,000 (one
+  of them tagged in thousands), either way. Nothing corrects it: a consumer
+  that sees a count jump a thousandfold between filings should distrust it.
 
 Runs: a routine run computes every filing with a fact filed in the
 lookback, and every filing of `sec_facts` that has no item yet (the first
@@ -238,21 +271,31 @@ DURATION_ITEMS: Dict[str, Sequence[Rule]] = {
     ),
 }
 
+#: `shares_outstanding`'s tags in order of preference, read in `SHARES_UNIT`
+#: (the cover page's `dei` count, then the balance sheet's).
+SHARES_CONCEPTS: Tuple[str, ...] = ("EntityCommonStockSharesOutstanding", "CommonStockSharesOutstanding")
+SHARES_UNIT = "shares"
+
 ITEMS: Tuple[str, ...] = (
     "total_assets", "stockholders_equity", "deferred_taxes", "preferred_stock", "book_equity",
     "revenue", "cost_of_goods_sold", "gross_profit", "net_income", "dividends",
-    "debt_current", "debt_long_term", "debt_total",
+    "debt_current", "debt_long_term", "debt_total", "shares_outstanding",
 )
 
 
-def concepts_read() -> List[str]:
-    """Every XBRL concept the mapping reads (sec-fundamentals must store them)."""
+def usd_concepts_read() -> List[str]:
+    """The XBRL concepts the mapping reads in USD."""
     names = {"GrossProfit", "DebtLongtermAndShorttermCombinedAmount"}
     for rules in (*INSTANT_ITEMS.values(), *DEBT_CURRENT_PARTS, *DURATION_ITEMS.values()):
         for rule in rules:
             names.update(rule.plus)
             names.update(rule.minus)
     return sorted(names)
+
+
+def concepts_read() -> List[str]:
+    """Every XBRL concept the mapping reads (sec-fundamentals must store them)."""
+    return sorted({*usd_concepts_read(), *SHARES_CONCEPTS})
 
 
 _GROUP = ["cik", "accession", "period_end", "duration_days"]
@@ -316,9 +359,42 @@ def compute_items(facts: pd.DataFrame) -> pd.DataFrame:
     """The items (in `FundamentalsItems.table` column order) of the facts given,
     which must hold every fact of each filing they touch."""
     columns = FundamentalsItems.table.column_names
-    facts = facts[(facts["unit"] == "USD") & facts["concept"].isin(concepts_read())]
-    if facts.empty:
+    frames = _usd_items(facts[(facts["unit"] == "USD") & facts["concept"].isin(usd_concepts_read())])
+    shares = _shares_outstanding(facts[(facts["unit"] == SHARES_UNIT) & facts["concept"].isin(SHARES_CONCEPTS)])
+    if not shares.empty:
+        frames.append(shares)
+    if not frames:
         return pd.DataFrame(columns=columns)
+    out = pd.concat(frames, ignore_index=True)
+    out.loc[out["duration_days"] == 0, "period_start"] = None
+    out["fiscal_year"] = out["fiscal_year"].astype("Int64")
+    order = {item: i for i, item in enumerate(ITEMS)}
+    out = out.sort_values("item", key=lambda s: s.map(order), kind="stable")
+    return out[columns].reset_index(drop=True)
+
+
+def _shares_outstanding(facts: pd.DataFrame) -> pd.DataFrame:
+    """One `shares_outstanding` row per filing: the latest count of the
+    first of `SHARES_CONCEPTS` the filing tags (see the module docstring).
+    A count of zero, or dated after its filing, is a tagging error: not read."""
+    facts = facts[(facts["value"] > 0) & (pd.to_datetime(facts["period_end"]) <= pd.to_datetime(facts["filed"]))]
+    if facts.empty:
+        return facts
+    rank = facts["concept"].map({c: i for i, c in enumerate(SHARES_CONCEPTS)})
+    chosen = (facts.assign(_rank=rank)
+              .sort_values(["cik", "accession", "_rank", "period_end"], ascending=[True, True, True, False])
+              .drop_duplicates(["cik", "accession"], keep="first")
+              .drop(columns="_rank"))
+    out = chosen.copy()
+    out["item"] = "shares_outstanding"
+    out["duration_days"] = 0
+    return out
+
+
+def _usd_items(facts: pd.DataFrame) -> List[pd.DataFrame]:
+    """The items read in USD, one frame per item (none when no row)."""
+    if facts.empty:
+        return []
     meta = facts.groupby(_GROUP, sort=False)[_META].first()
     wide = facts.pivot_table(index=_GROUP, columns="concept", values="value", aggfunc="first")
     wide = wide.reindex(meta.index)
@@ -363,7 +439,7 @@ def compute_items(facts: pd.DataFrame) -> pd.DataFrame:
 
     frames = []
     base = meta.reset_index()
-    for item in ITEMS:
+    for item in results:
         v, c = results[item]
         keep = v.notna().to_numpy()
         if not keep.any():
@@ -373,12 +449,7 @@ def compute_items(facts: pd.DataFrame) -> pd.DataFrame:
         part["value"] = v.to_numpy()[keep]
         part["concept"] = c.to_numpy()[keep]
         frames.append(part)
-    if not frames:
-        return pd.DataFrame(columns=columns)
-    out = pd.concat(frames, ignore_index=True)
-    out.loc[out["duration_days"] == 0, "period_start"] = None
-    out["fiscal_year"] = out["fiscal_year"].astype("Int64")
-    return out[columns].reset_index(drop=True)
+    return frames
 
 
 class FundamentalsItems(Source):
@@ -441,9 +512,8 @@ class FundamentalsItems(Source):
         reads, or only those with one filed since `since` and those not
         computed yet."""
         facts = self._sql(self.facts)
-        relevant = sql.SQL("unit = 'USD' AND concept = ANY(%s)")
-        params: list = [concepts_read()]
-        query = sql.SQL("SELECT DISTINCT cik, accession FROM {} f WHERE {}").format(facts, relevant)
+        params: list = self._relevant_params()
+        query = sql.SQL("SELECT DISTINCT cik, accession FROM {} f WHERE {}").format(facts, self._RELEVANT)
         computed = conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is not None
         if since and computed:  # else every filing is due
             params.append(since)
@@ -455,12 +525,19 @@ class FundamentalsItems(Source):
             due.setdefault(cik, set()).add(accession)
         return due
 
+    #: The facts the mapping reads: its USD concepts and its share counts.
+    _RELEVANT = sql.SQL("((unit = 'USD' AND concept = ANY(%s)) OR (unit = %s AND concept = ANY(%s)))")
+
+    @staticmethod
+    def _relevant_params() -> list:
+        return [usd_concepts_read(), SHARES_UNIT, list(SHARES_CONCEPTS)]
+
     def _facts(self, conn, ciks: List[int], accessions: List[str]) -> pd.DataFrame:
         """The facts the mapping reads, of the filings given: a filing is
         computed whole."""
         query = sql.SQL(
-            "SELECT {cols} FROM {t} WHERE cik = ANY(%s) AND accession = ANY(%s) "
-            "AND unit = 'USD' AND concept = ANY(%s)"
-        ).format(cols=sql.SQL(", ").join(sql.Identifier(c) for c in FACT_COLUMNS), t=self._sql(self.facts))
-        rows = conn.execute(query, [ciks, accessions, concepts_read()]).fetchall()
+            "SELECT {cols} FROM {t} WHERE cik = ANY(%s) AND accession = ANY(%s) AND {relevant}"
+        ).format(cols=sql.SQL(", ").join(sql.Identifier(c) for c in FACT_COLUMNS), t=self._sql(self.facts),
+                 relevant=self._RELEVANT)
+        rows = conn.execute(query, [ciks, accessions, *self._relevant_params()]).fetchall()
         return pd.DataFrame(rows, columns=FACT_COLUMNS)
