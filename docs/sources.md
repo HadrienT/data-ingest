@@ -18,6 +18,8 @@ consumer needs to know about each one.
 | `ecb-fx` | `fx.ecb_reference_rates` | upsert | `0 16 * * 1-5` |
 | `sec-fundamentals` | `fundamentals.sec_facts` | upsert | `0 5 * * 6` |
 | `sec-filings` | `fundamentals.sec_filings` | upsert | `30 4 * * 6` |
+| `fundamentals-items` | `fundamentals.items` | snapshot | after `sec-fundamentals` |
+| `fundamentals-item-coverage` | `fundamentals.item_coverage` | upsert | after `fundamentals-items` and `sp500-membership` |
 | `dtcc-swaptions` | `rates.dtcc_swaptions` | upsert | `30 5 * * *` |
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
 | `dtcc-fx-options` | `fx.dtcc_options` | upsert | `40 5 * * *` |
@@ -57,6 +59,12 @@ Kenneth French's data library allows use and forbids redistribution "in any
 form". The q-factor library (global-q.org) states no terms and no licence
 at all; its factors are kept on the same basis as French's: personal
 research use, never redistributed.
+
+Some upstreams may not be read by a program at all. OCC's website terms
+forbid "any automated system, including robots, spiders, or offline readers"
+(Terms and Conditions, clause (p)), so its Information Memos, which announce
+the option adjustments, are read by hand and copied into
+`_derivatives.OCC_MEMOS`, not fetched ([refdata.md](refdata.md#occ-adjustments-49)).
 
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa
@@ -283,6 +291,8 @@ flagged `expiry_rejected`) when:
 | European | `parity_dispersion`: residual dispersion above the median half-band |
 | European | `parity_bounds`: over half the pairs outside the bid/ask parity bounds |
 | European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
+| European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54) |
+| European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from FRED (#54) |
 | American | `parity_dispersion`: the de-Americanized parity forwards near the money spread wider than their half-band |
 | American | `no_spot`: no close for the session; no quote rows |
 
@@ -405,13 +415,26 @@ independently; one being down costs only its own series.
 
 `sec-fundamentals` and `sec-filings` read SEC EDGAR for the S&P 500 (no key,
 but `SEC_USER_AGENT` must name you with a contact address, or EDGAR answers
-403). The first stores ~60 chosen XBRL concepts from every 10-K and 10-Q —
+403). The first stores ~80 chosen XBRL concepts from every 10-K and 10-Q —
 income statement, balance sheet, debt, cash flows — under their raw XBRL
 names, one row per fact *and filing*: a 10-K restates prior years, and keeping
 each filing's figure with its `filed` date keeps the table point-in-time.
 Which tag means "revenue" for a given company is left to the consumer. The
 second lists the filings themselves, with the URL of each document, the
 company name and its SIC industry.
+
+`fundamentals-items` makes the choice of tag once, for the signals that need
+named accounting items: book equity as Fama and French define it (with its
+components), total assets, revenue, cost of goods sold, gross profit
+(Novy-Marx), net income, common dividends and debt. One row per (company,
+item, period, filing), computed inside each filing from its own facts, so
+the table stays point-in-time: read the latest row with `filed <= d`. Each
+item tries its tags in a documented order of preference and has **no row**
+when none is tagged, never a zero; `concept` says which tag or formula gave
+the value. `fundamentals-item-coverage` measures, per year, the share of the
+S&P 500 members of the time that have each item, as a backtest could have
+read it. The mapping, the measured coverage and what can be wrong are in
+[fundamentals-items.md](fundamentals-items.md).
 
 `dtcc-swaptions` and `dtcc-swap-rates` read the interest-rate file that
 DTCC's swap data repository publishes every day under the CFTC's public

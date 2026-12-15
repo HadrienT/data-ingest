@@ -39,15 +39,26 @@ is not a listing. A contract CME has not listed yet, or one it lists outside
 the cycle, is not seen; the listing date is not known, so `valid_from` is a
 year before the expiry, a bound inside CME's listing depth (at least five
 quarters), not the day it was listed.
+
+**OCC adjustments** are announced in OCC's Information Memos, which no
+program here reads: OCC's website terms forbid automated access (clause (p)
+of its Terms and Conditions, updated 2025-02-05) and the site answers a
+script with a Cloudflare challenge. `OCC_MEMOS` holds the memos copied by
+hand, so that an adjusted root seen in the chains is either accounted for by
+one or reported (`unexplained_adjusted_roots`). What can be wrong: a memo
+copied wrong (its number, its date, the roots it names), and an adjusted
+root the chains never show (Yahoo lists the roots it lists), which is then
+never checked.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import psycopg
 from psycopg import sql
@@ -202,6 +213,55 @@ def quarterly_expiries(first: date, last: date, sessions: Optional[frozenset] = 
             expiry = quarterly_expiry(year, month, sessions)
             if first <= expiry <= last:
                 out.append(expiry)
+    return out
+
+
+# ------------------------------------------------------ OCC adjustments
+
+#: OCC marks an adjusted option series by a digit in its root, before or
+#: after the old one (AAPL1, 2AAPL), or on another name after a merger (APC
+#: became OXY1). No standard option root of the chains has a digit (M2K is a
+#: future's): the tickers of options-chain-snapshot, SPX, SPXW, SPXO, XSP.
+_ADJUSTED_ROOT = re.compile(r"\d")
+
+
+def is_adjusted_root(root: str) -> bool:
+    return bool(_ADJUSTED_ROOT.search(root))
+
+
+@dataclass(frozen=True)
+class OccMemo:
+    """An OCC Information Memo announcing a contract adjustment, read by hand
+    on infomemo.theocc.com and copied here: OCC's website terms forbid reading
+    it with a program (docs/refdata.md, "OCC adjustments")."""
+
+    number: int  # the memo's number, "#47369"
+    roots: Tuple[str, ...]  # the adjusted roots it names ("NEW SYMBOLS")
+    effective: date  # "Effective Date" of the contract adjustment
+    subject: str  # the memo's subject line, to find it again
+
+
+#: The adjustment memos of the roots seen in the chains. Empty: no adjusted
+#: root has been seen (the chains of 2026-09-12 to 2026-12-14 have none).
+OCC_MEMOS: Tuple[OccMemo, ...] = ()
+
+
+def unexplained_adjusted_roots(first_seen: Dict[str, date],
+                               memos: Sequence[OccMemo] = OCC_MEMOS) -> Dict[str, str]:
+    """The adjusted roots of `first_seen` (root: the first day a chain showed
+    it) no memo accounts for, each with why: no memo names it, or the memo's
+    adjustment takes effect after the root was already seen (a wrong memo
+    number or date copied)."""
+    by_root = {root: memo for memo in memos for root in memo.roots}
+    out = {}
+    for root, seen in sorted(first_seen.items()):
+        if not is_adjusted_root(root):
+            continue
+        memo = by_root.get(root)
+        if memo is None:
+            out[root] = f"seen from {seen}, no OCC memo names it"
+        elif seen < memo.effective:
+            out[root] = f"seen from {seen}, before memo #{memo.number} takes effect on {memo.effective}"
     return out
 
 

@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from synthetic_options import (
-    DAY, SPOT, SPY_DIVIDENDS, SPY_SIGMA, RATE, day_inputs, smile, spx_chain, spy_chain, ttm_to,
+    DAY, SPOT, SPY_DIVIDENDS, SPY_SIGMA, RATE, day_inputs, quotes, smile, spx_chain, spy_chain, ttm_to,
 )
 
 from data_ingest.core.spec import WriteMode
@@ -255,3 +255,48 @@ def test_flag_bits_are_stable():
         "NO_BID": 1, "WIDE_SPREAD": 2, "BELOW_TWO_TICKS": 4, "STALE": 8, "PARITY_OUTLIER": 16,
         "EXPIRY_REJECTED": 32, "IV_FAILED": 64, "NOT_OTM": 128, "SHORT_MATURITY": 256, "RATE_FALLBACK": 512,
     }
+
+
+# ------------------------------------------------- holidays and spot (#54)
+
+
+def _short_spx_chain(level=SPOT):
+    """SPX's SPXW root on three expiries within a month, at an index of
+    `level` (the stored close stays SPOT)."""
+    frames = []
+    for i, expiry in enumerate((date(2026, 12, 4), date(2026, 12, 11), date(2026, 12, 18))):
+        ttm = ttm_to(expiry)
+        forward, discount = level * np.exp((RATE - 0.011) * ttm), np.exp(-RATE * ttm)
+        strikes = np.arange(round(forward * 0.9, -1), forward * 1.1, 10.0)
+        frames.append(quotes("^SPX", "SPXW", expiry, forward, discount, ttm, strikes, seed=10 + i))
+    return pd.concat(frames, ignore_index=True)
+
+
+def test_index_chains_whose_forwards_are_not_the_close_are_unusable():
+    # The quotes put the index 70 bp above the stored close (2026-11-26).
+    chain = pd.concat([_short_spx_chain(SPOT * np.exp(0.007)), spy_chain(expiries=(date(2027, 1, 15),))],
+                      ignore_index=True)
+    quotes, day = iv.compute(day_inputs(chain))
+    assert day.unusable == ["^SPX"] and day.withheld == {}
+    assert set(quotes["ticker"]) == {"SPY"}
+    spx = day.expiries[day.expiries["ticker"] == "^SPX"]
+    assert set(spx["rejection_reason"]) == {"spot_mismatch"} and (spx["n_quotes"] == 0).all()
+
+
+def test_index_chains_at_the_close_pass_the_spot_check():
+    quotes, day = iv.compute(day_inputs(_short_spx_chain()))
+    assert day.unusable == [] and [load["ticker"] for load in day.loads] == ["^SPX"]
+    assert iv.spot_gap_bp(day.expiries.to_dict("records")) == pytest.approx(-0.011 * 14 / 365 * 1e4, abs=3)
+
+
+def test_a_holiday_snapshot_withholds_the_index_chains_not_the_etfs():
+    holiday = date(2026, 11, 26)  # Thanksgiving: the quotes are said to be 11-25's.
+    chain = pd.concat([_short_spx_chain(), spy_chain(expiries=(date(2027, 1, 15),))], ignore_index=True)
+    chain["date"] = holiday
+    quotes, day = iv.compute(day_inputs(chain, day=holiday, valuation=iv.valuation_time(holiday)))
+    assert day.withheld == {"^SPX": "non_session_day"} and day.unusable == []
+    assert [load["ticker"] for load in day.loads] == ["SPY"] and set(quotes["ticker"]) == {"SPY"}
+    # The index chains give the curve nothing: it falls back to FRED.
+    assert {load["curve_source"] for load in day.loads} == {"fred"}
+    spx = day.expiries[day.expiries["ticker"] == "^SPX"]
+    assert set(spx["rejection_reason"]) == {"non_session_day"}

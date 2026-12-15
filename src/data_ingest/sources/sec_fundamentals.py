@@ -5,12 +5,13 @@ in its filings, with the period it covers, the filing it came from and the
 date that filing was made. Two choices shape the table.
 
 **A chosen set of concepts, stored raw.** A company tags hundreds of concepts;
-this keeps the ~60 a balance sheet, an income statement, a cash-flow statement
-and a structural credit model need (`CONCEPTS`). They are stored under their
-XBRL names, untouched: companies disagree on which tag carries "revenue"
-(`Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`,
-`SalesRevenueNet`...), and deciding which one to read is interpretation, which
-belongs to the consumer (quant-modeling), not to ingestion.
+this keeps the ~80 a balance sheet, an income statement, a cash-flow statement
+and a structural credit model need, and those `fundamentals-items` reads
+(`CONCEPTS`). They are stored under their XBRL names, untouched: companies
+disagree on which tag carries "revenue" (`Revenues`,
+`RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`...),
+and deciding which one to read is interpretation. It is made in a table of
+its own, `fundamentals.items` (`fundamentals-items`), so this one stays raw.
 
 **One row per (fact, filing).** A 10-K reports the current year and restates
 the previous ones, so the same period's revenue appears in several filings,
@@ -57,8 +58,14 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "RevenueFromContractWithCustomerExcludingAssessedTax",
             "RevenueFromContractWithCustomerIncludingAssessedTax",
             "SalesRevenueNet",
+            "SalesRevenueGoodsNet",
+            "SalesRevenueServicesNet",
+            "RevenuesNetOfInterestExpense",
             "CostOfRevenue",
             "CostOfGoodsAndServicesSold",
+            "CostOfGoodsSold",
+            "CostOfServices",
+            "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
             "GrossProfit",
             "ResearchAndDevelopmentExpense",
             "SellingGeneralAndAdministrativeExpense",
@@ -69,6 +76,8 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
             "IncomeTaxExpenseBenefit",
             "NetIncomeLoss",
+            "NetIncomeLossAvailableToCommonStockholdersBasic",
+            "ProfitLoss",
             "EarningsPerShareBasic",
             "EarningsPerShareDiluted",
             "WeightedAverageNumberOfSharesOutstandingBasic",
@@ -84,6 +93,15 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "LiabilitiesAndStockholdersEquity",
             "StockholdersEquity",
             "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+            "MinorityInterest",
+            # Book equity as Fama and French define it (fundamentals-items)
+            "DeferredIncomeTaxLiabilitiesNet",
+            "DeferredTaxLiabilitiesNoncurrent",
+            "AccumulatedDeferredInvestmentTaxCredit",
+            "PreferredStockRedemptionAmount",
+            "PreferredStockLiquidationPreferenceValue",
+            "PreferredStockValue",
+            "PreferredStockValueOutstanding",
             "RetainedEarningsAccumulatedDeficit",
             "CashAndCashEquivalentsAtCarryingValue",
             "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
@@ -103,6 +121,7 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "LongTermDebtNoncurrent",
             "LongTermDebtAndCapitalLeaseObligations",
             "LongTermDebtAndCapitalLeaseObligationsCurrent",
+            "DebtLongtermAndShorttermCombinedAmount",
             "OperatingLeaseLiability",
             "OperatingLeaseLiabilityNoncurrent",
             # Cash flow
@@ -112,6 +131,8 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "PaymentsToAcquirePropertyPlantAndEquipment",
             "PaymentsOfDividends",
             "PaymentsOfDividendsCommonStock",
+            "DividendsCommonStockCash",
+            "DividendsCommonStock",
             "PaymentsForRepurchaseOfCommonStock",
             "ShareBasedCompensation",
         )
