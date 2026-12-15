@@ -65,6 +65,30 @@ def test_index_is_created_from_the_spec(db, prices):
     assert any("ticker_date" in r[0] for r in rows)
 
 
+# --------------------------------------------------------------- inspection
+
+def test_count_estimate_and_bounds_of_a_slice(db, prices):
+    # Enough rows for the planner to prefer an index to a scan.
+    with db.connect() as conn:
+        conn.execute(
+            f'INSERT INTO "{prices.schema}"."{prices.name}" (date, ticker, close) '
+            "SELECT DATE '2000-01-03' + d, t, 1.0 FROM generate_series(0, 4999) d, "
+            "unnest(ARRAY['AAPL', 'MSFT', 'IBM', 'KO']) t"
+        )
+        conn.execute(f'ANALYZE "{prices.schema}"."{prices.name}"')
+    aapl = (("ticker", "AAPL"),)
+    span = (datetime.date(2000, 1, 3), datetime.date(2000, 1, 3) + datetime.timedelta(days=4999))
+    assert db.row_count(prices) == 20_000
+    assert db.row_count(prices, aapl) == 5_000
+    assert 4_000 < db.estimated_rows(prices, aapl) < 6_000
+    assert db.bounds(prices, "date", aapl) == span
+    # (ticker, date) is indexed: MIN/MAX of the slice read the index.
+    assert db.bounds(prices, "date", aapl, indexed_only=True) == span
+    # No index has close after ticker: every AAPL row would be read, which
+    # indexed_only refuses.
+    assert db.bounds(prices, "close", aapl, indexed_only=True) is None
+
+
 # -------------------------------------------------------------------- write
 
 def test_upsert_replaces_on_conflict(db, prices, price_rows):

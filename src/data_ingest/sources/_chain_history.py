@@ -224,6 +224,18 @@ class ChainHistoryLoader(Source):
             ).fetchall()
         return {r[0] for r in rows}
 
+    def stored_rows(self, db) -> Optional[int]:
+        """The rows of `history_source`, summed from the load registry
+        (written with the rows, so it does not drift from them)."""
+        with db.connect() as conn:
+            if conn.execute("SELECT to_regclass(%s)", (f"{self.table.schema}.{LOADS_TABLE}",)).fetchone()[0] is None:
+                return None
+            return conn.execute(
+                sql.SQL("SELECT COALESCE(SUM(row_count), 0)::bigint FROM {} WHERE source = %s").format(
+                    _qualified(self.table.schema, LOADS_TABLE)),
+                (self.history_source,),
+            ).fetchone()[0]
+
     def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
         loaded = self.loaded_origins(db)
         start, end = window.start or date.min, window.end or date.max

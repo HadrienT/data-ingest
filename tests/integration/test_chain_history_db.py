@@ -72,3 +72,8 @@ def test_load_skip_and_replace(db, tmp_path):
         assert conn.execute(
             f"SELECT count(*) FROM {SCHEMA}.chain_history WHERE source = 'thetadata'").fetchone()[0] == 3
     assert [n for _, _, n, _ in _loads(db)] == [2, 1]
+    assert loader.stored_rows(db) == 3
+
+
+def test_stored_rows_without_a_registry_is_unknown(db, tmp_path):
+    assert _TestLoader(tmp_path).stored_rows(db) is None

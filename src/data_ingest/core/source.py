@@ -141,6 +141,14 @@ class Source(ABC):
         sources need nothing here.
         """
 
+    def stored_rows(self, db: "Database") -> Optional[int]:
+        """How many rows of the table are this source's, from a record it
+        keeps (a load registry), for `ingest status`; None, the default, to
+        have them counted. For a source whose rows are a slice of a large
+        shared table, which only a registry counts both exactly and
+        cheaply."""
+        return None
+
     def coverage_column(self) -> Optional[str]:
         """The DATE column that says how far the table goes: `catch_up_on`,
         else a primary-key column named `date`, else None. Not any DATE

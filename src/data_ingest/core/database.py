@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import contextmanager
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, Sequence
 
 import pandas as pd
 import psycopg
@@ -245,28 +246,79 @@ class Database:
 
     # ------------------------------------------------------------ inspection
 
-    def row_count(self, spec: TableSpec) -> int:
+    def row_count(self, spec: TableSpec, where: Where = ()) -> int:
+        """The exact number of rows of the slice `where` selects (the whole
+        table by default): it reads every one of them."""
         with self.connect() as conn:
             result = conn.execute(
-                sql.SQL("SELECT COUNT(*) FROM {}.{}").format(
-                    sql.Identifier(spec.schema), sql.Identifier(spec.name)
+                sql.SQL("SELECT COUNT(*) FROM {}.{}{}").format(
+                    sql.Identifier(spec.schema), sql.Identifier(spec.name), _where(where)
                 )
             )
             return result.fetchone()[0]
 
-    def bounds(self, spec: TableSpec, column: str) -> tuple[Optional[object], Optional[object]]:
+    def estimated_rows(self, spec: TableSpec, where: Where = ()) -> int:
+        """The planner's estimate of the rows of the slice `where` selects,
+        from the table's statistics: instant whatever the table's size, and
+        as good as those statistics (on a slice, off by a few percent)."""
         with self.connect() as conn:
-            result = conn.execute(
-                sql.SQL("SELECT MIN({c}), MAX({c}) FROM {}.{}").format(
-                    sql.Identifier(spec.schema), sql.Identifier(spec.name), c=sql.Identifier(column)
+            plan = conn.execute(
+                sql.SQL("EXPLAIN (FORMAT JSON) SELECT 1 FROM {}.{}{}").format(
+                    sql.Identifier(spec.schema), sql.Identifier(spec.name), _where(where)
                 )
-            )
-            return result.fetchone()
+            ).fetchone()[0]
+        return int(_plan(plan)["Plan"]["Plan Rows"])
+
+    def bounds(
+        self, spec: TableSpec, column: str, where: Where = (), indexed_only: bool = False
+    ) -> Optional[tuple[Optional[object], Optional[object]]]:
+        """MIN and MAX of `column` in the slice `where` selects. With
+        `indexed_only`, None rather than reading every row of the slice when
+        no index answers them (one whose leading columns are the slice's,
+        then `column`)."""
+        query = sql.SQL("SELECT MIN({c}), MAX({c}) FROM {}.{}{}").format(
+            sql.Identifier(spec.schema), sql.Identifier(spec.name), _where(where), c=sql.Identifier(column)
+        )
+        with self.connect() as conn:
+            if indexed_only:
+                plan = conn.execute(sql.SQL("EXPLAIN (FORMAT JSON) ") + query).fetchone()[0]
+                if _scans(_plan(plan)["Plan"]):
+                    return None
+            return conn.execute(query).fetchone()
 
     def table_exists(self, spec: TableSpec) -> bool:
         with self.connect() as conn:
             result = conn.execute("SELECT to_regclass(%s)", (spec.qualified,))
             return result.fetchone()[0] is not None
+
+
+#: (column, value) equalities that select a slice of a table, as in
+#: `Dataset.where`.
+Where = Sequence[tuple[str, str]]
+
+
+def _where(where: Where) -> sql.Composable:
+    """` WHERE c = 'v' AND ...`, the values as literals: EXPLAIN takes no
+    bound parameters."""
+    if not where:
+        return sql.SQL("")
+    return sql.SQL(" WHERE ") + sql.SQL(" AND ").join(
+        sql.SQL("{} = {}").format(sql.Identifier(c), sql.Literal(v)) for c, v in where
+    )
+
+
+def _plan(explained) -> dict:
+    """The top of an EXPLAIN (FORMAT JSON) answer, decoded or not."""
+    if isinstance(explained, str):
+        explained = json.loads(explained)
+    return explained[0]
+
+
+def _scans(node: dict) -> bool:
+    """Whether a MIN/MAX plan reads every row of its table or slice: an
+    Aggregate node is left over them. Answered by an index, the planner
+    replaces the aggregate by a one-row Limit on the index, each way."""
+    return node.get("Node Type") == "Aggregate" or any(_scans(child) for child in node.get("Plans", ()))
 
 
 def _prepare(spec: TableSpec, df: pd.DataFrame, mode: WriteMode) -> pd.DataFrame:
