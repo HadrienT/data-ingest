@@ -30,6 +30,7 @@ consumer needs to know about each one.
 | `sp500-membership` | `prices.sp500_membership` | upsert | `10 6 * * 1` |
 | `sp500-delistings` | `prices.sp500_delistings` | upsert | `0 6 * * 0` |
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
+| `q-factors` | `factors.q_factors` | versioned | `15 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
 | `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
@@ -54,6 +55,11 @@ republishes (`NASDAQXQO`). Decided on 2026-12-11 (#44): these sources are
 used on that basis, and **their values do not leave the machine**, not in a
 public repository, an export, a public page or an online demo. A consumer
 that would publish them needs a licensed source first.
+
+Kenneth French's data library allows use and forbids redistribution "in any
+form". The q-factor library (global-q.org) states no terms and no licence
+at all; its factors are kept on the same basis as French's: personal
+research use, never redistributed.
 
 Some upstreams may not be read by a program at all. OCC's website terms
 forbid "any automated system, including robots, spiders, or offline readers"
@@ -555,6 +561,24 @@ library revises its history at each CRSP vintage, so the table is versioned
 like `fred-macro`; `factors.french_daily_latest` is the current vintage.
 `SMB` differs between the two sets: take the factors of one regression from
 one `dataset`.
+
+`q-factors` stores the q5 factors of Hou, Xue and Zhang from their data
+library at global-q.org (`R_MKT`, `R_ME`, `R_IA`, `R_ROE`, `R_EG` and the
+bill rate `R_F`), daily and monthly as published, since January 1967 and
+**in percent**. A monthly row is dated on the month's last calendar day. The
+library is released once a year with the sample ending in the previous
+December, and each release revises the history (the July 2026 one moved to
+CRSP's CIZ files), so the table is versioned; `factors.q_factors_latest` is
+the current vintage. Its `R_MKT` and `R_F` are not French's `Mkt-RF` and
+`RF`: take the factors of one regression from one table.
+
+**AQR's data sets (BAB, QMJ, time-series momentum) are not stored.** AQR's
+terms of use (https://www.aqr.com/Terms-of-Use, read on 2026-12-15) say
+that "You may not reproduce, modify, copy, alter in any way, distribute
+[...] or publish any information obtained from this Website without AQR's
+express prior written consent", and the data set pages grant nothing more.
+Copying the files into this database is a copy; it needs AQR's written
+consent first.
 
 `index-futures-daily` stores the daily settlement of each quarterly
 contract of the E-mini and Micro E-mini S&P 500, Nasdaq-100 and Russell 2000

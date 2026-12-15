@@ -24,7 +24,10 @@ Sources — free, and reusable:
 
 A change of symbol is a removal and an addition on the same day, the way the
 base file writes it. Wikipedia does not date them: one that happened since
-the base file's last update goes in RENAMES, and is dated by this run.
+the base file's last update goes in RENAMES with its date: the day it took
+effect if known, else the day it was first seen. A rename entered without a
+date is dated by the run that first meets it; write that date into RENAMES
+then, or every later run would move it to its own day.
 """
 
 from __future__ import annotations
@@ -44,10 +47,12 @@ BASE = "https://raw.githubusercontent.com/fja05680/sp500/master/sp500_ticker_sta
 CHANGES = "https://en.wikipedia.org/wiki/Historical_components_of_the_S%26P_500"
 CURRENT = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 
-#: old symbol -> new symbol, for changes of symbol more recent than the base
-#: file. Remove an entry once the base file has it.
+#: old symbol -> (new symbol, the day it changed), for changes of symbol more
+#: recent than the base file. Remove an entry once the base file has it.
 RENAMES = {
-    "PSKY": "SKYD",  # Paramount Skydance, renamed Skydance Corporation
+    # Paramount Skydance, renamed Skydance Corporation; the day the first
+    # refresh saw it, the change's own date not being known.
+    "PSKY": ("SKYD", "2026-10-11"),
 }
 
 #: The index has had between 487 and 507 lines since 1996.
@@ -113,10 +118,10 @@ def build(history: pd.DataFrame, later: pd.DataFrame, renames: dict, today: str)
             close(change.removed, day)
         if change.added:
             open_(change.added, day)
-    for old, new in renames.items():
+    for old, (new, day) in renames.items():
         if any(r["ticker"] == old and r["date_removed"] == "" for r in rows):
-            close(old, today)
-            open_(new, today)
+            close(old, day or today)
+            open_(new, day or today)
     return pd.DataFrame(rows).sort_values(["ticker", "date_added"]).reset_index(drop=True)
 
 

@@ -125,6 +125,25 @@ def test_fetch_builds_a_frame_matching_the_table(monkeypatch):
     assert not frame.duplicated(subset=list(SecFundamentals.table.primary_key)).any()
 
 
+def test_a_company_without_stored_history_gets_all_of_it_on_a_routine_run(monkeypatch):
+    """A company that joined the index since the last --full: a routine run
+    keeps its every filing, not only the window's."""
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_json(self, url):
+            return FACTS
+
+    monkeypatch.setattr(sec_fundamentals, "SecClient", FakeClient)
+    monkeypatch.setattr(sec_fundamentals, "resolve_ciks", lambda client, tickers: {320193: "AAPL"})
+    window = Window(start=date(2024, 1, 1), end=date(2024, 12, 31))
+    recent = SecFundamentals().fetch(window, with_history={320193})
+    assert set(recent["accession"]) == {"0000320193-24-000123"}
+    whole = SecFundamentals().fetch(window, with_history=set())
+    assert len(whole) == 4 and len(whole) > len(recent)
+
+
 def test_filings_parser_keeps_reports_and_builds_the_document_url():
     rows = list(parse_filings(SUBMISSIONS["filings"]["recent"], SUBMISSIONS, "AAPL"))
     assert [r[3] for r in rows] == ["10-K", "10-Q"]

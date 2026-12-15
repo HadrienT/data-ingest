@@ -206,3 +206,16 @@ def test_a_company_still_reporting_after_its_exit_was_still_trading():
     removed = stay(removed=date(2021, 1, 4))
     assert classify(removed, 1, [], {}, False, False, date(2022, 7, 29))["status"] == "still_trading"
     assert classify(removed, 1, [], {}, False, False, date(2021, 2, 1))["status"] == "not_found"
+
+
+def test_every_stay_of_the_membership_file_has_its_cik_row():
+    """scripts/refresh_sp500_ciks.py must be run after
+    refresh_sp500_membership.py: a stay missing here falls back to EDGAR's
+    ticker map of the day, which forgets a symbol soon after a merger."""
+    import pandas as pd
+    from data_ingest.sources._constituents import SP500_MEMBERSHIP_FILE
+
+    stays = pd.read_csv(SP500_MEMBERSHIP_FILE, dtype=str, keep_default_na=False)
+    ciks = pd.read_csv(SP500_MEMBERSHIP_FILE.parent / "sp500_ciks.csv", dtype=str, keep_default_na=False)
+    missing = set(zip(stays["ticker"], stays["date_added"])) - set(zip(ciks["ticker"], ciks["date_added"]))
+    assert not missing, f"run scripts/refresh_sp500_ciks.py: no CIK row for {sorted(missing)[:10]}"
