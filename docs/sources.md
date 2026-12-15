@@ -435,7 +435,8 @@ company name and its SIC industry.
 `fundamentals-items` makes the choice of tag once, for the signals that need
 named accounting items: book equity as Fama and French define it (with its
 components), total assets, revenue, cost of goods sold, gross profit
-(Novy-Marx), net income, common dividends and debt. One row per (company,
+(Novy-Marx), net income, common dividends, debt and the common shares
+outstanding (for market equity). One row per (company,
 item, period, filing), computed inside each filing from its own facts, so
 the table stays point-in-time: read the latest row with `filed <= d`. Each
 item tries its tags in a documented order of preference and has **no row**
