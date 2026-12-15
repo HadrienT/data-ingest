@@ -29,6 +29,8 @@ consumer needs to know about each one.
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
+| `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
+| `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 
@@ -64,6 +66,18 @@ whose one task runs the four in one process, from one download a day of the
 union of their universes, 30 days back with the dividends and splits
 (`_yahoo_daily.py`). Each source still writes its own table and publishes
 its own Asset. The task runs all four even when one fails, then fails.
+
+**Crypto pairs.** `crypto-daily` stores Bitstamp's daily bars of
+`CRYPTO_PAIRS` (BTC/USD since August 2011 and ETH/USD since August 2017 by
+default) in a table of their own, `prices.crypto_daily`: a pair trades seven
+days a week, and its weekend rows would sit next to stocks that have none in
+`prices.raw_daily`. A day is a UTC day, 00:00 to 24:00, so "the next close"
+of a backtest is the next day's at midnight UTC, weekends included. The day
+in progress is never stored, and neither is a day without a trade (Bitstamp
+fills one with the previous close and a volume of zero). What a day of trading
+the pair cost, measured on the recorded book, is in
+`microstructure.daily_costs` (`microstructure-costs`, see
+`docs/order-book-capture.md`).
 
 **Fewer requests to Yahoo.** Every yfinance source retries through one
 helper (`retry` in `_yfinance_common.py`). A download asks again, after a
@@ -332,6 +346,16 @@ consumer: Dupire needs a dividend yield to build a forward, and
 `sp500-prices` doesn't carry one. A ticker Yahoo gives no yield for, or an
 implausible one (above 20 %), has no row that day rather than a zero: a
 consumer reads the ticker's latest stored yield.
+
+It also covers the equities of the CAC 40, DAX, FTSE 100 and Nikkei 225 (the
+universe of `intl-equity-prices`), for quant-modeling's products on them
+(#30). Their yield is computed, not read from Yahoo's `.info`, whose
+trailing yield divides a dividend in the paying currency by a price in the
+quote's: a London line in pence came out a hundred times too small. It is
+the dividends detached in the 365 days up to the last close, over that
+close, from one daily download of the year (dividends and close in the same
+unit). A line with under a year of history has no row; a full year without
+a dividend is a yield of zero.
 
 `ecb-fx` stores the ECB's euro reference rates for every currency it
 publishes, daily since 1999: `value` is the number of units of `currency` per

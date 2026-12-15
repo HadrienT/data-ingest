@@ -111,7 +111,7 @@ the same time, received it. Each costs a fresh book in the file (0.5 MB for
 BTC/USD). The rate is in the catalogue (`gaps`, `chain_breaks`), per day.
 
 **In Postgres**, computed from the files and never the reverse. The capture
-itself does not touch the database, so it records through an outage; two
+itself does not touch the database, so it records through an outage; three
 scheduled sources read its directory:
 
 - `capture-catalogue`, every 15 minutes, keeps one row per pair and per day in
@@ -122,6 +122,13 @@ scheduled sources read its directory:
   high, low, close, volume split by the side of the aggressor, VWAP), the top
   of the book at the end of the minute, the spread averaged over the time the
   book was known, the orders added and cancelled, and the holes of the feed.
+- `microstructure-costs`, once a day after midnight UTC, replays the day just
+  over into `microstructure.daily_costs`: per pair and per day, the quoted
+  spread (mean and median over time), the effective half-spread the
+  aggressors paid over the mid, with the definitions of `quant-microstructure`
+  (`measures/spread.hpp`), and the traded amount. Its
+  `effective_half_spread_rel` is the proportional cost a backtest of the pair
+  declares (data-ingest#21).
 
 `bars_1m` is a plain table, not a TimescaleDB hypertable. A pair is 1,440 rows
 a day, half a million a year: the primary key `(venue, pair, ts)` serves that
