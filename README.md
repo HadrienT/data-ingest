@@ -18,13 +18,13 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 37.
+one source among 39.
 
 ## What it collects
 
 | Domain | Data | Origin |
 |---|---|---|
-| US equities | Daily prices, raw prices with dividends and splits kept apart, S&P 500 membership since 1996 | Yahoo Finance |
+| US equities | Daily prices, raw prices with dividends and splits kept apart, S&P 500 membership since 1996 and why members stopped trading | Yahoo Finance, SEC EDGAR |
 | International equities | CAC 40, DAX, FTSE 100 and Nikkei 225: constituents and indices since 2000 | Yahoo Finance |
 | Options | Daily chain snapshots on liquid names and SPX/XSP, dividend yields; implied vols, forwards and discounts computed from them; end-of-day chain history of SPX, XSP, SPY, QQQ and IWM since 2008, loaded by hand | Yahoo Finance, ThetaData, OptionsDX, a GitHub mirror of `options-dataset-hist` |
 | Rates and macro | Treasury curve, SOFR, VIX, credit spreads by rating; EUR, GBP, CHF and JPY rates and government curves | FRED, ECB, Bank of England, SNB, Bank of Japan, Japan MoF |
@@ -33,7 +33,7 @@ one source among 37.
 | FX and commodities | ECB reference rates since 1999, USD pairs, commodity prices | ECB, FRED, Yahoo Finance |
 | Fundamentals | About 80 XBRL concepts from every 10-K and 10-Q, filing index; named items (book equity, revenue, gross profit, debt...) read at their filing date, and their S&P 500 coverage per year | SEC EDGAR |
 | Credit | One-year default rates per rating category | ESMA CEREP |
-| Factors | Fama-French three and five factors, momentum | Kenneth French data library |
+| Factors | Fama-French three and five factors, momentum; q5 factors of Hou, Xue and Zhang | Kenneth French data library, global-q.org |
 | Crypto | Daily bars of BTC/USD and ETH/USD since 2011 and 2017 | Bitstamp |
 | Microstructure | Catalogue of captured order book files, one-minute bars, daily quoted and effective spreads | This repository's capture |
 | Reference data | Exchange calendars, index futures and option contracts with their terms, the last day of every dataset | pandas_market_calendars, exchange specifications, the stored chains |
