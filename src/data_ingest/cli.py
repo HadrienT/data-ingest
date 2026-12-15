@@ -30,8 +30,11 @@ logger = logging.getLogger("data_ingest")
 
 
 def schedule_label(source) -> str:
-    """The cron of a source, or what it runs after when it has inputs."""
-    return f"after {','.join(source.inputs)}" if source.inputs else source.schedule
+    """The cron of a source, what it runs after when it has inputs, or
+    "manual" for a source run by hand only."""
+    if source.inputs:
+        return f"after {','.join(source.inputs)}"
+    return source.schedule or "manual"
 
 
 def cmd_list(args: argparse.Namespace) -> int:

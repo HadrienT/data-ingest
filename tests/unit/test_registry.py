@@ -33,7 +33,9 @@ def test_underscore_prefixed_modules_are_not_sources():
 def test_every_source_is_usable():
     for source in all_sources():
         assert isinstance(source, Source)
-        assert source.name and source.table and source.schedule
+        assert source.name and source.table
+        # A schedule, inputs, or None for a manual source (no DAG).
+        assert source.schedule is None or source.schedule.strip()
         assert source.table.primary_key
 
 

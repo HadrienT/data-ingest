@@ -169,6 +169,12 @@ class Database:
                         copy.write_row(row)
 
                 if mode is WriteMode.SNAPSHOT:
+                    # Without statistics the planner guesses a thousand
+                    # snapshots in the staged rows and deletes through a
+                    # hash join that reads the whole target: a second per
+                    # million rows stored, on every write. Analyzed, it
+                    # sees the few snapshots and goes through the key.
+                    cur.execute("ANALYZE staging")
                     cur.execute(self._snapshot_delete(spec, target))
                     replaced = cur.rowcount
                 if mode is WriteMode.VERSIONED:
