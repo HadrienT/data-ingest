@@ -24,6 +24,10 @@ CAPTURE_DIR = Path(os.getenv("CAPTURE_DIR", "data/capture"))
 #: removed. 0 keeps everything.
 CAPTURE_MAX_GB = float(os.getenv("CAPTURE_MAX_GB") or 0)
 
+#: How many days before today keep their files; older days are removed
+#: (their sidecars, bars and costs stay). 0 keeps every day.
+CAPTURE_MAX_DAYS = int(os.getenv("CAPTURE_MAX_DAYS") or 0)
+
 
 def dsn() -> str:
     """libpq connection string built from the PG* environment variables."""

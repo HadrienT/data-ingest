@@ -5,9 +5,12 @@ that owns the files):
 
 - a day that is over is compressed. The open day stays a plain file, which can
   be appended to and read at any offset; a closed one never changes again;
-- when the whole directory weighs more than its budget, the oldest days go,
-  whatever the pair. Their events and checkpoints are deleted, their sidecar
-  stays, and so do the rows computed from them in Postgres.
+- a day older than the retention (`max_days`, 14 in production: the
+  maintainer's choice of 2026-12-15, #18) goes, and so do the oldest days
+  while the whole directory weighs more than its budget (`max_bytes`, a
+  guard against a burst of activity), whatever the pair. Their events and
+  checkpoints are deleted, their sidecar stays, and so do the rows computed
+  from them in Postgres.
 
 Nothing is ever taken from the day being recorded.
 """
@@ -18,7 +21,7 @@ import logging
 import lzma
 import os
 import shutil
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Collection, Dict, List, Tuple
 
@@ -58,9 +61,12 @@ def _closed_days(root: Path, today: date, busy: Collection[Path]) -> Dict[Tuple[
     return dict(sorted(days.items()))
 
 
-def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 0) -> Dict[str, int]:
-    """Compresses the days before `today` and removes the oldest ones while
-    the directory weighs more than `max_bytes` (0: keep everything).
+def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 0,
+         max_days: int = 0) -> Dict[str, int]:
+    """Compresses the days before `today`, removes those more than
+    `max_days` before it (the `max_days` days before today are kept), then
+    the oldest ones while the directory weighs more than `max_bytes`. 0
+    disables either limit.
 
     `busy` holds the event files a recorder still has open: after a night
     without the feed, the file of the day before is closed by the first
@@ -74,6 +80,16 @@ def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 
                 packed = compress(path)
                 done["compressed"] += 1
                 logger.info("Compressed %s: %d to %d bytes", packed.name, before, packed.stat().st_size)
+
+    if max_days > 0:
+        oldest_kept = today - timedelta(days=max_days)
+        for (day, stem), paths in _closed_days(root, today, busy).items():
+            if day >= oldest_kept:
+                break
+            for path in paths:
+                path.unlink()
+            done["removed"] += 1
+            logger.info("Removed the events of %s: older than %d days", stem.name, max_days)
 
     if max_bytes > 0:
         total = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())

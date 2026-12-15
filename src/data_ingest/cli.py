@@ -20,7 +20,7 @@ from datetime import date
 from pathlib import Path
 from typing import List, Optional
 
-from .config import CAPTURE_DIR, CAPTURE_MAX_GB, LOG_LEVEL, dsn
+from .config import CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, LOG_LEVEL, dsn
 from .core.database import Database
 from .core.runner import routine_window, run_order, run_source
 from .core.source import Window
@@ -106,7 +106,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         # `docker stop` sends SIGTERM: end like Ctrl-C does, closing the files.
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
         pairs = [pair for pair in args.pair.split(",") if pair]
-        await run(Path(args.dir), pairs, args.check_interval, int(args.max_gb * 1e9))
+        await run(Path(args.dir), pairs, args.check_interval, int(args.max_gb * 1e9), args.max_days)
 
     try:
         asyncio.run(until_stopped())
@@ -153,6 +153,9 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--max-gb", type=float, default=CAPTURE_MAX_GB, metavar="GB",
                          help="size of the directory above which the oldest days are removed; "
                               "0 keeps everything (default: CAPTURE_MAX_GB)")
+    capture.add_argument("--max-days", type=int, default=CAPTURE_MAX_DAYS, metavar="DAYS",
+                         help="days before today whose files are kept, older ones are removed; "
+                              "0 keeps them all (default: CAPTURE_MAX_DAYS)")
     capture.set_defaults(func=cmd_capture)
 
     check = sub.add_parser("capture-verify", help="replay recorded day files and report their quality")

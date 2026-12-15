@@ -293,23 +293,24 @@ async def _record(recorder: Recorder, connect: Callable) -> None:
         await asyncio.sleep(wait)
 
 
-async def _housekeep(root: Path, recorders: Sequence[Recorder], max_bytes: int) -> None:
+async def _housekeep(root: Path, recorders: Sequence[Recorder], max_bytes: int, max_days: int = 0) -> None:
     """Compresses the days that are over and keeps the directory within its
     budget, in a thread: compressing a day takes minutes, the feed does not
     wait."""
     while True:
         busy = {recorder.writer.path for recorder in recorders}
         try:
-            await asyncio.to_thread(tidy, root, utc_day(time.time_ns()), busy, max_bytes)
+            await asyncio.to_thread(tidy, root, utc_day(time.time_ns()), busy, max_bytes, max_days)
         except Exception:
             logger.exception("Housekeeping failed, the recording goes on")
         await asyncio.sleep(TIDY_EVERY)
 
 
 async def run(root: Path, pairs: Sequence[str] = ("btcusd",), check_interval: float = 600.0,
-              max_bytes: int = 0) -> None:
-    """Records until cancelled. `max_bytes` is the budget of the whole
-    directory (0: nothing is ever removed)."""
+              max_bytes: int = 0, max_days: int = 0) -> None:
+    """Records until cancelled. `max_days` is how many days before today are
+    kept, `max_bytes` the budget of the whole directory (0: no limit; both 0:
+    nothing is ever removed)."""
     from websockets.asyncio.client import connect
 
     recorders: List[Recorder] = []
@@ -321,7 +322,7 @@ async def run(root: Path, pairs: Sequence[str] = ("btcusd",), check_interval: fl
             logger.info("Capturing %s %s into %s (tick %s, lot %s)", instrument.venue, pair,
                         recorder.writer.path.parent, instrument.tick_size, instrument.lot_size)
         await asyncio.gather(*(_record(recorder, connect) for recorder in recorders),
-                             _housekeep(root, recorders, max_bytes))
+                             _housekeep(root, recorders, max_bytes, max_days))
     finally:
         for recorder in recorders:
             recorder.close()
