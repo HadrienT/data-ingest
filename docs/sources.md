@@ -33,6 +33,13 @@ consumer needs to know about each one.
 | `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
+| `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
+| `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
+| `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
+| `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
+
+The last four sources, the reference data quant-trading reads (calendars,
+contracts, dataset coverage), are described in [refdata.md](refdata.md).
 
 ## Terms of use
 
