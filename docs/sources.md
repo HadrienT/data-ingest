@@ -52,6 +52,12 @@ used on that basis, and **their values do not leave the machine**, not in a
 public repository, an export, a public page or an online demo. A consumer
 that would publish them needs a licensed source first.
 
+Some upstreams may not be read by a program at all. OCC's website terms
+forbid "any automated system, including robots, spiders, or offline readers"
+(Terms and Conditions, clause (p)), so its Information Memos, which announce
+the option adjustments, are read by hand and copied into
+`_derivatives.OCC_MEMOS`, not fetched ([refdata.md](refdata.md#occ-adjustments-49)).
+
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa
 yields and the ICE BofA credit OAS — aggregate, by rating (AAA → CCC) and, for

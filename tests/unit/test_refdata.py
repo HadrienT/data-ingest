@@ -12,7 +12,7 @@ from data_ingest.core.source import Source
 from data_ingest.core.spec import Column, Dataset, TableSpec
 from data_ingest.registry import all_sources
 from data_ingest.sources import _derivatives as d
-from data_ingest.sources.derivative_contracts import futures_rows, last_trading_day, option_rows
+from data_ingest.sources.derivative_contracts import check_adjusted_roots, futures_rows, last_trading_day, option_rows
 from data_ingest.sources.exchange_calendars import sessions
 
 D = Decimal
@@ -110,6 +110,46 @@ def test_option_rows_from_the_chain():
     assert rows[0]["occ_symbol"] == "SPXW  261218C06000000"
     assert rows[1]["valid_from"] == date(2026, 10, 5) and rows[1]["valid_to"] == date(2027, 1, 15)
     assert rows[1]["strike"] == D("252.5")
+
+
+#: Two adjustment memos as OCC published them (exchanges' copies, read
+#: 2026-12-15): the facts `OCC_MEMOS` holds.
+APPLE_SPLIT = d.OccMemo(47369, ("AAPL", "2AAPL"), date(2020, 8, 31), "APPLE INC. - 4 FOR 1 STOCK SPLIT")
+ANADARKO = d.OccMemo(45472, ("OXY1", "1OXY1", "2OXY1"), date(2019, 8, 9),
+                     "ANADARKO PETROLEUM CORPORATION - CONTRACT ADJUSTMENT")
+
+
+def test_adjusted_roots_are_those_with_a_digit():
+    assert all(d.is_adjusted_root(r) for r in ("AAPL1", "2AAPL", "OXY1", "1OXY1"))
+    assert not any(d.is_adjusted_root(r) for r in ("AAPL", "SPXW", "SPXO", "BRKB"))
+    assert not any(d.is_adjusted_root(r) for r, p in d.PRODUCTS.items() if p.sec_type == "OPT")
+
+
+def test_an_adjusted_root_needs_a_memo_in_effect_when_seen():
+    seen = {"SPXW": date(2026, 11, 2), "AAPL": date(2020, 1, 2), "OXY1": date(2019, 8, 9),
+            "1OXY1": date(2019, 8, 8), "TSLA1": date(2026, 12, 1)}
+    memos = (APPLE_SPLIT, ANADARKO)
+    assert d.unexplained_adjusted_roots(seen, memos) == {
+        "1OXY1": "seen from 2019-08-08, before memo #45472 takes effect on 2019-08-09",
+        "TSLA1": "seen from 2026-12-01, no OCC memo names it",
+    }
+    assert d.unexplained_adjusted_roots({"OXY1": date(2019, 9, 3)}, memos) == {}
+    # No memo is copied yet: every adjusted root is reported.
+    assert d.OCC_MEMOS == ()
+    assert list(d.unexplained_adjusted_roots({"OXY1": date(2019, 9, 3)})) == ["OXY1"]
+
+
+def test_the_run_fails_on_an_adjusted_root_without_a_memo(caplog):
+    seen = pd.DataFrame([
+        ("SPXW", date(2026, 12, 18), "call", 6000.0, date(2026, 11, 2)),
+        ("AAPL1", date(2027, 1, 15), "put", 250.0, date(2026, 10, 7)),
+        ("AAPL1", date(2027, 1, 15), "call", 250.0, date(2026, 10, 5)),
+    ], columns=["root", "expiry", "option_type", "strike", "first_seen"])
+    with pytest.raises(RuntimeError, match=r"1 adjusted roots without an OCC memo \(AAPL1\)"):
+        check_adjusted_roots(seen)
+    assert "adjusted root AAPL1 seen from 2026-10-05, no OCC memo names it" in caplog.text
+    check_adjusted_roots(seen[seen["root"] == "SPXW"])
+    check_adjusted_roots(seen.iloc[0:0])
 
 
 def test_calendars():
