@@ -87,6 +87,15 @@ fails on a DAG import error, and lists the DAGs still paused. It never starts
 the `ingest` service, whose default command runs every source — which a bare
 `docker compose up -d` does.
 
+**Running tasks are not interrupted by the automatic deploy.** Recreating
+the Airflow containers kills the tasks running in them: a routine run is
+run again by its next schedule, but a backfill of hours is lost. So
+`scripts/auto-deploy.sh` first asks `scripts/deploy-busy.sh`, which lists the
+DAGs with a running task; while there are any, the deploy waits for a later
+tick, six hours at most (`AUTODEPLOY_MAX_DEFER`, in seconds), then goes
+ahead. Its journal says what it waits for (`journalctl --user -u
+autodeploy@data-ingest`). `scripts/deploy.sh` run by hand does not wait.
+
 It also starts the capture. A deploy that changes the image (any commit that
 touches `src/`, `pyproject.toml` or the README) recreates that container: a few seconds
 of the feed are lost, the day's files say so (a hole, then a fresh book), and

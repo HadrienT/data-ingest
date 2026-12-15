@@ -12,8 +12,10 @@
 #   1. origin/main is the commit last deployed, or it already failed → exit
 #   2. its GitHub checks are still running                         → exit, next tick
 #   3. a check failed                                              → remember it, exit
-#   4. fast-forward, run scripts/deploy.sh (build, restart, health gate)
-#   5. on failure: back to the previous commit, deploy.sh again, exit 1
+#   4. the repository's busy hook says a job is running            → exit, next tick
+#      (deferred at most AUTODEPLOY_MAX_DEFER seconds, 6 h by default)
+#   5. fast-forward, run scripts/deploy.sh (build, restart, health gate)
+#   6. on failure: back to the previous commit, deploy.sh again, exit 1
 #
 # A commit that failed is not retried; push a fix and the new commit is tried.
 # Each attempt is recorded as a GitHub deployment (repository → Deployments).
@@ -29,6 +31,13 @@ FAILED_FILE="$STATE/autodeploy-failed"
 # not enough: a manual `git pull` moves HEAD without deploying, and the timer
 # then sees nothing new (data-ingest #53: #42 sat undeployed for ten days).
 DEPLOYED_FILE="$STATE/deployed-commit"
+# Optional: a command that prints what is running and exits 0 while a restart
+# would kill work in progress (data-ingest: a backfill in an Airflow task). The
+# deploy then waits for a tick where it exits non-zero, at most MAX_DEFER
+# seconds after it was first deferred, then goes ahead anyway.
+BUSY="${AUTODEPLOY_BUSY_CMD:-scripts/deploy-busy.sh}"
+MAX_DEFER="${AUTODEPLOY_MAX_DEFER:-21600}"
+DEFER_FILE="$STATE/autodeploy-deferred"
 
 log() { echo "[autodeploy] $*"; }
 short() { git rev-parse --short "$1"; }
@@ -86,6 +95,22 @@ if [[ -n "$bad" ]]; then
   log "$bad"
   exit 0
 fi
+
+# ── Busy gate ────────────────────────────────────────────────────────────────
+if [[ -x "$BUSY" ]] && busy="$("$BUSY" 2>/dev/null)"; then
+  read -r deferred_target deferred_since 2>/dev/null <"$DEFER_FILE" || true
+  if [[ "${deferred_target:-}" != "$target" ]]; then
+    deferred_since="$(date +%s)"
+    echo "$target $deferred_since" >"$DEFER_FILE"
+  fi
+  waited=$(($(date +%s) - deferred_since))
+  if ((waited < MAX_DEFER)); then
+    log "$(short "$target"): deferred, running: $busy (waited ${waited}s of ${MAX_DEFER})"
+    exit 0
+  fi
+  log "$(short "$target"): busy for ${waited}s, deploying anyway; interrupted: $busy"
+fi
+rm -f "$DEFER_FILE"
 
 # ── Deploy, and roll back if it fails ────────────────────────────────────────
 # Best effort: a deploy must not depend on GitHub recording it.
