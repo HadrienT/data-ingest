@@ -9,7 +9,7 @@
 # run code here.
 #
 # One tick:
-#   1. nothing new on origin/main, or that commit already failed  → exit
+#   1. origin/main is the commit last deployed, or it already failed → exit
 #   2. its GitHub checks are still running                         → exit, next tick
 #   3. a check failed                                              → remember it, exit
 #   4. fast-forward, run scripts/deploy.sh (build, restart, health gate)
@@ -25,6 +25,10 @@ BRANCH="${AUTODEPLOY_BRANCH:-main}"
 DEPLOY="${AUTODEPLOY_CMD:-scripts/deploy.sh}"
 STATE="$(git rev-parse --absolute-git-dir)"
 FAILED_FILE="$STATE/autodeploy-failed"
+# The commit last deployed, written by deploy.sh (and below) on success. HEAD is
+# not enough: a manual `git pull` moves HEAD without deploying, and the timer
+# then sees nothing new (data-ingest #53: #42 sat undeployed for ten days).
+DEPLOYED_FILE="$STATE/deployed-commit"
 
 log() { echo "[autodeploy] $*"; }
 short() { git rev-parse --short "$1"; }
@@ -36,7 +40,9 @@ git fetch --quiet origin "$BRANCH" 2>/dev/null || {
   log "git fetch failed (offline?), next tick"
   exit 0
 }
-current="$(git rev-parse HEAD)"
+head="$(git rev-parse HEAD)"
+# No record yet (first tick after this change): assume HEAD is what runs.
+current="$(cat "$DEPLOYED_FILE" 2>/dev/null || echo "$head")"
 target="$(git rev-parse FETCH_HEAD)"
 [[ "$target" == "$current" ]] && exit 0
 [[ "$(cat "$FAILED_FILE" 2>/dev/null)" == "$target" ]] && exit 0
@@ -51,10 +57,12 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   log "uncommitted changes to tracked files: not deploying $(short "$target")"
   exit 0
 fi
-if ! git merge-base --is-ancestor "$current" "$target"; then
+if ! git merge-base --is-ancestor "$head" "$target" ||
+  ! git merge-base --is-ancestor "$current" "$target"; then
   log "origin/$BRANCH ($(short "$target")) is not ahead of $(short "$current"): not deploying"
   exit 0
 fi
+[[ "$head" == "$target" ]] && log "$(short "$target") pulled by hand but never deployed: deploying it"
 
 # ── CI gate ──────────────────────────────────────────────────────────────────
 repo="$(git remote get-url origin | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')"
@@ -95,6 +103,7 @@ log "deploying $(short "$current") → $(short "$target")"
 report in_progress "deploying"
 git merge --quiet --ff-only "$target"
 if DEPLOY_NO_PULL=1 "$DEPLOY"; then
+  echo "$target" >"$DEPLOYED_FILE"
   rm -f "$FAILED_FILE"
   report success "deployed $(short "$target")"
   log "✓ deployed $(short "$target")"

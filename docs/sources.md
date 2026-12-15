@@ -29,13 +29,28 @@ consumer needs to know about each one.
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
+| `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
+| `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
+| `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
+| `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 | `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
 | `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
 | `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
 
-The four `refdata` sources, the reference data quant-trading reads (calendars,
+The last four sources, the reference data quant-trading reads (calendars,
 contracts, dataset coverage), are described in [refdata.md](refdata.md).
+
+## Terms of use
+
+The data is stored for personal, internal use: research, backtests and a
+paper trading account on this machine. Several upstreams allow no more:
+Yahoo Finance's terms are for personal use, Cboe's index files may be read
+but not redistributed, and Nasdaq keeps its copyright on the series FRED
+republishes (`NASDAQXQO`). Decided on 2026-12-11 (#44): these sources are
+used on that basis, and **their values do not leave the machine**, not in a
+public repository, an export, a public page or an online demo. A consumer
+that would publish them needs a licensed source first.
 
 `fred-macro`'s default series cover the Treasury CMT par-yield curve
 (1M → 30Y), T-Bill discount rates, SOFR/Fed Funds, VIX, Moody's Aaa/Baa
@@ -58,6 +73,18 @@ whose one task runs the four in one process, from one download a day of the
 union of their universes, 30 days back with the dividends and splits
 (`_yahoo_daily.py`). Each source still writes its own table and publishes
 its own Asset. The task runs all four even when one fails, then fails.
+
+**Crypto pairs.** `crypto-daily` stores Bitstamp's daily bars of
+`CRYPTO_PAIRS` (BTC/USD since August 2011 and ETH/USD since August 2017 by
+default) in a table of their own, `prices.crypto_daily`: a pair trades seven
+days a week, and its weekend rows would sit next to stocks that have none in
+`prices.raw_daily`. A day is a UTC day, 00:00 to 24:00, so "the next close"
+of a backtest is the next day's at midnight UTC, weekends included. The day
+in progress is never stored, and neither is a day without a trade (Bitstamp
+fills one with the previous close and a volume of zero). What a day of trading
+the pair cost, measured on the recorded book, is in
+`microstructure.daily_costs` (`microstructure-costs`, see
+`docs/order-book-capture.md`).
 
 **Fewer requests to Yahoo.** Every yfinance source retries through one
 helper (`retry` in `_yfinance_common.py`). A download asks again, after a
@@ -327,6 +354,16 @@ consumer: Dupire needs a dividend yield to build a forward, and
 implausible one (above 20 %), has no row that day rather than a zero: a
 consumer reads the ticker's latest stored yield.
 
+It also covers the equities of the CAC 40, DAX, FTSE 100 and Nikkei 225 (the
+universe of `intl-equity-prices`), for quant-modeling's products on them
+(#30). Their yield is computed, not read from Yahoo's `.info`, whose
+trailing yield divides a dividend in the paying currency by a price in the
+quote's: a London line in pence came out a hundred times too small. It is
+the dividends detached in the 365 days up to the last close, over that
+close, from one daily download of the year (dividends and close in the same
+unit). A line with under a year of history has no row; a full year without
+a dividend is a yield of zero.
+
 `ecb-fx` stores the ECB's euro reference rates for every currency it
 publishes, daily since 1999: `value` is the number of units of `currency` per
 euro, and any cross rate follows by division (USD/JPY = JPY per EUR ÷ USD per
@@ -455,3 +492,26 @@ library revises its history at each CRSP vintage, so the table is versioned
 like `fred-macro`; `factors.french_daily_latest` is the current vintage.
 `SMB` differs between the two sets: take the factors of one regression from
 one `dataset`.
+
+`index-futures-daily` stores the daily settlement of each quarterly
+contract of the E-mini and Micro E-mini S&P 500, Nasdaq-100 and Russell 2000
+(ES, MES, NQ, MNQ, RTY, M2K): one row per contract and per CME trade date,
+**not a continuous series**, so the roll stays the strategy's decision. The
+settlement is Yahoo's close of the contract (ESZ26.CME), which matched the
+prices of CME's 15:00 Chicago settlement window rather than the last trade.
+Yahoo serves a contract only while it is listed: there is no history of
+expired contracts, and the table builds it from the first run on. No open
+interest, and the latest session's volume is sometimes the previous one
+repeated. CME's own files cannot be fetched by a script under its terms.
+
+`final-settlements` is the cash settlement value of each expired index
+derivative series family, `refdata.final_settlements (trading_class, expiry,
+value)`, as quant-trading reads it: the SOQ for SPX monthlies and for ES,
+MES, RTY and M2K quarterlies, the official close for SPXW and XSP (every
+trading day since 2022-05-16), from Cboe's published index histories; for NQ
+and MNQ quarterlies the Nasdaq-100 SOQ, Nasdaq's `XQO` read from FRED
+(`NASDAQXQO`, since 2009). A value is written only when the file has it for
+that exact trading day and it is plausible; otherwise no row, and
+quant-trading stops the day.
+The rules are in the module's docstring. The choice of a source for an option
+chain history is [`option-history.md`](option-history.md).
