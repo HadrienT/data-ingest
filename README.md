@@ -18,7 +18,7 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 32.
+one source among 34.
 
 ## What it collects
 
@@ -31,7 +31,7 @@ one source among 32.
 | Traded derivatives | Swaptions, par swap curves, FX options | DTCC public dissemination |
 | Index futures | Daily settlement per contract of the E-mini and Micro S&P 500, Nasdaq-100, Russell 2000; final settlement values of index futures and options | Yahoo Finance, Cboe |
 | FX and commodities | ECB reference rates since 1999, USD pairs, commodity prices | ECB, FRED, Yahoo Finance |
-| Fundamentals | About 60 XBRL concepts from every 10-K and 10-Q, filing index | SEC EDGAR |
+| Fundamentals | About 80 XBRL concepts from every 10-K and 10-Q, filing index; named items (book equity, revenue, gross profit, debt...) read at their filing date, and their S&P 500 coverage per year | SEC EDGAR |
 | Credit | One-year default rates per rating category | ESMA CEREP |
 | Factors | Fama-French three and five factors, momentum | Kenneth French data library |
 | Crypto | Daily bars of BTC/USD and ETH/USD since 2011 and 2017 | Bitstamp |
