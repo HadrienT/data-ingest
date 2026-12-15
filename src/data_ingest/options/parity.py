@@ -69,6 +69,18 @@ def pairs(chain: pd.DataFrame) -> pd.DataFrame:
     return both.sort_index()
 
 
+def _mid_diff(both: pd.DataFrame) -> np.ndarray:
+    return ((both["bid_c"] + both["ask_c"]) - (both["bid_p"] + both["ask_p"])).to_numpy() / 2.0
+
+
+def first_forward(both: pd.DataFrame) -> float:
+    """First guess of the forward, from `pairs(chain)`: where C - P crosses
+    zero, DF taken as 1."""
+    mid_diff = _mid_diff(both)
+    nearest = int(np.argmin(np.abs(mid_diff)))
+    return float(both.index[nearest]) + float(mid_diff[nearest])
+
+
 def _robust_sigma(residuals: np.ndarray) -> float:
     mad = np.median(np.abs(residuals - np.median(residuals)))
     return 1.4826 * mad
@@ -119,11 +131,8 @@ def fit(chain: pd.DataFrame, discount: Optional[float] = None) -> Optional[Parit
     if len(both) < MIN_PAIRS:
         return None
     strike = both.index.to_numpy(dtype=float)
-    mid_diff = ((both["bid_c"] + both["ask_c"]) - (both["bid_p"] + both["ask_p"])).to_numpy() / 2.0
-
-    # First guess of the forward: where C - P crosses zero, DF taken as 1.
-    nearest = int(np.argmin(np.abs(mid_diff)))
-    forward0 = strike[nearest] + mid_diff[nearest]
+    mid_diff = _mid_diff(both)
+    forward0 = first_forward(both)
     if forward0 <= 0:
         return None
     band = np.abs(np.log(strike / forward0)) <= PARITY_BAND

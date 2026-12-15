@@ -658,7 +658,10 @@ one method across sources.
   monthly expiries quoted under both SPX and SPXW, and the days whose
   put-call parity is violated beyond the spread
   (`data_ingest/options/history_checks.py`), on the files or, with `--db`,
-  on the stored rows.
+  on the stored rows. On the American ETF options, parity is fitted on the
+  strikes at or below the forward only: above it, the early exercise premium
+  of the in-the-money puts bends C - P beyond SPY's tight spreads, which
+  flagged 7.7 % of ThetaData's SPY days as violating (#74).
 - **Files**: `THETADATA_DIR`, `OPTIONSDX_DIR` and `OPTIONS_DATASET_HIST_DIR`
   (default `~/data/thetadata`, `~/data/optionsdx`,
   `~/data/options-dataset-hist`); OptionsDX's archives are read through the

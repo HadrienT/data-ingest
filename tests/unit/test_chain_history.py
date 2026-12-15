@@ -271,6 +271,24 @@ def test_day_stats_measure_parity_crossed_quotes_and_monthly_roots():
     assert stat["monthly_expiry"] == date(2026, 4, 17) and stat["monthly_roots"] == "SPX,SPXW"
 
 
+def test_american_parity_leaves_out_the_puts_in_the_money():
+    # SPY-like (#74): tight quotes, and the in-the-money puts carry an early
+    # exercise premium that grows with the strike above the forward.
+    day, expiry = date(2026, 4, 14), date(2026, 4, 24)
+    rows = []
+    for row in _chain(day, expiry, "SPY", half_spread=0.01):
+        row["ticker"] = "SPY"
+        if row["option_type"] == "put" and row["strike"] > 100.0:
+            premium = 0.03 * (row["strike"] - 100.0)
+            row["bid"], row["ask"] = row["bid"] + premium, row["ask"] + premium
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    european = history_checks._parity(frame, day, european=True)
+    (stat,) = history_checks.day_stats(frame)
+    assert european["parity_ratio"] > history_checks.MAX_RATIO
+    assert stat["parity_expiries"] == 1 and stat["parity_ratio"] < history_checks.MAX_RATIO
+
+
 def test_summarize_lists_missing_sessions_and_violating_days():
     stats = pd.DataFrame([
         {"source": "s", "ticker": "^SPX", "date": date(2026, 4, 13), "rows": 10, "crossed": 0, "two_sided": 10,
