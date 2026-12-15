@@ -290,3 +290,14 @@ def test_summarize_lists_missing_sessions_and_violating_days():
 def test_sessions_helper():
     assert history.is_session(date(2024, 1, 16)) and not history.is_session(date(2024, 1, 15))
     assert history.nyse_sessions(date(2024, 1, 12), date(2024, 1, 16)) == [date(2024, 1, 12), date(2024, 1, 16)]
+
+
+def test_run_all_leaves_the_manual_loaders_out(monkeypatch):
+    """`ingest run --all` (the default command of the ingest service) must not
+    start a loader of hours: those run only when named."""
+    from data_ingest import cli
+
+    ran = []
+    monkeypatch.setattr(cli, "run_order", lambda sources: ran.extend(s.name for s in sources) or [])
+    cli.main(["run", "--all"])
+    assert ran and not any(name.startswith("chain-history-") for name in ran)

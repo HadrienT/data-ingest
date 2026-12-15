@@ -58,7 +58,10 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     db = Database(dsn())
-    sources = run_order(all_sources() if args.all else [get_source(name) for name in args.source])
+    # --all is every scheduled source: a manual one (a loader of files on the
+    # host, hours long) runs only when it is named.
+    scheduled = [s for s in all_sources() if s.schedule is not None or s.inputs]
+    sources = run_order(scheduled if args.all else [get_source(name) for name in args.source])
 
     failures: List[str] = []
     for source in sources:
@@ -134,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="ingest one or more sources")
     run.add_argument("source", nargs="*", help="source names; omit with --all")
-    run.add_argument("--all", action="store_true", help="run every registered source")
+    run.add_argument("--all", action="store_true", help="run every scheduled source (not the manual ones)")
     run.add_argument("--full", action="store_true", help="fetch the entire history")
     run.add_argument("--since", metavar="YYYY-MM-DD", help="fetch from this date to today")
     run.set_defaults(func=cmd_run)
