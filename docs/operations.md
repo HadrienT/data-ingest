@@ -24,7 +24,10 @@ touch ingested data.
 Retries (3, 2 minutes apart) and a 30-minute timeout per run mirror what the
 old systemd unit did. A full backfill (`Window.everything()`, what `--full`
 does on the CLI) is a checkbox on "Trigger DAG w/ config" in the UI, not a
-flag you have to know to type over SSH.
+flag you have to know to type over SSH; it gets 12 hours, since some sources
+take hours over their whole history. The limit is applied inside the task
+(`time_limit` in `data_ingest_dags.py`), not as Airflow's per-task
+`execution_timeout`, which cannot depend on the run's params.
 
 `catchup` is off, so a host that was down runs each DAG once when it comes
 back, over the source's lookback. For a source that declares `catch_up_on`

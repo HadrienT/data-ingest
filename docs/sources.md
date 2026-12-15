@@ -206,9 +206,9 @@ being waited for: SOFR for a day is published the next morning.
   were computed (`chain_snapshot_loads.loaded_at`) or that were computed by
   another `METHOD_VERSION`.
 - `ingest run options-chain-iv --full` recomputes every stored day, whatever
-  its state. It is the deliberate command after a method change. Run it from
-  the CLI, not from the DAG's `full` switch, which would exceed the task's
-  30 minutes.
+  its state. It is the deliberate command after a method change, from the
+  CLI or the DAG's `full` switch (a full run gets 12 hours; it takes about
+  1.5 hours over the snapshot history).
 
 **How each day is computed.**
 1. **Free parity fit per European (root, expiry):**
