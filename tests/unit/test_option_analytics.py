@@ -131,6 +131,41 @@ def test_parity_curve_keeps_reliable_nodes_and_drops_outliers():
     assert curve.discount(5.0) == pytest.approx(np.exp(-0.045 * 5.0))  # flat beyond the last node
 
 
+def _node(ttm, rate, rate_se):
+    discount = np.exp(-rate * ttm)
+    return ttm, discount, rate_se * discount * ttm, 0.2
+
+
+def test_am_and_pm_nodes_of_one_date_are_one_node():
+    """#86, the figures of 2026-12-14: SPX's 2027-12-17 (09:30) at 513.0 bp,
+    known to 4.3 bp, and XSP's (16:00) at 492.1 bp, known to 16.4 bp. Every
+    American expiry of that date settles at 16:00 and read XSP's alone."""
+    am, pm = 367.7291667 / 365, 368.0 / 365
+    others = [_node(0.5, 0.0500, 1e-4), _node(2.0, 0.0512, 1e-4), _node(3.0, 0.0512, 1e-4)]
+    spx, xsp = _node(am, 0.05130, 4.3e-4), _node(pm, 0.04921, 16.4e-4)
+    curve = rates.from_parity([xsp, spx] + others, date(2026, 12, 14))
+    assert len(curve.ttm) == 4 and np.diff(curve.ttm).min() >= rates.NODE_MERGE_WINDOW
+    weight = np.array([4.3, 16.4]) ** -2.0
+    expected = float(weight @ [0.05130, 0.04921] / weight.sum())
+    node = int(np.argmin(np.abs(curve.ttm - am)))
+    assert am < curve.ttm[node] < pm and curve.zero_rate[node] == pytest.approx(expected, abs=1e-12)
+    # What SPY reads is SPX's rate, within SPX's own standard error.
+    assert abs(curve.rate(pm) - 0.05130) < 4.3e-4
+    assert abs(curve.rate(pm) - curve.rate(am)) < 1e-6
+
+
+def test_merging_nodes_keeps_a_straight_curve_and_distinct_dates():
+    line = [(0.1 + 0.001 * i, 0.04 + 0.01 * (0.1 + 0.001 * i)) for i in range(3)]  # 8.8 hours apart
+    nodes = [_node(t, r, se) for (t, r), se in zip(line, (1e-4, 5e-4, 2e-4))]
+    # The 16:00 settlement of a day and the 09:30 of the next: two dates.
+    nodes += [_node(1.0, 0.05, 1e-4), _node(1.0 + 17.5 / 24 / 365, 0.05, 1e-4)]
+    curve = rates.from_parity(nodes, date(2026, 12, 14))
+    assert np.diff(curve.ttm).min() >= rates.NODE_MERGE_WINDOW
+    short = curve.ttm < 0.5
+    assert 1 <= short.sum() < 3 and (~short).sum() == 2
+    assert curve.zero_rate[short] == pytest.approx(0.04 + 0.01 * curve.ttm[short], abs=1e-12)
+
+
 def test_parity_curve_needs_three_nodes():
     assert rates.from_parity([(0.5, 0.98, 0.0001, 0.1), (1.0, 0.96, 0.0001, 0.1)], date(2026, 11, 25)) is None
 
