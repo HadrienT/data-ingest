@@ -34,6 +34,10 @@ where both exist: that is the measure of their error. Full-text search is
 only asked when nothing else answered, unless --compare asks it everywhere
 to measure it too.
 
+The membership writes a stay of before 2019 under the last symbol the company
+had (LEHMQ), while the article and the filings have the symbol of the time
+(LEH): both are searched under that one (`_sp500_symbols.symbol_on`).
+
 Downloads: about 80 Wikipedia revisions, 124 quarterly EDGAR form indices
 (~500 MB), one full-text query or two per ended stay since 2001. --cache
 keeps them for the next run.
@@ -59,6 +63,8 @@ from typing import Dict, Optional
 import pandas as pd
 import requests
 
+from data_ingest.sources._sp500_symbols import FORMER, symbol_on
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "src" / "data_ingest" / "sources" / "data"
 MEMBERSHIP = DATA / "sp500_membership.csv"
@@ -67,7 +73,10 @@ OUT = DATA / "sp500_ciks.csv"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 WIKI_PAGE = "List_of_S&P_500_companies"
 WIKI_CHANGES = "https://en.wikipedia.org/wiki/Historical_components_of_the_S%26P_500"
-WIKI_FIRST = date(2007, 4, 1)  # the first revision with a ticker column
+WIKI_FIRST = date(2007, 4, 1)
+#: The first revision with a ticker column is of 2007-03-06: read it too, for
+#: the members that left before April.
+WIKI_EARLIEST = date(2007, 3, 7)
 EDGAR_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 EDGAR_FORM_INDEX = "https://www.sec.gov/Archives/edgar/full-index/{year}/QTR{quarter}/form.gz"
 EDGAR_FTS = "https://efts.sec.gov/LATEST/search-index"
@@ -124,8 +133,13 @@ def yahoo(symbol) -> str:
 def wikipedia_lists(fetch: Fetcher) -> pd.DataFrame:
     """(date, symbol, name, cik) from the last revision of each quarter."""
     rows = []
+    days = [WIKI_EARLIEST]
     day = WIKI_FIRST
     while day <= date.today():
+        days.append(day)
+        month = day.month + 3
+        day = date(day.year + (month > 12), (month - 1) % 12 + 1, 1)
+    for day in days:
         params = {"action": "query", "prop": "revisions", "titles": WIKI_PAGE, "rvlimit": 1, "rvdir": "older",
                   "rvstart": f"{day.isoformat()}T00:00:00Z", "rvprop": "ids", "format": "json"}
         answer = json.loads(fetch.get(WIKI_API, params, pause=1.0))
@@ -145,8 +159,6 @@ def wikipedia_lists(fetch: Fetcher) -> pd.DataFrame:
                 break
         else:
             print(f"Wikipedia revision {revid} ({day}): no member table", file=sys.stderr)
-        month = day.month + 3
-        day = date(day.year + (month > 12), (month - 1) % 12 + 1, 1)
     return pd.DataFrame(rows, columns=["date", "symbol", "name", "cik"])
 
 
@@ -217,6 +229,16 @@ def by_full_text(fetch: Fetcher, ticker: str, end: pd.Timestamp) -> Optional[int
     return top[0][0]
 
 
+def listed_as(ticker: str, wiki: pd.DataFrame) -> pd.Series:
+    """The rows of the article's lists that are about `ticker`, under the
+    symbol it had on each list's date. A symbol another member has taken since
+    (WM, GM) is thus read for the company that had it then."""
+    if ticker not in FORMER:
+        return wiki["symbol"] == ticker
+    then = {day: symbol_on(ticker, day.date()) for day in wiki["date"].unique()}
+    return wiki["symbol"] == wiki["date"].map(then)
+
+
 def resolve(stays: pd.DataFrame, wiki: pd.DataFrame, changes: pd.DataFrame, today_map: Dict[str, int],
             filers: pd.DataFrame, fetch: Optional[Fetcher], compare: bool = False) -> pd.DataFrame:
     """Every candidate CIK of each stay, and the one kept."""
@@ -227,14 +249,15 @@ def resolve(stays: pd.DataFrame, wiki: pd.DataFrame, changes: pd.DataFrame, toda
         added = pd.Timestamp(s.date_added)
         ended = s.date_removed != ""
         end = pd.Timestamp(s.date_removed) if ended else today
+        last_symbol = symbol_on(s.ticker, (end - timedelta(days=1)).date())
         candidates: Dict[str, int] = {}
-        seen = wiki[(wiki["symbol"] == s.ticker) & (wiki["date"] >= added) & (wiki["date"] <= end)].sort_values("date")
+        seen = wiki[listed_as(s.ticker, wiki) & (wiki["date"] >= added) & (wiki["date"] <= end)].sort_values("date")
         ciks = seen["cik"].dropna()
         if len(ciks):
             candidates["wikipedia"] = int(ciks.iloc[-1])
         name = seen["name"].iloc[-1] if len(seen) else None
         if name is None and ended:
-            named = changes[(changes["ticker"] == s.ticker) & ((changes["date"] - end).abs() <= timedelta(days=10))]
+            named = changes[changes["ticker"].isin({s.ticker, last_symbol}) & ((changes["date"] - end).abs() <= timedelta(days=10))]
             name = named["name"].iloc[0] if len(named) else None
 
         if end not in near:
@@ -252,7 +275,7 @@ def resolve(stays: pd.DataFrame, wiki: pd.DataFrame, changes: pd.DataFrame, toda
             if found is not None:
                 candidates["name"] = found
         if fetch is not None and ended and end.date() >= FTS_FIRST and (compare or not candidates):
-            found = by_full_text(fetch, s.ticker, end)
+            found = by_full_text(fetch, last_symbol, end)
             if found is not None and found in active:
                 candidates["full-text"] = found
         source = next((k for k in ("wikipedia", "edgar-ticker", "name", "full-text") if k in candidates), "unresolved")
