@@ -41,7 +41,7 @@ consumer needs to know about each one.
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 | `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
-| `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
+| `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` and `equity-splits` |
 | `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
 | `options-chain-thetadata` | `options.chain_history` | snapshot | `30 6 * * 2-6`, New York |
 | `chain-history-thetadata` | `options.chain_history` | snapshot | manual |

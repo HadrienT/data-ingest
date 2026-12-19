@@ -55,6 +55,7 @@ class _Products(DerivativeProducts):
 class _Contracts(DerivativeContracts):
     table = dataclasses.replace(DerivativeContracts.table, schema=REF)
     chain = (OPT, "chain_snapshot")
+    splits = (REF, "splits")
 
 
 class _Chain(OptionsChainSnapshot):
@@ -151,8 +152,8 @@ def test_an_overlapping_contract_fails_the_run(db):
             f"'ES', 'CME', 'USD', 50, 0.25, '2026-12-18', '2026-12-18', 'America/Chicago', 'cash', 'x', 'test')")
 
     class Forgetful(_Contracts):
-        def _stored_keys(self, conn, start):
-            return set()
+        def _stored_versions(self, conn, start):
+            return {}
 
     with pytest.raises(RuntimeError, match="overlap"):
         run_source(db, Forgetful(), Window.everything())
@@ -169,6 +170,68 @@ def test_an_adjusted_root_without_a_memo_fails_the_run_after_the_write(db):
     with db.connect() as conn:
         classes = dict(conn.execute(f"SELECT trading_class, count(*) FROM {REF}.contracts GROUP BY 1").fetchall())
     assert classes["SPXW"] == 4 and "SPXW1" not in classes
+
+
+def _aapl(day, strikes):
+    return _chain_rows(day, root="AAPL", strikes=strikes).assign(
+        ticker="AAPL", expiry=datetime.date(2027, 1, 15), option_type="call").drop_duplicates(["strike"])
+
+
+def _store_split(db, ratio, day=datetime.date(2026, 12, 7)):
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{REF}"')
+        conn.execute(f"CREATE TABLE IF NOT EXISTS {REF}.splits (ticker TEXT, date DATE, ratio DOUBLE PRECISION)")
+        conn.execute(f"INSERT INTO {REF}.splits VALUES ('AAPL', %s, %s), ('OTHER', %s, 3)", (day, ratio, day))
+
+
+def _aapl_versions(db):
+    with db.connect() as conn:
+        return {(float(k), f.day, t.isoformat()) for k, f, t in conn.execute(
+            f"SELECT strike, valid_from, valid_to FROM {REF}.contracts WHERE trading_class = 'AAPL'")}
+
+
+@pytest.mark.parametrize("known", ["before the first run", "after the old strikes were stored", "days late"])
+def test_a_split_that_keeps_the_root_closes_the_old_strikes(db, known):
+    """#61: a 4-for-1 split on Monday 7. The old 100, 200 and 400 no longer
+    exist from it; the new 100 (the old 400) has the old 100's key. Whenever
+    the split is learnt, the table is the same."""
+    chain = _Chain()
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    for day in (3, 4):
+        db.write(chain.table, _aapl(datetime.date(2026, 12, day), (100.0, 200.0, 400.0)), chain.write_mode)
+    contracts = _Contracts()
+    if known != "before the first run":
+        run_source(db, contracts, Window.everything())
+        assert _aapl_versions(db) == {(k, 3, "2027-01-15") for k in (100.0, 200.0, 400.0)}
+    for day in (7, 8, 17):
+        db.write(chain.table, _aapl(datetime.date(2026, 12, day), (25.0, 50.0, 100.0)), chain.write_mode)
+    if known == "days late":
+        # The new strikes are first taken for contracts of the old class.
+        run_source(db, contracts, Window(start=datetime.date(2026, 12, 5), end=datetime.date(2026, 12, 8)))
+        assert (400.0, 3, "2027-01-15") in _aapl_versions(db)
+    _store_split(db, 4.0)
+    start = datetime.date(2026, 12, 15) if known == "days late" else datetime.date(2026, 12, 2)
+    run_source(db, contracts, Window(start=start, end=datetime.date(2026, 12, 18)))
+    expected = {(k, 3, "2026-12-06") for k in (100.0, 200.0, 400.0)} | {
+        (k, 7, "2027-01-15") for k in (25.0, 50.0, 100.0)}
+    assert _aapl_versions(db) == expected
+    # Again, and in full: nothing changes.
+    assert run_source(db, contracts, Window(start=datetime.date(2026, 12, 2), end=datetime.date(2026, 12, 18))) == 0
+    assert run_source(db, contracts, Window.everything()) == 0
+    assert _aapl_versions(db) == expected
+
+
+def test_a_split_that_changes_the_deliverable_closes_and_fails_the_run(db):
+    chain = _Chain()
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    db.write(chain.table, _aapl(datetime.date(2026, 12, 3), (100.0,)), chain.write_mode)
+    db.write(chain.table, _aapl(datetime.date(2026, 12, 8), (70.0,)), chain.write_mode)
+    _store_split(db, 1.5)
+    with pytest.raises(RuntimeError, match="AAPL 2026-12-07"):
+        run_source(db, _Contracts(), Window(start=datetime.date(2026, 12, 2), end=datetime.date(2026, 12, 8)))
+    assert _aapl_versions(db) == {(100.0, 3, "2026-12-06"), (70.0, 8, "2027-01-15")}
+    # Out of the window, the run passes again: reported when it happens.
+    run_source(db, _Contracts(), Window(start=datetime.date(2026, 12, 9), end=datetime.date(2026, 12, 10)))
 
 
 def test_calendar_coverage_is_written_with_the_sessions(db):

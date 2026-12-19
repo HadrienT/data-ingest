@@ -9,7 +9,7 @@ through a read-only role, `refdata_reader`.
 |---|---|---|
 | `refdata.exchange_sessions`, `refdata.calendar_coverage` | `exchange-calendars` | `30 5 * * 1` |
 | `refdata.products` | `derivative-products` | `0 5 * * 1` |
-| `refdata.contracts` | `derivative-contracts` | after `options-chain-snapshot` |
+| `refdata.contracts` | `derivative-contracts` | after `options-chain-snapshot` and `equity-splits` |
 | `refdata.dataset_coverage` | `dataset-coverage` | `50 * * * *` |
 
 ## Exchange calendars
@@ -57,7 +57,8 @@ before the expiry for the AM-settled SPX root), right, strike, the OSI symbol
   session before it; `valid_from` a year before the expiry, not the day CME
   listed it.
 
-`valid_to` is the expiry. **No two versions of a contract, or of a product,
+`valid_to` is the expiry, or the day before a split of the underlying
+(below). **No two versions of a contract, or of a product,
 can be valid on the same day**: an exclusion constraint on the key and
 `[valid_from, valid_to]` (extension `btree_gist`).
 
@@ -179,10 +180,10 @@ same memo also adjusts the single-stock futures (`APC1D changes to APC2D`).
   that (`x<multiplier>`, from IBKR's contract details) has to be agreed
   before the adjusted rows are written.
 - **An adjustment that keeps the root** (a whole-number split: AAPL stays
-  AAPL, strikes divided by four) has no digit to see. Its new strikes come
-  in from the chains as new contracts of the class; the old strikes' rows
-  stay valid to their expiry, contracts that no longer exist reading as
-  listed.
+  AAPL, strikes divided by four) has no digit to see: it is read from
+  `prices.splits` (#61, below). Yahoo gives a split on its effective date, so
+  during that session the old strikes still read as listed, until the
+  evening's run.
 - **The chains may not show an adjusted root at all.** Yahoo lists the roots
   it lists; an adjusted root missing from its chains is never checked.
 
@@ -198,6 +199,14 @@ same memo also adjusts the single-stock futures (`APC1D changes to APC2D`).
   To clear it, read the memo on infomemo.theocc.com and add it to
   `OCC_MEMOS`. The chains of 2026-09-12 to 2026-12-14 hold no adjusted root
   (their roots: the tickers, SPX, SPXW, SPXO, XSP), so the list is empty.
+- **Splits** (#61). On each split of an option class in `prices.splits`, the
+  versions open the day before are closed on it (`valid_to`), and what the
+  chains show from the effective date starts new versions, under the same key
+  when a strike comes back (400 divided by four is the new 100). A split
+  learnt late is applied from its date. A ratio that is not a whole number
+  (3-for-2, a reverse split, a spin-off) moves the old contracts to an
+  adjusted root: they are closed too, and the run fails while the split is in
+  its window, until a memo of that effective date is in `OCC_MEMOS`.
 - **Not done: the adjusted versions.** A memo in `OCC_MEMOS` accounts for a
   root; its contracts are still left out. Writing them (the old key closed,
   the new one with `adjusted_from` and the deliverable) needs the
