@@ -163,12 +163,63 @@ What it says:
   REITs report no cost of goods sold: 29 % of the financial companies
   (SIC 6000-6799) have a gross profit, against 93 % outside finance,
   utilities and services. A gross-profitability signal runs on the
-  non-financials, as Novy-Marx's does.
+  non-financials, as Novy-Marx's does. Who is missing, and why, is below.
 - **Dividends cover about four members in five**: a company that pays none
   usually tags nothing, and has no row.
 - **Preferred stock and deferred taxes** (around half of the members) are
   absent mostly because the company has none, which book equity counts as
   zero.
+
+### Who has no gross profit (#90)
+
+Measured on 2026-12-19, on the members of that day and their latest 10-K.
+Sectors are GICS's, from Wikipedia's list of the members (there is no sector
+table yet, #89). **307 of the 426 non-financial members (72 %) have an annual
+gross profit**, 10 of the 77 financial ones. The other 119 non-financial
+members tag none of the cost tags of the mapping without a dimension:
+
+| Sector | Members | Gross profit | Cost split only | Expenses by nature | Not read |
+|---|---|---|---|---|---|
+| Materials | 24 | 24 | | | |
+| Consumer Staples | 33 | 32 | | | 1 |
+| Information Technology | 76 | 71 | 4 | 1 | |
+| Health Care | 59 | 51 | 4 | 4 | |
+| Consumer Discretionary | 48 | 34 | 8 | 6 | |
+| Industrials | 83 | 56 | 13 | 13 | 1 |
+| Real Estate | 30 | 13 | 2 | 14 | 1 |
+| Energy | 21 | 9 | 6 | 4 | 2 |
+| Communication Services | 22 | 9 | 3 | 9 | 1 |
+| Utilities | 30 | 8 | 6 | 14 | 2 |
+| **Non-financial** | **426** | **307** | **46** | **65** | **8** |
+
+- **Cost split only**: the income statement of the 10-K uses a cost tag of
+  the mapping, but not as an undimensioned total: by product and service, or
+  by line of business (GE, RTX, GM, Thermo Fisher, Halliburton, Verizon).
+  EDGAR's company facts API leaves out every figure with a dimension, so
+  `sec_facts` does not hold it. The figure exists in the filing; whether its
+  parts add up to the whole cost of revenue has to be checked per company
+  (Con Edison's is one line among several).
+- **Expenses by nature**: no cost of revenue on the income statement at all,
+  only fuel, wages, maintenance, rent, depreciation: electric and gas
+  utilities, REITs, railroads, airlines, truckers and parcel carriers,
+  hospitals, oil and gas producers, cable and media, hotels and restaurants.
+  There is no gross profit to read, and no row is right.
+- **Not read**: no 10-K yet, or an income statement the check did not find
+  (Exxon Mobil's, which reports crude and product purchases and production
+  costs, but no cost of goods sold).
+
+**Nothing is derived from the total expenses.** Three formulas were tried on
+the companies that do report a gross profit, against it:
+
+| Formula | Companies | Within 1 % | Within 5 % | Within 20 % |
+|---|---|---|---|---|
+| revenue − (`CostsAndExpenses` − SG&A − R&D) | 72 | 8 % | 22 % | 46 % |
+| `OperatingIncomeLoss` + SG&A + R&D | 241 | 21 % | 39 % | 66 % |
+| the same + depreciation and amortization | 241 | 15 % | 31 % | 69 % |
+
+A signal ranking companies on figures this far off for a third of them, next
+to reported ones, would rank the formula. A consumer should exclude the
+financial companies and say it ranks about 72 % of the others.
 
 Checks on the facts, where both alternatives are tagged in one filing
 for one period (share within 1 %):
