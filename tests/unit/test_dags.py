@@ -66,6 +66,7 @@ def test_a_source_with_inputs_runs_on_their_assets(dags):
     assert schedule == [
         Asset("data-ingest/options-chain-snapshot"), Asset("data-ingest/sp500-prices"),
         Asset("data-ingest/dividend-yields"), Asset("data-ingest/equity-dividends"),
+        Asset("data-ingest/equity-splits"),
     ]
 
 

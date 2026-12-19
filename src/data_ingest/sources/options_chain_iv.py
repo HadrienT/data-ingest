@@ -14,7 +14,10 @@ Per day, in this order:
    weighted by the spreads (options/parity.py).
 2. **The day's discount curve**, from the free fits whose slope is reliable
    (options/rates.py). When there are too few, as on every day stored before
-   SPX was captured, the curve falls back to FRED (SOFR, then the Treasury
+   SPX was captured, the curve is built the same way from the end-of-day
+   index chains of the same session in `options.chain_history` (ThetaData,
+   `parity_history`, #93). They are loaded the next morning: until then, and
+   without them, the curve falls back to FRED (SOFR, then the Treasury
    constant-maturity yields), and every quote of the day is flagged
    `rate_fallback`.
 3. **Every European expiry is refitted with DF from the curve**, so F alone
@@ -22,9 +25,10 @@ Per day, in this order:
    is tens of points of rate. The free DF stays in `chain_iv_expiries`.
 4. **The American chains** (ETFs and stocks): DF from the same curve; F from
    carry, `(S - PV(dividends)) exp((r - q) T)`, with the discrete cash
-   dividends projected from prices.dividends (the last amount, at the last
-   observed frequency) for every ticker that has a history, index ETFs
-   included, and the continuous trailing yield of prices.dividend_yields as
+   dividends projected from prices.dividends for every ticker that has a
+   history, index ETFs included (a regular payer's last year, grown by its
+   growth on the year before; else the last amount, at the last observed
+   frequency: see `dividend_schedule`), and the continuous trailing yield of prices.dividend_yields as
    the fallback (see `carry_of`). Near the money, the parity forward K + (C - P) / DF is kept as
    a diagnostic: its gap from the carry forward measures the spot's
    asynchrony (SPY's options close at 16:15, its stored close is 16:00's), and
@@ -76,7 +80,8 @@ the previous session's quotes for the ETFs and stocks, but not for the
 index options: on Thanksgiving 2026, Yahoo's SPX and XSP quotes put the index
 63 bp above the previous close, a later quote. The European tickers are not
 computed on such a day (`non_session_day`, not registered, a warning and not
-an error), and the day's curve then comes from FRED.
+an error), and the day's curve then comes from that session's index chains in
+`options.chain_history`, or from FRED.
 
 Times: `ttm` is in years, ACT/365F, from the close of the NYSE session the
 chain's quotes are from (the snapshot runs after the close; a holiday's
@@ -84,8 +89,9 @@ snapshot holds the previous session's quotes) to the settlement: 09:30 New
 York on the expiry date for the AM-settled SPX root, 16:00 for every other.
 
 Runs and backfill: a routine run recomputes the days of its window whose
-snapshot changed since they were computed, or that were computed by another
-`METHOD_VERSION`. `ingest run options-chain-iv --full` recomputes every
+snapshot changed since they were computed, that were computed by another
+`METHOD_VERSION`, or whose curve came from FRED and whose session's index
+chains have been loaded into `options.chain_history` since. `ingest run options-chain-iv --full` recomputes every
 stored day, whatever its state: the deliberate command after a method change.
 
 Thresholds (spread, ticks, maturity, parity dispersion) are starting values,
@@ -98,7 +104,7 @@ import enum
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as clock, timedelta
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -116,11 +122,15 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 5
+METHOD_VERSION = 6
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
 EUROPEAN_UNDERLYING = {"^SPX": ("^GSPC", 1.0), "^XSP": ("^GSPC", 0.1)}
+#: The source of `options.chain_history` whose index chains give the curve of a
+#: day without its own (#93): the only one that covers the snapshot's days.
+HISTORY_SOURCE = "thetadata"
+HISTORY_TABLE, HISTORY_LOADS_TABLE = "chain_history", "chain_history_loads"
 #: Settlement of each root: AM (09:30 New York on the expiry date) or PM
 #: (16:00). An equity's root is its ticker, PM-settled. A European root not
 #: listed here (SPXO, seen on yfinance) is rejected until its settlement is
@@ -171,6 +181,14 @@ AMERICAN_MAX_DISPERSION = 1.0
 #: gaps without one end a dividend history.
 DIVIDEND_HISTORY = 5
 DIVIDEND_STOPPED_AFTER = 2.0
+#: The year a projected dividend is shifted by: 52 weeks, which keeps the
+#: weekday and, within the options' three years, the week of the quarter
+#: (SPY's third Friday).
+DIVIDEND_YEAR = timedelta(weeks=52)
+#: A year's growth, or a last payment against its year-ago one less that
+#: growth, beyond this factor either way is a change of level, not a season
+#: (NVDA's 0.01 to 0.25 in 2026): the last amount is then repeated flat.
+DIVIDEND_MAX_CHANGE = 1.5
 
 NEW_YORK = ZoneInfo("America/New_York")
 _NYSE = market_calendars.get_calendar("NYSE")
@@ -190,7 +208,7 @@ class Flag(enum.IntFlag):
     IV_FAILED = 64         # no implied vol: price outside Black's range, or no mid
     NOT_OTM = 128          # the ITM side, kept within BOTH_SIDES_BAND for the diagnostic only
     SHORT_MATURITY = 256   # under SHORT_MATURITY
-    RATE_FALLBACK = 512    # DF from the FRED fallback, not from the day's European parity
+    RATE_FALLBACK = 512    # DF from the FRED fallback, not from the session's European parity
 
 
 EXPIRIES_TABLE = "chain_iv_expiries"
@@ -207,7 +225,7 @@ EXPIRY_COLUMNS = (
     Column("forward", "DOUBLE PRECISION"),
     Column("discount", "DOUBLE PRECISION"),
     Column("forward_source", "TEXT"),  # parity | carry
-    Column("discount_source", "TEXT"),  # parity | fred
+    Column("discount_source", "TEXT"),  # parity | parity_history | fred
     Column("implied_rate", "DOUBLE PRECISION"),  # -ln(DF) / T
     Column("implied_yield", "DOUBLE PRECISION"),  # r - ln(F / S) / T, S the stored close
     Column("spot", "DOUBLE PRECISION"),
@@ -285,7 +303,7 @@ class OptionsChainIV(Source):
     name = "options-chain-iv"
     description = "Implied vols, forwards and discounts of the stored option chains (computed)"
     write_mode = WriteMode.SNAPSHOT
-    inputs = ("options-chain-snapshot", "sp500-prices", "dividend-yields", "equity-dividends")
+    inputs = ("options-chain-snapshot", "sp500-prices", "dividend-yields", "equity-dividends", "equity-splits")
     lookback_days = 5
     catch_up_on = "date"
 
@@ -422,7 +440,8 @@ class OptionsChainIV(Source):
     def days_to_compute(self, conn: psycopg.Connection, window: Window) -> List[date]:
         """The stored snapshot days of the window to (re)compute: all of
         them with `window.full`, otherwise those not yet computed, computed
-        before their snapshot last changed, or by another METHOD_VERSION."""
+        before their snapshot last changed, or by another METHOD_VERSION, or
+        on FRED's rates before their session's index chains were loaded."""
         if not _table_exists(conn, f"{self.table.schema}.{SNAPSHOT_REGISTRY}"):
             return []
         conditions, params = [], {"version": METHOD_VERSION}
@@ -441,7 +460,29 @@ class OptionsChainIV(Source):
         query = sql.SQL("SELECT DISTINCT s.date FROM {} s {} {} ORDER BY 1").format(
             self._qualified(SNAPSHOT_REGISTRY), join, where
         )
-        return [r[0] for r in conn.execute(query, params).fetchall()]
+        days = {r[0] for r in conn.execute(query, params).fetchall()}
+        if computed and not window.full:
+            days |= self._days_with_a_later_curve(conn, params["start"], params["end"])
+        return sorted(days)
+
+    def _days_with_a_later_curve(self, conn: psycopg.Connection, start: date, end: date) -> Set[date]:
+        """The days of [start, end] computed on FRED's rates although the index
+        chains of their session were loaded into chain_history since."""
+        if not _table_exists(conn, f"{self.table.schema}.{HISTORY_LOADS_TABLE}"):
+            return set()
+        on_fred = conn.execute(
+            sql.SQL(
+                "SELECT date, min(loaded_at) FROM {} WHERE curve_source = 'fred' AND date BETWEEN %s AND %s GROUP BY date"
+            ).format(self._qualified(LOADS_TABLE)), (start, end),
+        ).fetchall()
+        sessions = {day: valuation_time(day).tz_convert(NEW_YORK).date() for day, _ in on_fred}
+        loaded = dict(conn.execute(
+            sql.SQL(
+                "SELECT date, max(loaded_at) FROM {} WHERE source = %s AND ticker = ANY(%s) AND date = ANY(%s) GROUP BY date"
+            ).format(self._qualified(HISTORY_LOADS_TABLE)),
+            (HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), sorted(set(sessions.values()))),
+        ).fetchall())
+        return {day for day, at in on_fred if sessions[day] in loaded and loaded[sessions[day]] > at}
 
     def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
         with db.connect() as conn:
@@ -707,15 +748,33 @@ def _yields(conn: psycopg.Connection, tickers: List[str], day: date) -> Dict[str
     return {r.ticker: (r.date, float(r.trailing_yield)) for r in rows.itertuples()}
 
 
-def _dividend_history(conn: psycopg.Connection, tickers: List[str], day: date) -> Dict[str, pd.DataFrame]:
-    if not _table_exists(conn, "prices.dividends"):
+def _dividend_history(conn: psycopg.Connection, tickers: List[str], session: date,
+                      schema: str = "prices") -> Dict[str, pd.DataFrame]:
+    """Each ticker's cash dividends known at `session`, per share as counted
+    that day. prices.dividends is fed on the ex-date and does not say when a
+    dividend was announced, so a later ex-date is not read: recomputing an
+    old day would otherwise see dividends unknown then (#87). Its amounts are
+    per share as counted on the ex-date: a split since divides them."""
+    if not _table_exists(conn, f"{schema}.dividends"):
         return {}
     rows = _read(
         conn,
-        "SELECT ticker, ex_date, amount FROM prices.dividends WHERE ticker = ANY(%s) AND ex_date <= %s "
-        "ORDER BY ticker, ex_date",
-        (tickers, day + timedelta(days=400)),
+        sql.SQL("SELECT ticker, ex_date, amount FROM {}.dividends WHERE ticker = ANY(%s) AND ex_date <= %s "
+                "ORDER BY ticker, ex_date").format(sql.Identifier(schema)),
+        (tickers, session),
     )
+    if rows.empty:
+        return {}
+    if _table_exists(conn, f"{schema}.splits"):
+        splits = _read(
+            conn,
+            sql.SQL("SELECT ticker, date, ratio FROM {}.splits WHERE ticker = ANY(%s) AND date <= %s "
+                    "AND ratio > 0").format(sql.Identifier(schema)),
+            (tickers, session),
+        )
+        for split in splits.itertuples():
+            before = (rows["ticker"] == split.ticker) & (rows["ex_date"] < split.date)
+            rows.loc[before, "amount"] /= split.ratio
     return {t: g.reset_index(drop=True) for t, g in rows.groupby("ticker")}
 
 
@@ -731,6 +790,20 @@ def _fred(conn: psycopg.Connection, day: date) -> Dict[str, Tuple[date, float]]:
     return {r.series_id: (r.date, float(r.value)) for r in rows.itertuples()}
 
 
+def _index_history(conn: psycopg.Connection, schema: str, session: date) -> pd.DataFrame:
+    """The end-of-day European index chains of `session` in chain_history."""
+    columns = ["ticker", "expiry", "root", "option_type", "strike", "bid", "ask"]
+    if not _table_exists(conn, f"{schema}.{HISTORY_TABLE}"):
+        return pd.DataFrame(columns=columns)
+    return _read(
+        conn,
+        sql.SQL("SELECT {} FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s").format(
+            sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(schema), sql.Identifier(HISTORY_TABLE)
+        ),
+        (HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session),
+    )
+
+
 def _table_exists(conn: psycopg.Connection, qualified: str) -> bool:
     return conn.execute("SELECT to_regclass(%s)", (qualified,)).fetchone()[0] is not None
 
@@ -743,32 +816,95 @@ class Dividend:
     projected: bool
 
 
+def _regular_dividends(dates: List[date], amounts: List[float]) -> Tuple[List[date], List[float]]:
+    """The history without its extra payments: of two ex-dates closer than
+    half the usual gap, the one whose amount is further (in log) from the
+    median of those around it goes. QQQ's 0.216 of 2023-12-27, nine days
+    after its quarterly 0.808, is one."""
+    dates, amounts = list(dates), list(amounts)
+    if len(dates) < 3:
+        return dates, amounts
+    half_gap = float(np.median(np.diff([d.toordinal() for d in dates[-13:]]))) / 2.0
+    i = 1
+    while i < len(dates):
+        if (dates[i] - dates[i - 1]).days < half_gap:
+            usual = np.log(np.median(amounts[max(0, i - 5):i + 4]))
+            off = [abs(np.log(amounts[j]) - usual) for j in (i - 1, i)]
+            extra = i if off[1] >= off[0] else i - 1
+            del dates[extra], amounts[extra]
+        else:
+            i += 1
+    return dates, amounts
+
+
+def _seasonal_growth(dates: List[date], amounts: List[float]) -> Optional[Tuple[int, float]]:
+    """(payments a year, growth a year) when the last two years are regular
+    enough to project the last one: 1, 2, 4 or 12 payments a year, two whole
+    years of them at even gaps, and no change of level (a cut, a raise of
+    several times): neither the year's total nor the last payment against
+    its year-ago one. None otherwise."""
+    if len(dates) < 2:
+        return None
+    gaps = np.diff([d.toordinal() for d in dates])
+    usual = float(np.median(gaps[-8:]))
+    per_year = min((1, 2, 4, 12), key=lambda p: abs(np.log(365.0 / p / usual)))
+    cadence = 365.0 / per_year
+    if abs(np.log(cadence / usual)) > np.log(1.2) or len(dates) < 2 * per_year:
+        return None
+    recent = gaps[-(2 * per_year - 1):]
+    if recent.max() > 1.4 * cadence or recent.min() < 0.6 * cadence:
+        return None
+    last, before = sum(amounts[-per_year:]), sum(amounts[-2 * per_year:-per_year])
+    growth = last / before
+    step = amounts[-1] / amounts[-1 - per_year] / growth
+    if max(growth, 1.0 / growth, step, 1.0 / step) > DIVIDEND_MAX_CHANGE:
+        return None
+    return per_year, growth
+
+
 def dividend_schedule(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Dividend]:
     """The cash dividends expected in (valuation, horizon]: those already
-    known, then the last amount repeated at the median gap of the last
-    DIVIDEND_HISTORY ex-dates. None when the ticker pays none, or stopped
-    (no ex-date for DIVIDEND_STOPPED_AFTER gaps)."""
+    known, then projected ones. `history` holds what is known at the
+    valuation, in today's shares.
+
+    A regular payer (`_seasonal_growth`) repeats its last year, each payment
+    52 weeks later (the weekday and the week of the quarter are kept) and
+    grown by the year's total over the previous year's, compounded. Any
+    other repeats its last regular amount at the median gap of its last
+    DIVIDEND_HISTORY ex-dates. None when the ticker pays none, or stopped (no
+    ex-date for DIVIDEND_STOPPED_AFTER gaps)."""
     if history is None or history.empty:
         return []
     ex_dates = list(pd.to_datetime(history["ex_date"]).dt.date)
     amounts = list(history["amount"].astype(float))
     known = [Dividend(d, a, False) for d, a in zip(ex_dates, amounts) if valuation < d <= horizon]
+    paid = [(d, a) for d, a in zip(ex_dates, amounts) if a > 0]
+    ex_dates, amounts = _regular_dividends([d for d, _ in paid], [a for _, a in paid])
     if len(ex_dates) < 2:
         return known
     recent = ex_dates[-DIVIDEND_HISTORY:]
     gap = timedelta(days=float(np.median(np.diff([d.toordinal() for d in recent]))))
     if gap.days <= 0:
         return known
-    last_date, last_amount = ex_dates[-1], amounts[-1]
+    last_date = ex_dates[-1]
     if last_date < valuation and (valuation - last_date) > DIVIDEND_STOPPED_AFTER * gap:
         return known
-    schedule = list(known)
-    next_date = last_date + gap
-    while next_date <= horizon:
-        if next_date > valuation:
-            schedule.append(Dividend(next_date, last_amount, True))
-        next_date += gap
-    return schedule
+
+    projected: List[Dividend] = []
+    seasonal = _seasonal_growth(ex_dates, amounts)
+    if seasonal is not None:
+        per_year, growth = seasonal
+        year = list(zip(ex_dates[-per_year:], amounts[-per_year:]))
+        years = 1
+        while year[0][0] + years * DIVIDEND_YEAR <= horizon:
+            projected += [Dividend(d + years * DIVIDEND_YEAR, a * growth ** years, True) for d, a in year]
+            years += 1
+    else:
+        next_date = last_date + gap
+        while next_date <= horizon:
+            projected.append(Dividend(next_date, amounts[-1], True))
+            next_date += gap
+    return known + [d for d in projected if valuation < d.ex_date <= horizon]
 
 
 def project_dividends(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Tuple[date, float]]:
@@ -827,6 +963,10 @@ class DayInputs:
     yields: Dict[str, Tuple[date, float]] = field(default_factory=dict)
     #: The FRED fallback's series: (date, percent).
     fred: Dict[str, Tuple[date, float]] = field(default_factory=dict)
+    #: The session's end-of-day European index chains from chain_history, for
+    #: the curve when the snapshot's own give none (#93). Empty until they are
+    #: loaded, the next morning.
+    index_history: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def session(self) -> date:
@@ -843,9 +983,10 @@ def load_inputs(conn: psycopg.Connection, day: date, schema: str = "options") ->
     american_tickers = [t for t in sorted(chain["ticker"].unique()) if t not in EUROPEAN_UNDERLYING]
     underlyings = sorted({u for u, _ in EUROPEAN_UNDERLYING.values()})
     inputs.closes = _closes(conn, american_tickers + underlyings, inputs.session)
-    inputs.dividends = _dividend_history(conn, american_tickers, day)
+    inputs.dividends = _dividend_history(conn, american_tickers, inputs.session)
     inputs.yields = _yields(conn, american_tickers, day)
     inputs.fred = _fred(conn, day)
+    inputs.index_history = _index_history(conn, schema, inputs.session)
     return inputs
 
 
@@ -886,6 +1027,37 @@ def carry_of(ticker: str, inputs: DayInputs, spot: float, rate: float, expiry: d
     return american.Carry(spot=spot, rate=rate), None
 
 
+def _time_to_settlement(valuation: pd.Timestamp, root: str, expiry: date) -> Optional[float]:
+    """Years to a European expiry's settlement; None for a root whose
+    settlement is not known."""
+    settlement = SETTLEMENT.get(root)
+    return None if settlement is None else years_between(valuation, settlement_time(expiry, settlement))
+
+
+def _curve_node(free: Optional[parity.ParityFit], ttm: float) -> Optional[Tuple[float, float, float, float]]:
+    """What `rates.from_parity` reads of one expiry's free fit, or None when
+    its quotes are too wide to say where the forward is."""
+    if free is None or not np.isfinite(free.forward) or _relative_half_band(free) > MAX_RELATIVE_HALF_BAND:
+        return None
+    return ttm, free.discount, free.discount_se, free.dispersion / max(free.half_band, 1e-12)
+
+
+def history_curve(chain: pd.DataFrame, valuation: pd.Timestamp, session: date) -> Optional[rates.DiscountCurve]:
+    """The curve the session's index chains of chain_history imply, by the same
+    fits and the same node rules as the snapshot's (#93). Their quotes are of
+    17:15 New York's report, not of the snapshot's minute: a discount factor is
+    a slope in the strike, which the index's level does not enter."""
+    nodes = []
+    for (_, root, expiry), group in chain.groupby(["ticker", "root", "expiry"]):
+        ttm = _time_to_settlement(valuation, root, expiry)
+        if ttm is None or ttm <= 0:
+            continue
+        node = _curve_node(parity.fit(group), ttm)
+        if node is not None:
+            nodes.append(node)
+    return rates.from_parity(nodes, session, source="parity_history")
+
+
 def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
     """The computation of one day from its inputs (module docstring, steps 1-5)."""
     day, chain, valuation, session, closes = inputs.day, inputs.chain, inputs.valuation, inputs.session, inputs.closes
@@ -915,19 +1087,21 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             expiry_rows.append(_expiry_row(day, ticker, expiry, root, "european", status="rejected",
                                            rejection_reason="non_session_day", n_quotes=0))
             continue
-        settlement = SETTLEMENT.get(root)
-        if settlement is None:
+        ttm = _time_to_settlement(valuation, root, expiry)
+        if ttm is None:
             expiry_rows.append(_expiry_row(day, ticker, expiry, root, "european", status="rejected",
                                            rejection_reason="unknown_root", n_quotes=0))
             continue
-        ttm = years_between(valuation, settlement_time(expiry, settlement))
         if ttm <= 0:
             continue
         free = parity.fit(group)
         groups.append((ticker, root, expiry, group, ttm, free))
-        if free is not None and np.isfinite(free.forward) and _relative_half_band(free) <= MAX_RELATIVE_HALF_BAND:
-            nodes.append((ttm, free.discount, free.discount_se, free.dispersion / max(free.half_band, 1e-12)))
+        node = _curve_node(free, ttm)
+        if node is not None:
+            nodes.append(node)
     curve = rates.from_parity(nodes, session)
+    if curve is None and not inputs.index_history.empty:
+        curve = history_curve(inputs.index_history, valuation, session)
     if curve is None:
         curve = rates.from_fred(inputs.fred)
     if curve is None:

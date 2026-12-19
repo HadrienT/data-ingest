@@ -177,6 +177,21 @@ def test_the_dividend_schedule_is_written_with_the_day_and_idempotently(db, clea
     assert _dividends(db) == stored
 
 
+def test_dividends_are_read_as_known_on_the_session_in_its_shares(db, clean):
+    """#87: a day computed again later must not see the dividends detached
+    since, nor a later split; a split before it restates the older amounts."""
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA "{SCHEMA}"')
+        conn.execute(f'CREATE TABLE "{SCHEMA}".dividends (ticker TEXT, ex_date DATE, amount DOUBLE PRECISION)')
+        conn.execute(f'CREATE TABLE "{SCHEMA}".splits (ticker TEXT, date DATE, ratio DOUBLE PRECISION)')
+        conn.execute(f"INSERT INTO \"{SCHEMA}\".dividends VALUES ('X', '2026-03-10', 4.0), ('X', '2026-06-10', 1.0), "
+                     "('X', '2026-11-25', 1.1), ('X', '2026-12-04', 9.0), ('Y', '2026-06-10', 2.0)")
+        conn.execute(f"INSERT INTO \"{SCHEMA}\".splits VALUES ('X', '2026-06-10', 4.0), ('X', '2026-12-01', 10.0)")
+        history = iv._dividend_history(conn, ["X", "Y"], DAY, SCHEMA)
+    assert list(history["X"]["amount"]) == [1.0, 1.0, 1.1]
+    assert list(history["Y"]["amount"]) == [2.0]
+
+
 def test_an_older_registry_gains_the_dividend_columns(db, clean):
     with db.connect() as conn:
         conn.execute(f'CREATE SCHEMA "{SCHEMA}"')
@@ -242,3 +257,50 @@ def test_a_holiday_snapshot_is_compared_with_the_previous_session(db, clean):
     # ...nor on the holiday, which is compared with 2026-11-24 too, not with
     # the identical 2026-11-25 snapshot (whose close came after the trade).
     assert not on_holiday.any()
+
+
+def _store_index_history(db, day, loaded_at):
+    """^SPX's end-of-day chain of `day` in chain_history, as the loader
+    registers it."""
+    chain = spx_chain()
+    with db.connect() as conn:
+        conn.execute(f'CREATE TABLE IF NOT EXISTS "{SCHEMA}".chain_history (source TEXT, date DATE, ticker TEXT, '
+                     'expiry DATE, root TEXT, option_type TEXT, strike DOUBLE PRECISION, bid DOUBLE PRECISION, '
+                     'ask DOUBLE PRECISION)')
+        conn.execute(f'CREATE TABLE IF NOT EXISTS "{SCHEMA}".chain_history_loads (source TEXT, date DATE, '
+                     'ticker TEXT, loaded_at TIMESTAMPTZ)')
+        with conn.cursor() as cur:
+            cur.executemany(
+                f'INSERT INTO "{SCHEMA}".chain_history VALUES (\'thetadata\', %s, \'^SPX\', %s, %s, %s, %s, %s, %s)',
+                [(day, r.expiry, r.root, r.option_type, r.strike, r.bid, r.ask) for r in chain.itertuples()])
+        conn.execute(f"INSERT INTO \"{SCHEMA}\".chain_history_loads VALUES ('thetadata', %s, '^SPX', %s)",
+                     (day, loaded_at))
+
+
+def test_a_day_on_fred_is_redone_once_its_index_chains_are_stored(db, clean, monkeypatch):
+    """#93: the holiday's snapshot reads the previous session's chains, and
+    each day is redone once, not at every run."""
+    holiday = DAY + datetime.timedelta(days=1)  # Thanksgiving 2026
+    assert iv.valuation_time(holiday) == iv.valuation_time(DAY)
+    monkeypatch.setattr(iv, "_closes", lambda conn, tickers, session: {"SPY": SPY_SPOT})
+    monkeypatch.setattr(iv, "_dividend_history", lambda conn, tickers, session: {"SPY": SPY_DIVIDENDS})
+    monkeypatch.setattr(iv, "_fred", lambda conn, day: {"SOFR": (DAY, 3.94), "DGS1": (DAY, 4.59)})
+    spy = spy_chain(expiries=(datetime.date(2027, 1, 15),))
+    _store_snapshot(db, DAY, spy)
+    _store_snapshot(db, holiday, spy)
+    source, window = _IV(), Window(start=DAY, end=holiday)
+    run_source(db, source, window)
+    assert {load[4] for load in _loads(db).values()} == {"fred"}
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == []
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    _store_index_history(db, DAY, now)
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == [DAY, holiday]
+    run_source(db, source, window)
+    loads = _loads(db)
+    assert set(loads) == {("SPY", DAY), ("SPY", holiday)} and {load[4] for load in loads.values()} == {"parity_history"}
+    assert _count(db, "chain_iv", f"WHERE flags & {int(iv.Flag.RATE_FALLBACK)} <> 0") == 0
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == []
