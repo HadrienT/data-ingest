@@ -117,7 +117,7 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 5
+METHOD_VERSION = 6
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
