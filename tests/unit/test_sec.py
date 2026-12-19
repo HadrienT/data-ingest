@@ -195,6 +195,7 @@ def test_universe_is_todays_sp500_members():
 class _Response:
     def __init__(self, status, body=None):
         self.status_code = status
+        self.text = ""
         self._body = body
 
     def json(self):
@@ -205,8 +206,10 @@ class _Session:
     def __init__(self, responses):
         self.headers = {}
         self.responses = list(responses)
+        self.sent = []
 
-    def get(self, url, timeout):
+    def get(self, url, headers=None, timeout=None):
+        self.sent.append(headers)
         return self.responses.pop(0)
 
 
@@ -216,6 +219,15 @@ def test_client_retries_then_succeeds_and_maps_404_to_none(monkeypatch):
     assert client.session.headers["User-Agent"] == "Test test@example.com"
     assert client.get_json("u") == {"a": 1}
     assert client.get_json("u") is None
+
+
+def test_client_asks_for_the_beginning_of_a_document_only(monkeypatch):
+    monkeypatch.setattr(sec.time, "sleep", lambda s: None)
+    session = _Session([_Response(206), _Response(206)])
+    client = sec.SecClient("x", session)
+    client.get_text("u", first_bytes=6000)
+    client.get_text("u")
+    assert session.sent == [{"Range": "bytes=0-5999"}, None]
 
 
 def test_client_explains_a_403(monkeypatch):

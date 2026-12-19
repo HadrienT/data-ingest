@@ -26,7 +26,14 @@ on (`ticker`, `date_added`), and saying what became of the company.
 - **Form 15** (15-12B, 15-12G, 15-15D), the end of the registration: before
   2005 a company that left its exchange filed one, after a merger usually a
   few days after the last trade. Used when no Form 25 is found.
+- **Form 8-K12B / 8-K12G3**, the notice of a new registrant that it succeeds
+  to another under Rule 12g-3, from EDGAR's quarterly form index: it tells a
+  reorganisation into a new holding company, or a move of the legal seat,
+  from a takeover.
+- **Form 8-A12B**, the registration of a class on an exchange.
 - The submissions JSON of each company, which lists its filings.
+- For a bank that files with its bank regulator and not with the SEC, the
+  FDIC's list of failed banks (`FDIC_FAILURES`).
 
 **Which company is the ticker.** A ticker is a symbol of its time, reused
 over the years, and EDGAR's ticker map knows today's symbols only. The CIK
@@ -42,11 +49,28 @@ last refresh) falls back to EDGAR's ticker map of the day
 | `status`        | when                                                                     |
 |-----------------|--------------------------------------------------------------------------|
 | `symbol_change` | the same CIK starts another stay the day this one ends (FB -> META)      |
-| `delisted`      | a Form 25 / 25-NSE on its common stock (or a class it does not name)     |
+| `reorganised`   | a Form 25 on its common stock, and a successor's 8-K12B within 30 days of it: the shares went on trading as those of a new registrant (HollyFrontier -> HF Sinclair) |
+| `delisted`      | a Form 25 / 25-NSE on its common stock (or a class it does not name), or a bank failure |
 | `deregistered`  | no Form 25, a Form 15: the registration ended                            |
 | `still_trading` | none of those, and the company filed a 10-K or 10-Q more than 90 days after it left, or has a ticker in EDGAR's map today |
 | `not_found`     | the CIK is known, none of the above                                      |
 | `no_cik`        | the company could not be identified                                      |
+
+A `reorganised` row carries the successor's notice (`form` 8-K12B, `rule`
+12g-3, `reason` succession): the successor's CIK is in `url`. Only a
+succession of one company counts (Rule 12g-3(a)); a consolidation of two
+(12g-3(c) and (d), such as Medco into Express Scripts) stays a merger, even where one
+share became one share (Dow into DowDuPont). A new holding company made only
+to be sold the next day is a merger too, but its notice does not say so in a
+form a program can rely on: such notices are listed by hand
+(`TAKEOVER_STEPS`, Albertsons in 2006), so read a new `reorganised` row once.
+
+A Form 25 can also move a listing without ending it. The issuer's withdrawal
+under 12d2-2(c) is not read as a delisting when the company went on filing
+its reports and either registered the class on another exchange within
+15 days (Xerox, from the NYSE to Nasdaq in 2021) or withdrew from a regional
+exchange where it had a second listing (R.R. Donnelley, Chicago, 2013). Such a
+stay is `still_trading`, with that Form 25 in `form`, `filed` and `url`.
 
 `filed` is the filing's date. For a merger (`substituted`, `extinguished`)
 the exchange files on the closing day or the next one, and the last trade is
@@ -73,26 +97,29 @@ price or the deal's terms otherwise.
 - A Form 25 within the window may concern a later event (a company dropped
   for its size that went bankrupt ten months later): `filed` minus
   `date_removed` says how far apart they are.
-- `delisted` with `issuer` can be a move to another exchange, not a stop.
-- A company that reorganised into a new holding company changes CIK: the
-  stay's CIK is the one of its last years, the old entity's Form 25 is not
-  read. Conversely the reorganisation itself is a Form 25 (`substituted`)
-  although the shares went on trading under the new holding: when it falls
-  within a year of the exit it is read as the delisting.
-- A bank without a holding company files with its bank regulator, not the
-  SEC (Signature Bank, First Republic): its failure has no Form 25 here and
-  comes out `no_cik` (it never filed a 10-K with the SEC).
-- A pre-2005 Form 25, or one filed by the issuer, has no XML: `rule`,
+- A succession is `reorganised` whatever the holders were offered besides the
+  new shares: those of Sprint (2013) and Paramount (2025) could take cash.
+- A change of capital under the same CIK is a Form 25 `substituted` with no
+  notice of succession: MetroPCS becoming T-Mobile US (TMUS, 2013) reads
+  `delisted` although the shares went on trading.
+- **Changes of symbol before 2019 are not in the membership**: its base file
+  writes the whole stay under the later symbol (ANTM from 2002, WellPoint's
+  WLP then), so no stay ends on one and there is nothing to pair. Those it
+  does write are `symbol_change`.
+- A bank that files with its bank regulator is here only if it failed, in
+  `FDIC_FAILURES`; its CIK stays empty.
+- A Form 25 filed on paper (before 2006) has no text on EDGAR: `rule`,
   `reason`, `exchange` and `security` are empty.
 """
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 import pandas as pd
 
@@ -100,7 +127,15 @@ from ..config import DATA_DIR
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 from . import sp500_membership
-from ._sec_common import ARCHIVE_URL, SUBMISSIONS_PAGE_URL, SUBMISSIONS_URL, SecClient, normalize_ticker
+from ._sec_common import (
+    ARCHIVE_URL,
+    FORM_INDEX_URL,
+    SUBMISSION_TEXT_URL,
+    SUBMISSIONS_PAGE_URL,
+    SUBMISSIONS_URL,
+    SecClient,
+    normalize_ticker,
+)
 
 logger = logging.getLogger("data_ingest.sp500_delistings")
 
@@ -108,18 +143,58 @@ CIKS_FILE = DATA_DIR / "sp500_ciks.csv"
 
 DELISTING_FORMS = ("25-NSE", "25")
 DEREGISTRATION_FORMS = ("15-12B", "15-12G", "15-15D")
+SUCCESSION_FORMS = ("8-K12B", "8-K12G3")
+LISTING_FORM = "8-A12B"
 REPORT_FORMS = ("10-K", "10-Q", "10-K405", "20-F", "40-F")
 BEFORE = timedelta(days=30)
 AFTER = timedelta(days=365)
 #: A company still filing its reports this long after it left the index
 #: had not stopped trading when it left.
 STILL_REPORTING = timedelta(days=90)
+#: How far a successor's notice may be from the old class's Form 25. The notice
+#: is due within four business days of the succession, and the exchange's
+#: Form 25 can lag it: 17 days for Noble's move to Switzerland in 2009.
+SUCCESSION_NEAR = timedelta(days=30)
+#: A move between exchanges files both forms around the same day (Xerox, 2021:
+#: the same one).
+MOVE_NEAR = timedelta(days=15)
+#: A notice of succession is a short first document; its exhibits follow.
+SUCCESSION_BYTES = 400_000
+
+#: Banks whose reports went to the FDIC under section 12(i) of the Exchange
+#: Act, so that EDGAR has neither their CIK nor a Form 25, and which failed
+#: while in the index: ticker -> (the day the bank was closed, its FDIC
+#: certificate). From the FDIC's public list of failures (api.fdic.gov/banks/
+#: failures), read on 2026-12-19.
+FDIC_FAILURES = {
+    "SBNY": (date(2023, 3, 12), 57053),  # Signature Bank, New York
+    "FRC": (date(2023, 5, 1), 59017),  # First Republic Bank, San Francisco
+}
+FDIC_FAILURE_URL = "https://api.fdic.gov/banks/failures?filters=CERT:{cert}&format=json"
 
 REASONS = {"a1": "redeemed", "a2": "redeemed", "a3": "substituted", "a4": "extinguished", "b": "exchange", "c": "issuer"}
 _RULE = re.compile(r"12d2-2\s*\(([abc])\)(?:\s*\((\d)\))?")
 _COMMON = re.compile(r"common|ordinary", re.I)
 _NOT_COMMON = re.compile(r"preferred|note|debenture|bond|warrant|right|unit|%|\bdue\b|trust\b|linked|matur", re.I)
 _SHARES = re.compile(r"share|stock", re.I)
+#: A note or a preferred class can name the common stock it is linked to.
+_LINKED_TO = re.compile(r"linked to|matur|\bdue\b|preference|%", re.I)
+_REGIONAL_EXCHANGE = re.compile(r"chicago|boston|pacific|philadelphia|cincinnati|national stock exchange", re.I)
+_EXCHANGE = re.compile(r"((?:the )?(?:new york|nasdaq|american|nyse|chicago|boston|pacific|philadelphia|cincinnati|national)"
+                       r"[\w ]*?(?:exchange|market)(?:,? (?:llc|inc\.?))?)", re.I)
+#: The box an issuer ticks on its Form 25, and the empty ones around it.
+_TICKED = re.compile(r"(?:\[\s*x\s*\]|\bx\b|[\u2612\u2611\u00fe\u00fd])\s*(?:pursuant to\s*)?17 CFR 240\.12d2-2\s*\(([abc])\)(?:\s*\((\d)\))?",
+                     re.I)
+_RULE_12G3 = re.compile(r"12g-3(?:\s*\(([a-f])\))?", re.I)
+_SHARES_REGISTERED = re.compile(r"\b(?:shares?|stock|ADSs?)\b[^.;]{0,250}?\bdeemed (?:to be )?registered", re.I)
+#: Notices of a succession that was a step of a takeover, read by hand. New
+#: Albertsons replaced Albertsons on 2006-06-01 and was sold to Supervalu the
+#: day after ("if the Sale is not completed, the shares will be listed").
+TAKEOVER_STEPS = {"0000950152-06-004878"}
+
+_LEGAL_FORMS = {"the", "inc", "incorporated", "corp", "corporation", "co", "company", "companies", "ltd", "limited", "plc", "llc",
+                "lp", "nv", "sa", "ag", "new", "de", "n", "v"}
+_INDEX_LINE = re.compile(r"^(\S+)\s+(.*?)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\S+)\s*$")
 
 
 def load_ciks() -> pd.DataFrame:
@@ -155,11 +230,40 @@ def parse_form25(xml: str) -> Dict[str, Optional[str]]:
     }
 
 
+def _plain(text: str) -> str:
+    """A filing's text without markup, on one line."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text))).strip()
+
+
+def parse_issuer_form25(text: str) -> Dict[str, Optional[str]]:
+    """The same from a Form 25 filed by the issuer, a page of text: the
+    exchange and the class are above their captions, the rule is the box
+    ticked. Empty for a form filed on paper, of which EDGAR has no text."""
+    plain = _plain(text)
+    exchange = security = rule = reason = None
+    issuer, found, rest = plain.partition("(Exact name of Issuer")
+    if found:
+        named = _EXCHANGE.findall(issuer)
+        exchange = named[-1].strip() if named else None
+        address = rest.partition("principal executive offices)")[2]
+        security = address.partition("(Description")[0].strip(" -_") or None
+    match = _TICKED.search(plain)
+    if match:
+        part, number = match.group(1).lower(), match.group(2) or ""
+        rule = f"12d2-2({part})" + (f"({number})" if number else "")
+        reason = REASONS.get(part + number) or REASONS.get(part)
+    return {"exchange": exchange, "security": security, "rule": rule, "reason": reason}
+
+
 def is_common(security: Optional[str]) -> bool:
     """Whether a Form 25's class is the common stock: it names it ("Common
     stock and preferred stock" does), or names shares and nothing else. An
     unnamed class counts."""
-    if not security or _COMMON.search(security):
+    if not security:
+        return True
+    if _LINKED_TO.search(security) and not re.match(r"\W*common", security, re.I):
+        return False
+    if _COMMON.search(security):
         return True
     return bool(_SHARES.search(security)) and not _NOT_COMMON.search(security)
 
@@ -173,6 +277,84 @@ def last_report(pages: Iterable[dict]) -> Optional[date]:
         if form in REPORT_FORMS
     ]
     return max(dates) if dates else None
+
+
+def listing_dates(pages: Iterable[dict]) -> List[date]:
+    """When the company registered a class on an exchange (Form 8-A12B)."""
+    return [
+        date.fromisoformat(page["filingDate"][i])
+        for page in pages
+        for i, form in enumerate(page.get("form", []))
+        if form == LISTING_FORM
+    ]
+
+
+def names_on(company: dict, day: date) -> List[str]:
+    """The names a company's submissions give it around `day` (a succession
+    can come with a change of name, dated a few days off)."""
+    names = [
+        former["name"]
+        for former in company.get("formerNames", [])
+        if former.get("from") and former.get("to")
+        and former["from"][:10] <= (day + SUCCESSION_NEAR).isoformat()
+        and former["to"][:10] >= (day - SUCCESSION_NEAR).isoformat()
+    ]
+    return names + [company["name"]] if company.get("name") else names
+
+
+def succession_notices(index: str) -> List[dict]:
+    """The notices of succession in a quarter's form index."""
+    rows = []
+    for line in index.splitlines():
+        match = _INDEX_LINE.match(line) if line.startswith(SUCCESSION_FORMS) else None
+        if match and match.group(1) in SUCCESSION_FORMS:
+            rows.append({
+                "form": match.group(1), "name": match.group(2), "cik": int(match.group(3)),
+                "filed": date.fromisoformat(match.group(4)),
+                "accession": match.group(5).rsplit("/", 1)[-1].removesuffix(".txt"),
+            })
+    return rows
+
+
+def _name_pattern(name: str) -> Optional[str]:
+    """What identifies a company in a text: the first two words of its name,
+    legal form left out. One word is not enough when there are two: "Time" of
+    Time Warner is in "Effective Time", "National" of National City in many
+    names. A name of three letters proves nothing ("CA" is California)."""
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", name) if w.lower() not in _LEGAL_FORMS][:2]
+    if not words or len("".join(words)) <= 3:
+        return None
+    return r"\b" + r"\W+".join(map(re.escape, words)) + r"\b"
+
+
+def succeeds(notice_name: str, text: str, old_names: Sequence[str]) -> bool:
+    """Whether a notice of succession says that the registrant `notice_name`
+    takes the place of the company once named `old_names`, its shares being
+    deemed registered.
+
+    Rule 12g-3(a) is the succession of one issuer; (c) and (d) that of two or
+    more, a merger. What is deemed registered must be shares: a buyer also
+    files this form for the notes it takes over (Integrys's, by Wisconsin
+    Energy). And the notice must be about this company: its name is the
+    registrant's, or the text has it and says "successor issuer to" its first
+    word. Being named near the rule is not enough: Wachovia was, as Mednax's
+    lender, the week Wells Fargo bought it."""
+    plain = _plain(text.partition("</DOCUMENT>")[0])
+    cited = list(_RULE_12G3.finditer(plain))
+    if not cited or any((m.group(1) or "").lower() in ("c", "d") for m in cited):
+        return False
+    if not _SHARES_REGISTERED.search(plain):
+        return False
+    for old in old_names:
+        pattern = _name_pattern(old)
+        if pattern is None:
+            continue
+        if re.search(pattern, notice_name, re.I):
+            return True
+        first = pattern.split(r"\W+")[0].removesuffix(r"\b") + r"\b"
+        if re.search(pattern, plain, re.I) and re.search(r"successor (?:issuer )?(?:to|of) " + first, plain, re.I):
+            return True
+    return False
 
 
 def filings_of(pages: Iterable[dict], cik: int) -> List[dict]:
@@ -203,6 +385,20 @@ def document_url(filing: dict) -> Optional[str]:
     return ARCHIVE_URL.format(cik=filing["cik"], accession=filing["accession"].replace("-", ""), document=filing["document"])
 
 
+def submission_url(filing: dict) -> str:
+    return SUBMISSION_TEXT_URL.format(cik=filing["cik"], accession=filing["accession"])
+
+
+def moves_listing(filing: dict, details: dict, reported: Optional[date], listed: Sequence[date]) -> bool:
+    """Whether an issuer's withdrawal from an exchange left its stock trading
+    on another: it still filed its reports well after, and it registered the
+    class elsewhere at the same time or left a regional exchange."""
+    if details.get("reason") != "issuer" or reported is None or reported <= filing["filed"] + STILL_REPORTING:
+        return False
+    elsewhere = any(abs(day - filing["filed"]) <= MOVE_NEAR for day in listed)
+    return elsewhere or bool(_REGIONAL_EXCHANGE.search(details.get("exchange") or ""))
+
+
 def classify(
     stay: dict,
     cik: Optional[int],
@@ -211,28 +407,44 @@ def classify(
     symbol_changed: bool,
     has_ticker_today: bool,
     reported: Optional[date] = None,
+    listed: Sequence[date] = (),
+    successions: Optional[Dict[str, dict]] = None,
 ) -> dict:
     """The row of one ended stay. `filings` are its CIK's Form 25 and 15
-    filings, `form25` the parsed 25-NSE documents by accession, `reported`
-    the date of its latest 10-K or 10-Q."""
+    filings, `form25` the parsed Form 25 documents by accession, `reported`
+    the date of its latest 10-K or 10-Q, `listed` its Form 8-A12B dates,
+    `successions` the successor's notice by accession of the Form 25 it
+    explains."""
     row = {
         "ticker": stay["ticker"], "date_added": stay["date_added"], "date_removed": stay["date_removed"],
         "cik": cik, "cik_source": stay.get("cik_source"), "status": None, "form": None, "accession": None,
         "filed": None, "exchange": None, "security": None, "rule": None, "reason": None, "url": None,
     }
+    lo, hi = stay["date_removed"] - BEFORE, stay["date_removed"] + AFTER
     if cik is None:
         row["status"] = "no_cik"
+        closed, cert = FDIC_FAILURES.get(stay["ticker"], (None, None))
+        if closed is not None and lo <= closed <= hi:
+            row.update(status="delisted", filed=closed, reason="bank_failure", url=FDIC_FAILURE_URL.format(cert=cert))
         return row
     if symbol_changed:
         row["status"] = "symbol_change"
         return row
-    lo, hi = stay["date_removed"] - BEFORE, stay["date_removed"] + AFTER
+    moved = None
     inside = [f for f in filings if lo <= f["filed"] <= hi]
     for f in inside:
         if f["form"] not in DELISTING_FORMS:
             continue
         details = form25.get(f["accession"], {})
         if not is_common(details.get("security")):
+            continue
+        notice = (successions or {}).get(f["accession"])
+        if notice:
+            row.update(status="reorganised", form=notice["form"], accession=notice["accession"], filed=notice["filed"],
+                       rule="12g-3", reason="succession", url=submission_url(notice))
+            return row
+        if moves_listing(f, details, reported, listed):
+            moved = moved or (f, details)
             continue
         row.update(status="delisted", form=f["form"], accession=f["accession"], filed=f["filed"], url=document_url(f),
                    **{k: details.get(k) for k in ("exchange", "security", "rule", "reason")})
@@ -241,7 +453,11 @@ def classify(
         if f["form"] in DEREGISTRATION_FORMS:
             row.update(status="deregistered", form=f["form"], accession=f["accession"], filed=f["filed"], url=document_url(f))
             return row
-    still = has_ticker_today or (reported is not None and reported > stay["date_removed"] + STILL_REPORTING)
+    if moved:
+        f, details = moved
+        row.update(form=f["form"], accession=f["accession"], filed=f["filed"], url=document_url(f),
+                   **{k: details.get(k) for k in ("exchange", "security", "rule", "reason")})
+    still = moved is not None or has_ticker_today or (reported is not None and reported > stay["date_removed"] + STILL_REPORTING)
     row["status"] = "still_trading" if still else "not_found"
     return row
 
@@ -255,6 +471,39 @@ def symbol_changes(stays: pd.DataFrame) -> Set[tuple]:
         for r in stays.itertuples()
         if r.date_removed is not None and pd.notna(r.cik) and (r.cik, r.date_removed) in opened
     }
+
+
+class _Successions:
+    """The notices of succession around a date, each quarter's index and each
+    notice read once."""
+
+    def __init__(self, client: SecClient):
+        self._client = client
+        self._quarters: Dict[tuple, List[dict]] = {}
+        self._texts: Dict[str, str] = {}
+
+    def of(self, old_names: Sequence[str], day: date) -> Optional[dict]:
+        """The notice that succeeds to `old_names` near `day`, the closest."""
+        lo, hi = day - SUCCESSION_NEAR, day + SUCCESSION_NEAR
+        quarters = sorted({(d.year, (d.month - 1) // 3 + 1) for d in (lo, day, hi)})
+        near = [n for quarter in quarters for n in self._quarter(*quarter) if lo <= n["filed"] <= hi]
+        for notice in sorted(near, key=lambda n: (abs(n["filed"] - day), n["accession"])):
+            if notice["accession"] not in TAKEOVER_STEPS and succeeds(notice["name"], self._text(notice), old_names):
+                return notice
+        return None
+
+    def _quarter(self, year: int, quarter: int) -> List[dict]:
+        if (year, quarter) not in self._quarters:
+            index = None
+            if date(year, 3 * quarter - 2, 1) <= date.today():
+                index = self._client.get_text(FORM_INDEX_URL.format(year=year, quarter=quarter))
+            self._quarters[year, quarter] = succession_notices(index or "")
+        return self._quarters[year, quarter]
+
+    def _text(self, notice: dict) -> str:
+        if notice["accession"] not in self._texts:
+            self._texts[notice["accession"]] = self._client.get_text(submission_url(notice), SUCCESSION_BYTES) or ""
+        return self._texts[notice["accession"]]
 
 
 class Sp500Delistings(Source):
@@ -299,6 +548,8 @@ class Sp500Delistings(Source):
         changed = symbol_changes(stays)
         today_ciks = set(client.ticker_to_cik().values())
 
+        notices = _Successions(client)
+
         rows = []
         for cik, group in ended.groupby("cik", dropna=False):
             stays_of_cik = group.to_dict("records")
@@ -308,17 +559,24 @@ class Sp500Delistings(Source):
             cik = int(cik)
             lo = min(s["date_removed"] for s in stays_of_cik) - BEFORE
             hi = max(s["date_removed"] for s in stays_of_cik) + AFTER
-            pages = self._pages(client, cik, lo, hi)
+            company, pages = self._company(client, cik, lo, hi)
             filings = [f for f in filings_of(pages, cik) if lo <= f["filed"] <= hi]
             reported = last_report(pages)
-            form25 = {
-                f["accession"]: parse_form25(client.get_text(document_url(f)) or "")
-                for f in filings
-                if f["form"] in DELISTING_FORMS and f["document"].endswith(".xml")
-            }
+            listed = listing_dates(pages)
+            form25, successions = {}, {}
+            for f in filings:
+                if f["form"] not in DELISTING_FORMS or not f["document"]:
+                    continue
+                parse = parse_form25 if f["document"].endswith(".xml") else parse_issuer_form25
+                details = form25[f["accession"]] = parse(client.get_text(document_url(f)) or "")
+                if is_common(details["security"]) and details["reason"] in ("substituted", "extinguished", None):
+                    notice = notices.of(names_on(company, f["filed"]), f["filed"])
+                    if notice:
+                        successions[f["accession"]] = notice
             for s in stays_of_cik:
                 key = (s["ticker"], s["date_added"])
-                rows.append(classify(s, cik, filings, form25, key in changed, cik in today_ciks, reported))
+                rows.append(classify(s, cik, filings, form25, key in changed, cik in today_ciks, reported,
+                                     listed, successions))
         frame = pd.DataFrame(rows, columns=self.table.column_names)
         frame["cik"] = frame["cik"].astype("Int64")
         logger.info("%d ended stays: %s", len(frame), frame["status"].value_counts().to_dict())
@@ -339,12 +597,12 @@ class Sp500Delistings(Source):
         return stays.reset_index(drop=True)
 
     @staticmethod
-    def _pages(client: SecClient, cik: int, lo: date, hi: date) -> List[dict]:
-        """The CIK's submissions pages: the recent one, and the older ones
-        that overlap [lo, hi]."""
+    def _company(client: SecClient, cik: int, lo: date, hi: date) -> tuple:
+        """The CIK's submissions JSON, and its pages of filings: the recent
+        one, and the older ones that overlap [lo, hi]."""
         payload = client.get_json(SUBMISSIONS_URL.format(cik=cik))
         if payload is None:
-            return []
+            return {}, []
         pages = [payload["filings"]["recent"]]
         for extra in payload["filings"].get("files", []):
             start, end = date.fromisoformat(extra["filingFrom"]), date.fromisoformat(extra["filingTo"])
@@ -352,4 +610,4 @@ class Sp500Delistings(Source):
                 page = client.get_json(SUBMISSIONS_PAGE_URL.format(name=extra["name"]))
                 if page is not None:
                     pages.append(page)
-        return pages
+        return payload, pages
