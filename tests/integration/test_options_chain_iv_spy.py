@@ -2,15 +2,16 @@
 
 Runs wherever that day is stored, the production database or a copy of it,
 and is skipped elsewhere (CI's Postgres is empty). Nothing is written: the
-day is computed in memory.
+day is computed in memory. Its curve is the session's own index parity, from
+options.chain_history (#93): on FRED's rates the three checks do not hold.
 
 What it checks, and where it departs from WP 31's §4.6 as written:
 - call and put vols agree near the forward: the median gap within
   |ln K/F| < 0.02 stays under half a vol point;
 - the one-year ATM vol is about 20 %. §4.6 expected 21-23 %, read from the
   American mids at an assumed forward. De-Americanized at the market's
-  forward, the European-equivalent vol is lower: 20.2 % on this day (FRED
-  rates), against 19.6 % on SPX's own European chain;
+  forward, the European-equivalent vol is lower: 20.2 % on this day,
+  against 19.6 % on SPX's own European chain;
 - the carry forward and the de-Americanized parity forward agree to under
   40 bp a year of carry;
 - the end-of-quarter expiries are **not** rejected: their parity, on the
@@ -79,8 +80,7 @@ def test_every_month_is_kept_and_its_carry_matches_its_parity(spy):
     _, expiries = spy
     long = expiries[expiries["ttm"] > 0.05]
     assert (long["status"] == "accepted").all()
-    # The gap as an error on the carry r - q: under 40 bp a year (FRED's
-    # rates on this day; 0.3 %/yr at two years).
+    # The gap as an error on the carry r - q: under 40 bp a year.
     carry_error = (long["carry_forward_gap"] / long["forward"]).abs() / long["ttm"]
     assert carry_error.max() < 0.004
     for quarter_end in (date(2027, 3, 31), date(2027, 6, 30), date(2027, 9, 30)):

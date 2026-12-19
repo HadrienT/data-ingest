@@ -213,8 +213,9 @@ being waited for: SOFR for a day is published the next morning.
 **Which days it computes.**
 - A routine run looks back five days, catching up from the last computed
   day after a gap. It recomputes the days whose snapshot changed since they
-  were computed (`chain_snapshot_loads.loaded_at`) or that were computed by
-  another `METHOD_VERSION`.
+  were computed (`chain_snapshot_loads.loaded_at`), that were computed by
+  another `METHOD_VERSION`, or that were discounted with FRED and whose
+  session's index chains have reached `options.chain_history` since.
 - `ingest run options-chain-iv --full` recomputes every stored day, whatever
   its state. It is the deliberate command after a method change, from the
   CLI or the DAG's `full` switch (a full run gets 12 hours; it takes about
@@ -233,9 +234,11 @@ being waited for: SOFR for a day is published the next morning.
    one date) are merged by inverse variance: apart, an American expiry of the
    date read the noisier one, 21 bp off on SPY 2027-12-17 (#86). The zero
    rate is interpolated linearly in T. With fewer than three such nodes,
-   the curve falls back to FRED (SOFR, then the Treasury CMT yields `DGS1MO`
-   to `DGS30`), and every quote of the day is flagged `rate_fallback`. Every
-   day stored before SPX was captured is in that case.
+   the curve is built by the same fits and rules from the index chains of the
+   **same session** in `options.chain_history` (ThetaData's end-of-day
+   report; source `parity_history`, see below). Without them either, it falls
+   back to FRED (SOFR, then the Treasury CMT yields `DGS1MO` to `DGS30`), and
+   every quote of the day is flagged `rate_fallback`.
 3. **European expiries refitted at the curve's DF**, F alone from their own
    parity. On a short expiry the free slope's error on DF is tens of points
    of rate; the free DF stays in `free_discount`.
@@ -275,7 +278,7 @@ ex-date is not read, even when recomputing an old day.
   0.01 to 0.25).
 - No ex-date for two gaps: the ticker stopped paying, nothing is projected.
 
-Repeating the last amount flat for everyone, the rule before version 5, left
+Repeating the last amount flat for everyone, the rule before version 6, left
 growth out. OptionMetrics does not: it projects the last dividend at a
 constant yield (IvyDB US reference manual 5.0, "Dividends"). Measured by
 projecting from every quarter end of 2010 to 2025, against the dividends then
@@ -301,15 +304,39 @@ day's level on 1 to 6 weeks, mean over the 13 parity days of 2026-11-27 to
 From December 2027 to December 2028 it grows by 4 bp instead of 15. January
 stays above December: SPY pays nothing between them while the index does.
 
-**On a day discounted with FRED it is worse, not better** (#93). FRED's
-curve is 52 to 58 bp under the index-implied one from six months on, which
-makes the carry forwards too low; dividends projected too small hid part of
-it. On SPY 2026-11-25 the median call/put IV gap near the forward goes from
-0.42 to 0.57 vol points, and two checks of
-`tests/integration/test_options_chain_iv_spy.py` (that day's real chain,
-skipped in CI) fail. With the index curve of 2026-11-27 on the same quotes
-the gap goes from 0.27 to 0.22. Over the 13 parity days it is smaller on 8
-for SPY and 11 for QQQ.
+Over the 13 parity days the median call/put IV gap near the forward is
+smaller on 8 for SPY and 11 for QQQ.
+
+**The curve of a day without its own index parity** (#93). Treasury yields
+are not the option market's financing rate. Over the 64 days stored from
+2026-09-12 to 2026-12-18, the rate the session's index options imply in
+ThetaData's chains is above FRED's by 38 to 64 bp at one year, 35 to 58 bp at
+eighteen months and 23 to 55 bp at two years. Discounted with FRED, the carry
+forwards are too low; dividends projected too small hid part of it. SPY's
+chain of 2026-11-25, the three checks of
+`tests/integration/test_options_chain_iv_spy.py` (skipped in CI):
+
+| Curve | Dividends | Median call/put IV gap (vol points) | Largest gap | Largest carry error (bp a year) |
+|---|---|---|---|---|
+| FRED | flat | 0.42 | 1.12 | 34.9 |
+| FRED | projected | 0.57 | 1.35 | 40.04 |
+| `parity_history` | flat | 0.29 | 0.63 | 65.0 |
+| `parity_history` | projected | **0.17** | **0.51** | **35.1** |
+| limit | | 0.5 | 1.2 | 40 |
+
+- **Same session, another vendor.** Nothing is carried from another day. The
+  quotes are of ThetaData's 17:15 New York report, not of the snapshot's
+  minute, but a discount factor is a slope in the strike: the level of the
+  index does not enter it.
+- **Agreement where both exist** (the 13 parity days): the two curves
+  are within 10 bp on 37 of the 39 readings at 1, 1.5 and 2 years, 22 bp at
+  most. At five weeks both are noisy, up to 98 bp
+  apart: 10 bp of the discount factor.
+- **When it arrives.** The next morning (06:30 New York). A day computed the
+  evening before on FRED is computed again by the next routine run.
+- **The flag.** `rate_fallback` means FRED. A day on `parity_history` is
+  discounted with its session's own index parity and is not flagged;
+  `curve_source` and `discount_source` tell the two apart.
 
 **Why the ETFs take discrete dividends.** WP 31 §4.3 gave them a continuous
 yield. On SPY 2026-11-25/26, two inputs went wrong with it:
@@ -359,7 +386,7 @@ flagged `expiry_rejected`) when:
 | European | `wide_parity_band`: the median bid/ask half-band is above 2 % of the forward, so the quotes do not say where the forward is (#85); no node of the discount curve either. In December 2026 that is ^SPX 2030-12 and 2031-12 (3.8 to 7.6 %); every other index expiry was at 1.1 % or less. American expiries are not concerned: their forward comes from carry |
 | European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
 | European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54) |
-| European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from FRED (#54) |
+| European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from its session's chains in `options.chain_history`, or from FRED (#54) |
 | American | `parity_dispersion`: the de-Americanized parity forwards near the money spread wider than their half-band |
 | American | `no_spot`: no close for the session; no quote rows |
 
@@ -376,7 +403,7 @@ flagged `expiry_rejected`) when:
 | 64 | `iv_failed` | no implied vol: no mid, or a price outside Black's range |
 | 128 | `not_otm` | the ITM side, kept near the forward for the call/put diagnostic only |
 | 256 | `short_maturity` | under 7 days |
-| 512 | `rate_fallback` | DF from FRED, not from the day's European parity |
+| 512 | `rate_fallback` | DF from FRED, not from the session's European parity |
 
 A bit never changes meaning; new ones are added. The thresholds are starting
 values, to be fixed by WP 31's literature review (lot L0).

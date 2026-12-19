@@ -1,18 +1,24 @@
 """The discount curve the implied vols use, one per day.
 
-Two ways to build it, in order of preference (quant-modeling WP 31, D3):
+Three ways to build it, in order of preference (quant-modeling WP 31, D3):
 
 1. **From the day's European parity** (`from_parity`): the discount factors
    the SPX, SPXW and XSP expiries imply, which are the option market's own
    financing rate (its box-spread rate) and valid for every USD underlying.
    Only the expiries whose slope is reliable are nodes: see `NODE_*`. Those
    of one date, settled in the morning or at the close, are one node.
-2. **Fallback, from FRED** (`from_fred`), when no European chain gives
-   enough nodes that day (every day stored before SPX was captured): SOFR at
+2. **From the same session's European parity in another vendor's end-of-day
+   chains** (`from_parity` again, its source `parity_history`), when the
+   day's own chains give too few nodes (every day stored before SPX was
+   captured, #93). On the 13 days that have both, 2026-11-27 to 2026-12-18,
+   the two curves are within 10 bp of each other on 12 days or more at one,
+   one and a half and two years, on 10 at three.
+3. **Fallback, from FRED** (`from_fred`), when neither exists: SOFR at
    the overnight point, then the Treasury constant-maturity yields from one
    month to thirty years. A curve directly read, no bootstrap. It sits below
-   the box rate (SOFR 3.94 % against about 4.4-5.0 % implied by SPX on
-   2026-11-25), so a quote priced on it is flagged.
+   the box rate: the session's parity is 38 to 64 bp above it at one year on
+   each of the 64 days stored from 2026-09-12 to 2026-12-18. So a quote
+   priced on it is flagged.
 
 The curve holds continuously compounded zero rates at its nodes and
 interpolates them linearly in T, flat beyond the first and last node.
@@ -69,7 +75,7 @@ FRED_NODES: Dict[str, float] = {
 
 @dataclass(frozen=True)
 class DiscountCurve:
-    #: "parity" or "fred".
+    #: "parity", "parity_history" or "fred".
     source: str
     ttm: np.ndarray
     zero_rate: np.ndarray
@@ -112,7 +118,9 @@ def _merge_close(ttm: np.ndarray, rate: np.ndarray, se: np.ndarray) -> Tuple[np.
     return np.array([n[0] for n in nodes]), np.array([n[1] for n in nodes])
 
 
-def from_parity(nodes: Sequence[Tuple[float, float, float, float]], as_of: date) -> Optional[DiscountCurve]:
+def from_parity(
+    nodes: Sequence[Tuple[float, float, float, float]], as_of: date, source: str = "parity"
+) -> Optional[DiscountCurve]:
     """The curve of the day's European parity fits, from (ttm, discount,
     discount standard error, dispersion over the parity band) per expiry, or
     None when too few of them qualify as nodes."""
@@ -137,7 +145,7 @@ def from_parity(nodes: Sequence[Tuple[float, float, float, float]], as_of: date)
     ttm, rate, se = ttm[keep], rate[keep], se[keep]
     if len(ttm) < MIN_NODES:
         return None
-    return DiscountCurve("parity", *_merge_close(ttm, rate, se), as_of)
+    return DiscountCurve(source, *_merge_close(ttm, rate, se), as_of)
 
 
 def from_fred(values: Dict[str, Tuple[date, float]]) -> Optional[DiscountCurve]:

@@ -174,6 +174,35 @@ def test_without_a_european_chain_the_curve_falls_back_to_fred():
     assert (day.expiries["discount_source"] == "fred").all()
 
 
+def test_without_its_own_index_chain_a_day_takes_the_sessions_stored_one():
+    """#93: the curve comes from chain_history's index chains of the session,
+    by the same fits as the snapshot's own, and is no fallback rate."""
+    spy = spy_chain(expiries=(date(2027, 1, 15),))
+    spx = spx_chain()
+    quotes, day = iv.compute(day_inputs(spy, index_history=spx))
+    _, own = iv.compute(day_inputs(pd.concat([spx, spy], ignore_index=True)))
+    assert {load["curve_source"] for load in day.loads} == {"parity_history"}
+    assert {load["curve_date"] for load in day.loads} == {DAY}
+    assert (day.expiries["discount_source"] == "parity_history").all()
+    assert ((quotes["flags"] & int(Flag.RATE_FALLBACK)) == 0).all()
+    of_spy = own.expiries[own.expiries["ticker"] == "SPY"]
+    assert list(day.expiries["discount"]) == list(of_spy["discount"])
+    # It only gives the curve: ^SPX itself is not computed from it.
+    assert [load["ticker"] for load in day.loads] == ["SPY"] and set(day.expiries["ticker"]) == {"SPY"}
+
+
+def test_the_days_own_index_chain_comes_before_the_stored_one():
+    _, day = iv.compute(day_inputs(spx_chain(), index_history=spx_chain().assign(bid=1.0, ask=1.1)))
+    assert {load["curve_source"] for load in day.loads} == {"parity"}
+
+
+def test_a_stored_index_chain_without_a_curve_leaves_the_fred_fallback():
+    quotes, day = iv.compute(day_inputs(
+        spy_chain(expiries=(date(2027, 1, 15),)), index_history=spx_chain().assign(bid=0.0, ask=0.0)))
+    assert {load["curve_source"] for load in day.loads} == {"fred"}
+    assert ((quotes["flags"] & int(Flag.RATE_FALLBACK)) != 0).all()
+
+
 def test_a_ticker_that_keeps_no_quote_is_not_registered():
     """#36: a chain whose quotes are all one-sided (Yahoo's index options
     after the CBOE close) keeps nothing. It must not be registered as an
@@ -383,7 +412,8 @@ def test_a_holiday_snapshot_withholds_the_index_chains_not_the_etfs():
     quotes, day = iv.compute(day_inputs(chain, day=holiday, valuation=iv.valuation_time(holiday)))
     assert day.withheld == {"^SPX": "non_session_day"} and day.unusable == []
     assert [load["ticker"] for load in day.loads] == ["SPY"] and set(quotes["ticker"]) == {"SPY"}
-    # The index chains give the curve nothing: it falls back to FRED.
+    # The index chains give the curve nothing: with no stored chain of the
+    # session (index_history), it falls back to FRED.
     assert {load["curve_source"] for load in day.loads} == {"fred"}
     spx = day.expiries[day.expiries["ticker"] == "^SPX"]
     assert set(spx["rejection_reason"]) == {"non_session_day"}
