@@ -1,6 +1,6 @@
 ticker,date_added,cik,cik_source
 A,2000-06-05,1090872,wikipedia
-AABA,1999-12-08,,unresolved
+AABA,1999-12-08,1011006,wikipedia
 AAL,1996-01-02,6201,edgar-ticker
 AAL,2015-03-23,6201,wikipedia
 AAMRQ,1996-01-02,,unresolved
@@ -9,7 +9,7 @@ AAPL,1996-01-02,320193,wikipedia
 ABBV,2013-01-02,1551152,wikipedia
 ABC,2001-08-30,1140859,wikipedia
 ABI,1996-01-02,77551,full-text
-ABKFQ,2000-12-11,,unresolved
+ABKFQ,2000-12-11,874501,name
 ABMD,2018-05-31,815094,wikipedia
 ABNB,2023-09-18,1559720,wikipedia
 ABS,1996-01-02,3333,full-text
@@ -74,7 +74,7 @@ ANDV,2007-09-27,50104,wikipedia
 ANDW,1996-01-02,317093,full-text
 ANET,2018-08-28,1596532,wikipedia
 ANF,2007-03-29,1018840,edgar-ticker
-ANRZQ,2011-06-02,,unresolved
+ANRZQ,2011-06-02,1301063,name
 ANSS,2017-06-19,1013462,wikipedia
 ANTM,2002-07-25,1156039,wikipedia
 ANV,1996-01-02,,unresolved
@@ -102,7 +102,7 @@ ASN,2004-12-20,1156826,name
 ASND,1998-06-12,,unresolved
 ASO,1999-03-10,3133,full-text
 AT,1996-01-02,65873,name
-ATGE,2009-06-09,,unresolved
+ATGE,2009-06-09,730464,name
 ATI,1996-01-02,1018963,wikipedia
 ATO,2019-02-15,731802,wikipedia
 ATVI,2015-08-31,718877,wikipedia
@@ -180,7 +180,7 @@ BRO,2021-09-20,79282,wikipedia
 BSC,1998-07-01,777001,name
 BSX,1996-01-02,885725,wikipedia
 BT,1996-01-02,,unresolved
-BTUUQ,2006-11-20,,unresolved
+BTUUQ,2006-11-20,1064728,wikipedia
 BUD,1996-01-02,310569,name
 BVSN,2000-11-06,,unresolved
 BWA,2011-12-19,908255,wikipedia
@@ -247,7 +247,7 @@ CIEN,2026-02-09,936395,wikipedia
 CIN,1996-01-02,,unresolved
 CINF,1997-12-18,20286,wikipedia
 CIT-A,2000-07-17,,unresolved
-CITGQ,2004-10-27,,unresolved
+CITGQ,2004-10-27,1171825,name
 CL,1996-01-02,21665,wikipedia
 CLF,2009-12-21,764065,edgar-ticker
 CLX,1996-01-02,21076,wikipedia
@@ -260,7 +260,7 @@ CMG,2011-04-28,1058090,wikipedia
 CMI,1996-01-02,26172,wikipedia
 CMS,1999-05-03,811156,wikipedia
 CMVT,1999-10-27,,unresolved
-CMX,2004-03-25,,unresolved
+CMX,2004-03-25,1000736,name
 CNC,1997-01-15,1071739,edgar-ticker
 CNC,2016-03-30,1071739,wikipedia
 CNG,1996-01-02,,unresolved
@@ -375,7 +375,7 @@ DVA,2008-07-31,927066,wikipedia
 DVN,2000-08-30,1090012,wikipedia
 DWD,1996-01-02,,unresolved
 DWDP,2017-09-01,1666700,wikipedia
-DXC,1996-01-02,,unresolved
+DXC,1996-01-02,23082,wikipedia
 DXC,2017-04-04,1688568,wikipedia
 DXCM,2020-05-12,1093557,wikipedia
 DYN,2000-10-03,1379895,full-text
@@ -393,7 +393,7 @@ EFX,1997-06-19,33185,wikipedia
 EG,2023-07-10,1095073,wikipedia
 EHC,1997-01-08,785161,edgar-ticker
 EIX,1996-01-02,827052,wikipedia
-EKDKQ,1996-01-02,,unresolved
+EKDKQ,1996-01-02,31235,name
 EL,2006-01-05,1001250,wikipedia
 ELV,2022-06-28,1156039,wikipedia
 EMC,1996-03-28,790070,wikipedia
@@ -585,7 +585,7 @@ HRB,1996-01-02,12659,wikipedia
 HRL,2009-03-04,48465,wikipedia
 HRS,1996-01-02,,unresolved
 HRS,2008-09-22,202058,wikipedia
-HSH,1996-01-02,,unresolved
+HSH,1996-01-02,23666,name
 HSIC,2015-03-18,1000228,wikipedia
 HSP,2004-05-03,1274057,wikipedia
 HST,2007-03-20,1070750,wikipedia
@@ -594,7 +594,7 @@ HUBB,2023-10-18,48898,wikipedia
 HUM,1996-01-02,49071,wikipedia
 HWM,2020-04-06,4281,wikipedia
 I,1996-01-02,,unresolved
-IAC,2006-12-01,,unresolved
+IAC,2006-12-01,891103,name
 IBKR,2025-08-28,1381197,wikipedia
 IBM,1996-01-02,51143,wikipedia
 ICE,2007-09-26,1571949,wikipedia
@@ -647,9 +647,9 @@ JP,1996-01-02,53347,full-text
 JPM,1996-01-02,19617,wikipedia
 JWN,1996-01-02,72333,wikipedia
 K,1996-01-02,55067,wikipedia
-KATE,1996-01-02,,unresolved
+KATE,1996-01-02,352363,full-text
 KBH,1996-01-02,795266,edgar-ticker
-KDP,2008-10-07,1418135,edgar-ticker
+KDP,2008-10-07,1418135,wikipedia
 KDP,2022-06-21,1418135,wikipedia
 KEY,1996-01-02,91576,wikipedia
 KEYS,2018-11-06,1601046,wikipedia
@@ -683,7 +683,7 @@ LDOS,2009-12-21,1336920,edgar-ticker
 LDOS,2019-08-09,1336920,wikipedia
 LDW-B,1996-01-02,,unresolved
 LEG,1999-10-18,58492,wikipedia
-LEHMQ,1998-01-12,,unresolved
+LEHMQ,1998-01-12,806085,name
 LEN,2005-10-04,920760,wikipedia
 LH,2004-11-01,920148,wikipedia
 LHX,2019-06-01,202058,wikipedia
@@ -788,7 +788,7 @@ MTCH,2021-09-20,891103,wikipedia
 MTD,2016-09-06,1037646,wikipedia
 MTG,1996-07-19,876437,edgar-ticker
 MTL,1998-02-23,,unresolved
-MTLQQ,1996-01-02,,unresolved
+MTLQQ,1996-01-02,40730,full-text
 MTW,2007-11-16,61986,edgar-ticker
 MU,1996-01-02,723125,wikipedia
 MUR,2005-08-15,717423,wikipedia
@@ -892,7 +892,7 @@ PCH,1996-01-02,,unresolved
 PCL,2002-01-17,849213,wikipedia
 PCP,2007-06-01,79958,wikipedia
 PCS,1998-11-24,101830,full-text
-PD,1996-01-02,78066,full-text
+PD,1996-01-02,78066,name
 PDCO,2005-10-11,891024,wikipedia
 PDG,1996-01-02,,unresolved
 PEAK,2019-11-05,765880,wikipedia
@@ -991,7 +991,7 @@ ROST,2009-12-21,745732,wikipedia
 RRC,2007-12-21,315852,wikipedia
 RRD,1996-01-02,29669,full-text
 RSG,2008-12-05,1060391,wikipedia
-RSHCQ,1996-01-02,,unresolved
+RSHCQ,1996-01-02,96289,name
 RTN,1996-01-02,1047122,wikipedia
 RTX,2020-04-03,101829,wikipedia
 RVTY,2023-05-16,31791,wikipedia
@@ -1071,7 +1071,7 @@ STX,2012-07-02,1137789,wikipedia
 STZ,2005-07-05,16918,wikipedia
 SUB,1998-01-28,,unresolved
 SUN,1996-01-02,1552275,edgar-ticker
-SUNEQ,2007-05-31,,unresolved
+SUNEQ,2007-05-31,945436,name
 SVU,1996-01-02,95521,name
 SW,2024-07-08,2005951,wikipedia
 SWK,1996-01-02,93556,wikipedia
@@ -1182,7 +1182,7 @@ USS,1996-01-02,,unresolved
 UST,1996-01-02,811669,name
 USW,1996-01-02,,unresolved
 UTX,1996-01-02,101829,wikipedia
-UVN,2001-02-07,1017008,full-text
+UVN,2001-02-07,1017008,name
 V,2009-12-21,1403161,wikipedia
 VAR,2007-02-12,203527,wikipedia
 VAT,1996-01-02,,unresolved
@@ -1213,7 +1213,7 @@ VYLR,2026-10-01,2128626,edgar-ticker
 VZ,1996-01-02,732712,wikipedia
 WAB,2019-02-27,943452,wikipedia
 WAI,1996-01-02,,unresolved
-WAMUQ,1997-07-02,,unresolved
+WAMUQ,1997-07-02,933136,name
 WAT,2002-01-02,1000697,wikipedia
 WB,1996-01-02,36995,name
 WBA,1996-01-02,1618921,wikipedia
@@ -1250,7 +1250,7 @@ WU,2006-10-02,1365135,wikipedia
 WWY,1996-01-02,108601,name
 WY,1996-01-02,106535,wikipedia
 WYE,1996-01-02,5187,name
-WYND,2006-08-01,,unresolved
+WYND,2006-08-01,1361658,wikipedia
 WYNN,2008-11-14,1174922,wikipedia
 X,1996-01-02,1163302,wikipedia
 XEC,2014-06-20,1168054,wikipedia
