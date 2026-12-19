@@ -139,7 +139,12 @@ What can be wrong:
   the filings of the routine runs since. `fundamentals.item_coverage`
   measures it; docs/fundamentals-items.md has the measured shares.
 - **Banks have no cost of goods sold** and often no `Revenues`: their gross
-  profit is missing, which is right, not a gap to fill.
+  profit is missing, which is right, not a gap to fill. So do utilities,
+  REITs, railroads, airlines and others that report expenses by nature: 65
+  of the 426 non-financial members of 2026-12-19. 46 more report a cost of
+  revenue only split by product or service, a dimension `sec_facts` does not
+  hold. 307 (72 %) have an annual gross profit. Deriving it from the total
+  expenses was tried and rejected (docs/fundamentals-items.md, #90).
 - **A component missing from one filing** makes `book_equity` treat it as
   zero (deferred taxes, preferred stock) and `debt_total` likewise; the
   other items have no row. Compare `concept` across a company's filings to

@@ -2,6 +2,7 @@
 quant-trading's contract keys, the futures listing rule, the calendars and
 the dataset coverage declarations. No database."""
 
+import dataclasses
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -150,6 +151,17 @@ def test_the_run_fails_on_an_adjusted_root_without_a_memo(caplog):
     assert "adjusted root AAPL1 seen from 2026-10-05, no OCC memo names it" in caplog.text
     check_adjusted_roots(seen[seen["root"] == "SPXW"])
     check_adjusted_roots(seen.iloc[0:0])
+
+
+def test_which_splits_keep_the_contract_and_which_need_a_memo():
+    day = date(2026, 12, 7)
+    splits = [d.Split("AAPL", day, r) for r in (4.0, 10.0, 2.0, 1.5, 0.1, 1.281, 1.998)]
+    assert [s.ratio for s in splits if s.keeps_the_contract] == [4.0, 10.0, 2.0]
+    assert [s.ratio for s in d.unexplained_splits(splits)] == [1.5, 0.1, 1.281, 1.998]
+    memo = d.OccMemo(50000, ("AAPL1", "2AAPL1"), day, "APPLE INC. - 3 FOR 2 STOCK SPLIT")
+    assert d.unexplained_splits(splits, (memo,)) == []
+    assert len(d.unexplained_splits(splits, (dataclasses.replace(memo, effective=date(2026, 12, 8)),))) == 4
+    assert len(d.unexplained_splits(splits, (dataclasses.replace(memo, roots=("APLE1",)),))) == 4
 
 
 def test_calendars():

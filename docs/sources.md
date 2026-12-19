@@ -41,7 +41,7 @@ consumer needs to know about each one.
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 | `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
-| `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` |
+| `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` and `equity-splits` |
 | `dataset-coverage` | `refdata.dataset_coverage` | upsert | `50 * * * *` |
 | `options-chain-thetadata` | `options.chain_history` | snapshot | `30 6 * * 2-6`, New York |
 | `chain-history-thetadata` | `options.chain_history` | snapshot | manual |
@@ -228,7 +228,10 @@ being waited for: SOFR for a day is published the next morning.
      weighted by 1 / (spread_C² + spread_P²), with Huber's loss.
 2. **The day's discount curve**, from the free fits whose slope is reliable:
    at least 14 days, a rate standard error under 25 bp, a dispersion under
-   half the parity band, and within 50 bp of their neighbours. The zero
+   half the parity band, and within 50 bp of their neighbours. Nodes less
+   than half a day apart (SPX's 09:30 and SPXW's or XSP's 16:00 settlement of
+   one date) are merged by inverse variance: apart, an American expiry of the
+   date read the noisier one, 21 bp off on SPY 2027-12-17 (#86). The zero
    rate is interpolated linearly in T. With fewer than three such nodes,
    the curve falls back to FRED (SOFR, then the Treasury CMT yields `DGS1MO`
    to `DGS30`), and every quote of the day is flagged `rate_fallback`. Every
@@ -301,6 +304,7 @@ flagged `expiry_rejected`) when:
 | any | `too_few_pairs`: under 5 two-sided pairs (European) or 3 near the money (American) |
 | European | `parity_dispersion`: residual dispersion above the median half-band |
 | European | `parity_bounds`: over half the pairs outside the bid/ask parity bounds |
+| European | `wide_parity_band`: the median bid/ask half-band is above 2 % of the forward, so the quotes do not say where the forward is (#85); no node of the discount curve either. In December 2026 that is ^SPX 2030-12 and 2031-12 (3.8 to 7.6 %); every other index expiry was at 1.1 % or less. American expiries are not concerned: their forward comes from carry |
 | European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
 | European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54) |
 | European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from FRED (#54) |

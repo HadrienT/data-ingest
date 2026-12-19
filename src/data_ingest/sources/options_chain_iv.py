@@ -116,7 +116,7 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 4
+METHOD_VERSION = 5
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -138,6 +138,19 @@ SHORT_MATURITY = 7.0 / 365.0
 MAX_PARITY_DISPERSION = 1.0
 #: ...and so is one where more than this share of pairs break the bounds.
 MAX_BOUND_VIOLATIONS = 0.5
+#: ...and so is one whose half-band is wider than this fraction of its
+#: forward (#85): the dispersion rule scales with the spread, so it accepts
+#: almost any very wide-spread expiry, and no forward is known better than
+#: the quotes that imply it. Such an expiry gives no curve node either. 2 %
+#: is measured, not published: over the 13 parity days of 2026-11-27 to
+#: 2026-12-18 the accepted expiries are at 109 bp or less, but ^SPX 2030-12
+#: and 2031-12 at 383 to 757 bp, and 205 bp is the geometric middle of that
+#: gap. Over 304 days of options.chain_history (2010-2026), a long forward
+#: extrapolated from better quoted ones misses them by about 24 bp (robust
+#: deviation) for half-bands of 50 to 200 bp, and by twice that above. It
+#: drops 1.3 % of those days' expiries, nearly all beyond six months, and 15
+#: of 1,014 in March and April 2020.
+MAX_RELATIVE_HALF_BAND = 0.02
 #: The European chains' check against the index close (#54): over the
 #: accepted expiries up to this maturity, the median of ln(F DF / S) must be
 #: within this many basis points of zero. F DF is the spot less the dividends
@@ -770,6 +783,12 @@ def _empty(columns) -> pd.DataFrame:
     return pd.DataFrame(columns=[c.name for c in columns])
 
 
+def _relative_half_band(fit: parity.ParityFit) -> float:
+    """The fit's half-band as a fraction of its forward: in C - P it is DF
+    times as wide as in F."""
+    return fit.half_band / (fit.discount * fit.forward)
+
+
 def spot_gap_bp(rows: List[dict]) -> Optional[float]:
     """The median of ln(F DF / S), in basis points, over a European
     ticker's accepted expiries up to SPOT_CHECK_MATURITY: how far its quotes
@@ -906,7 +925,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             continue
         free = parity.fit(group)
         groups.append((ticker, root, expiry, group, ttm, free))
-        if free is not None and np.isfinite(free.forward):
+        if free is not None and np.isfinite(free.forward) and _relative_half_band(free) <= MAX_RELATIVE_HALF_BAND:
             nodes.append((ttm, free.discount, free.discount_se, free.dispersion / max(free.half_band, 1e-12)))
     curve = rates.from_parity(nodes, session)
     if curve is None:
@@ -940,6 +959,8 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             reason = "parity_dispersion"
         elif fitted.bound_violations > MAX_BOUND_VIOLATIONS * fitted.n_pairs:
             reason = "parity_bounds"
+        elif _relative_half_band(fitted) > MAX_RELATIVE_HALF_BAND:
+            reason = "wide_parity_band"
         exp = _Expiry(ttm, fitted.forward, discount, "european", "parity",
                       fallback | (int(Flag.EXPIRY_REJECTED) if reason else 0), fitted.outlier_strikes)
         rows = quote_rows(group, exp, stale[group.index].to_numpy())
