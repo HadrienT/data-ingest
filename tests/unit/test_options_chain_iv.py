@@ -79,6 +79,36 @@ def test_a_noisy_expiry_is_rejected_and_its_quotes_flagged(european_day):
     assert ((flags & int(Flag.EXPIRY_REJECTED)) != 0).all()
 
 
+def test_a_very_wide_spread_expiry_is_rejected_and_gives_no_node():
+    """#85: ^SPX 2030-12-20 on 2026-12-15, a parity dispersion of 37 points
+    against a half-band of 500. The dispersion rule, relative to the
+    spread, accepts it; its forward is known to 7 % only."""
+    expiry = date(2030, 12, 20)
+    ttm = ttm_to(expiry, "am")
+    forward, discount = SPOT * np.exp((RATE - 0.011) * ttm), np.exp(-RATE * ttm)
+
+    def wide(half_points):
+        far = quotes("^SPX", "SPX", expiry, forward, discount, ttm, np.arange(7800.0, 9000.0, 100.0), noise=0.0)
+        mid = (far["bid"] + far["ask"]) / 2.0
+        return far.assign(bid=mid - half_points / 2.0, ask=mid + half_points / 2.0)
+
+    def day_of(half_points):
+        rows, day = iv.compute(day_inputs(pd.concat([spx_chain(), wide(half_points)], ignore_index=True)))
+        return rows[rows["expiry"] == expiry], day.expiries[day.expiries["expiry"] == expiry].iloc[0], day
+
+    rows, row, day = day_of(500.0)
+    assert row["parity_dispersion"] < row["parity_half_band"]
+    assert row["status"] == "rejected" and row["rejection_reason"] == "wide_parity_band"
+    assert ((rows["flags"] & int(Flag.EXPIRY_REJECTED)) != 0).all()
+    others = day.expiries[(day.expiries["expiry"] != expiry) & (day.expiries["root"] == "SPX")]
+    assert (others["status"] == "accepted").all()
+    # Beyond the last node the curve is flat: the wide expiry is not a node.
+    last = others.sort_values("ttm").iloc[-1]
+    assert row["implied_rate"] == pytest.approx(last["implied_rate"], abs=1e-6)
+    # At 1 % of the forward it is kept.
+    assert day_of(0.01 * forward * discount)[1]["status"] == "accepted"
+
+
 def test_an_unknown_root_is_rejected_withoutquotes(european_day):
     quotes, day = european_day
     spxo = day.expiries[day.expiries["root"] == "SPXO"].iloc[0]

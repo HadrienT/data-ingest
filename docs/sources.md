@@ -304,6 +304,7 @@ flagged `expiry_rejected`) when:
 | any | `too_few_pairs`: under 5 two-sided pairs (European) or 3 near the money (American) |
 | European | `parity_dispersion`: residual dispersion above the median half-band |
 | European | `parity_bounds`: over half the pairs outside the bid/ask parity bounds |
+| European | `wide_parity_band`: the median bid/ask half-band is above 2 % of the forward, so the quotes do not say where the forward is (#85); no node of the discount curve either. In December 2026 that is ^SPX 2030-12 and 2031-12 (3.8 to 7.6 %); every other index expiry was at 1.1 % or less. American expiries are not concerned: their forward comes from carry |
 | European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
 | European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54) |
 | European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from FRED (#54) |
