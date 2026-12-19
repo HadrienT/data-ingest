@@ -265,6 +265,30 @@ def unexplained_adjusted_roots(first_seen: Dict[str, date],
     return out
 
 
+@dataclass(frozen=True)
+class Split:
+    """A split of an option class's underlying (prices.splits)."""
+
+    root: str
+    effective: date
+    ratio: float  # new shares per old share
+
+    @property
+    def keeps_the_contract(self) -> bool:
+        """A whole number of new shares per old one: OCC divides the strikes
+        and multiplies the positions, the root and the 100 shares stay
+        (memo #47369). Any other ratio changes the deliverable."""
+        return self.ratio >= 2 and abs(self.ratio - round(self.ratio)) < 1e-6
+
+
+def unexplained_splits(splits: Sequence[Split], memos: Sequence[OccMemo] = OCC_MEMOS) -> List[Split]:
+    """The splits that change the deliverable and that no memo of the same
+    effective date names an adjusted root of theirs for (AAPL1, 2AAPL)."""
+    return [s for s in splits if not s.keeps_the_contract and not any(
+        memo.effective == s.effective and s.root in {_ADJUSTED_ROOT.sub("", root) for root in memo.roots}
+        for memo in memos)]
+
+
 # ------------------------------------------------------ dated versions
 
 def ensure_no_overlap(conn: psycopg.Connection, schema: str, table: str, key: Sequence[str]) -> None:

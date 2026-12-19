@@ -51,13 +51,27 @@ the run's window must be accounted for by an OCC memo copied by hand into
 contracts are written: the adjustment is then seen the day it reaches the
 chains, rather than when quant-trading misses a contract. What can be
 wrong: the check only sees what the chains show, and Yahoo's chains may
-leave an adjusted root out; an adjustment that keeps the root (a 4-for-1
-split, where OCC divides the strikes and multiplies the positions) has no
-digit to see: its contracts read as new strikes of the same class, and the
-old strikes' rows stay valid to their expiry, contracts that no longer exist
-reading as listed.
+leave an adjusted root out.
 
-Runs after options-chain-snapshot. A routine run reads the snapshots of its
+**Splits** (#61). A whole-number split keeps the root: OCC divides the
+strikes and multiplies the positions, and nothing in the chains says so. The
+splits come from `prices.splits` (`equity-splits`). On the effective date,
+every contract of the class is another one: the versions open the day before
+are closed on it, and the contracts the chains show from that date start new
+versions. A strike can come back under the same key (400 before a 4-for-1
+split is 100 after it, and there was a 100 before): that is two versions of
+one key, not a contract already stored. Closing is safe if Yahoo is wrong
+about the split: the contracts still listed come back from the chains.
+
+Any other ratio (3-for-2, a reverse split, a spin-off, which Yahoo gives as
+an odd split) changes the deliverable: the old contracts move to an adjusted
+root. They are closed the same way, and the run fails, after the write, until
+a memo in `OCC_MEMOS` with that effective date accounts for it, whether or
+not the chains show the adjusted root. What can be wrong: Yahoo gives a split
+on its effective date, so during that session, before this source runs in
+the evening, the old strikes still read as listed.
+
+Runs after options-chain-snapshot and equity-splits. A routine run reads the snapshots of its
 lookback; `--full` reads every stored one, which the first run should do.
 """
 
@@ -67,7 +81,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
-from typing import Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pandas as pd
 import psycopg
@@ -77,13 +91,17 @@ from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 from ._derivatives import (
     LISTED_BEFORE_EXPIRY,
+    OCC_MEMOS,
     PRODUCTS,
+    OccMemo,
     Product,
+    Split,
     contract_key,
     ensure_no_overlap,
     occ_symbol,
     quarterly_expiries,
     unexplained_adjusted_roots,
+    unexplained_splits,
 )
 
 logger = logging.getLogger("data_ingest.derivative_contracts")
@@ -161,7 +179,9 @@ def futures_rows(first: date, last: date, nyse: Optional[frozenset] = None) -> L
 
 def option_rows(seen: pd.DataFrame, sessions: Optional[tuple] = None) -> tuple[List[dict], int]:
     """Rows for the chain's (root, expiry, option_type, strike, first_seen),
-    and how many were left out for an unknown root."""
+    and how many were left out for an unknown root. With a column `until`,
+    the effective date of the root's next split, the contract is closed the
+    day before it."""
     rows, unknown = [], 0
     for r in seen.itertuples(index=False):
         product = PRODUCTS.get(r.root)
@@ -170,7 +190,13 @@ def option_rows(seen: pd.DataFrame, sessions: Optional[tuple] = None) -> tuple[L
             continue
         strike = Decimal(str(round(float(r.strike), 3)))
         right = "C" if r.option_type == "call" else "P"
-        rows.append(_row(product, r.expiry, max(r.first_seen, product.valid_from), "chain", right, strike, sessions))
+        row = _row(product, r.expiry, max(r.first_seen, product.valid_from), "chain", right, strike, sessions)
+        until = getattr(r, "until", None)
+        if until is not None and not pd.isna(until):
+            row["valid_to"] = min(r.expiry, until - timedelta(days=1))
+            if row["valid_to"] < row["valid_from"]:
+                continue
+        rows.append(row)
     return rows, unknown
 
 
@@ -192,15 +218,41 @@ def check_adjusted_roots(seen: pd.DataFrame, name: str = "derivative-contracts")
     )
 
 
+def check_splits(splits: Sequence[Split], start: Optional[date], name: str = "derivative-contracts",
+                 memos: Sequence[OccMemo] = OCC_MEMOS) -> None:
+    """Fails on a split effective from `start` (None: any) that changes the
+    contracts' deliverable and that no OCC memo accounts for. Run after the
+    frame is written, as `check_adjusted_roots`."""
+    unexplained = unexplained_splits([s for s in splits if start is None or s.effective >= start], memos)
+    if not unexplained:
+        return
+    for split in unexplained:
+        logger.error("%s: %s split %g for 1 on %s: OCC moves its contracts to an adjusted root, no memo names it",
+                     name, split.root, split.ratio, split.effective)
+    raise RuntimeError(
+        f"{name}: {len(unexplained)} splits that adjust the deliverable without an OCC memo "
+        f"({', '.join(f'{s.root} {s.effective}' for s in unexplained)}): read their Information Memo on "
+        "infomemo.theocc.com and add it to _derivatives.OCC_MEMOS"
+    )
+
+
+def not_stored(rows: List[dict], stored: Dict[str, List[Tuple[date, date]]]) -> List[dict]:
+    """The rows whose key has no stored version valid on one of their days."""
+    return [r for r in rows if not any(first <= r["valid_to"] and r["valid_from"] <= last
+                                       for first, last in stored.get(r["contract_key"], ()))]
+
+
 class DerivativeContracts(Source):
     name = "derivative-contracts"
     description = "Listed index futures, index and equity option contracts, dated (refdata)"
     write_mode = WriteMode.APPEND
-    inputs = ("options-chain-snapshot",)
+    inputs = ("options-chain-snapshot", "equity-splits")
     lookback_days = 5
     coverage = ()  # dated by validity, not by how far the data goes
     #: The table the option contracts are read from (schema, name).
     chain = ("options", "chain_snapshot")
+    #: The table the splits are read from.
+    splits = ("prices", "splits")
 
     table = TableSpec(
         schema="refdata",
@@ -241,44 +293,94 @@ class DerivativeContracts(Source):
         start = None if window.full else (window.start or today)
         rows = futures_rows(date(2000, 1, 1), today + FUTURES_AHEAD)
         with db.connect() as conn:
-            seen = self._seen_in_chains(conn, start)
+            splits = self._splits(conn, today)
+            closed_from = self._close_at_splits(conn, splits)
+            if start is not None and closed_from is not None:
+                # A split learnt late: its new contracts are read from its
+                # effective date, not from the window's start.
+                start = min(start, closed_from)
+            seen = self._seen_in_chains(conn, start, splits)
             options, unknown = option_rows(seen)
             if unknown:
                 logger.info("%s: %d chain contracts of an unknown root left out", self.name, unknown)
             rows += options
-            stored = self._stored_keys(conn, start)
-        frame = pd.DataFrame(rows, columns=self.table.column_names)
-        new = frame[~frame["contract_key"].isin(stored)].reset_index(drop=True)
-        logger.info("%s: %d contracts, %d new", self.name, len(frame), len(new))
-        yield new
+            stored = self._stored_versions(conn, start)
+        new = not_stored(rows, stored)
+        logger.info("%s: %d contracts, %d new", self.name, len(rows), len(new))
+        yield pd.DataFrame(new, columns=self.table.column_names)
         check_adjusted_roots(seen, self.name)
+        check_splits(splits, start, self.name)
 
-    def _seen_in_chains(self, conn: psycopg.Connection, start: Optional[date]) -> pd.DataFrame:
-        columns = ["root", "expiry", "option_type", "strike", "first_seen"]
+    def _splits(self, conn: psycopg.Connection, today: date) -> List[Split]:
+        """The splits in effect of the option classes, since their terms are
+        asserted."""
+        if conn.execute("SELECT to_regclass(%s)", (".".join(self.splits),)).fetchone()[0] is None:
+            return []
+        roots = [p.trading_class for p in PRODUCTS.values() if p.sec_type == "OPT"]
+        found = conn.execute(
+            sql.SQL("SELECT ticker, date, ratio FROM {}.{} WHERE ticker = ANY(%s) AND date <= %s AND ratio <> 1 "
+                    "ORDER BY ticker, date").format(*map(sql.Identifier, self.splits)), (roots, today),
+        ).fetchall()
+        return [Split(*row) for row in found if row[1] > PRODUCTS[row[0]].valid_from]
+
+    def _close_at_splits(self, conn: psycopg.Connection, splits: Sequence[Split]) -> Optional[date]:
+        """Closes, the day before each split, the versions that run over it.
+        Returns the earliest split that closed any. Doing it twice changes
+        nothing."""
+        if not splits or conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is None:
+            return None
+        closed_from = None
+        for split in splits:
+            closed = conn.execute(
+                sql.SQL("UPDATE {}.{} SET valid_to = %s WHERE trading_class = %s AND sec_type = 'OPT' "
+                        "AND origin = 'chain' AND valid_from < %s AND valid_to >= %s").format(
+                            sql.Identifier(self.table.schema), sql.Identifier(self.table.name)),
+                (split.effective - timedelta(days=1), split.root, split.effective, split.effective),
+            ).rowcount
+            if closed:
+                logger.warning("%s: %s split %g for 1 on %s: %d contracts closed the day before",
+                               self.name, split.root, split.ratio, split.effective, closed)
+                closed_from = min(closed_from or split.effective, split.effective)
+        return closed_from
+
+    def _seen_in_chains(self, conn: psycopg.Connection, start: Optional[date],
+                        splits: Sequence[Split] = ()) -> pd.DataFrame:
+        """The contracts of the chains from `start` and the first day each
+        was seen, separately between two splits of its root; `until` is the
+        split that ends it, None after the last."""
+        columns = ["root", "expiry", "option_type", "strike", "until", "first_seen"]
         if conn.execute("SELECT to_regclass(%s)", (".".join(self.chain),)).fetchone()[0] is None:
             return pd.DataFrame(columns=columns)
-        where = sql.SQL("WHERE date >= %s") if start else sql.SQL("")
+        # (root, from, until): the periods that a split ends.
+        ended, previous = [], {}
+        for split in splits:
+            ended.append((split.root, previous.get(split.root, date.min), split.effective))
+            previous[split.root] = split.effective
+        where = sql.SQL("WHERE c.date >= %s") if start else sql.SQL("")
         query = sql.SQL(
-            "SELECT root, expiry, option_type, strike, MIN(date) FROM {}.{} {} "
-            "GROUP BY root, expiry, option_type, strike"
+            "SELECT c.root, c.expiry, c.option_type, c.strike, p.until, MIN(c.date) FROM {}.{} c "
+            "LEFT JOIN unnest(%s::text[], %s::date[], %s::date[]) AS p(root, since, until) "
+            "ON p.root = c.root AND c.date >= p.since AND c.date < p.until {} "
+            "GROUP BY c.root, c.expiry, c.option_type, c.strike, p.until"
         ).format(sql.Identifier(self.chain[0]), sql.Identifier(self.chain[1]), where)
-        return pd.DataFrame(conn.execute(query, (start,) if start else ()).fetchall(), columns=columns)
+        params = [list(column) for column in zip(*ended)] if ended else [[], [], []]
+        return pd.DataFrame(conn.execute(query, (*params, *((start,) if start else ()))).fetchall(), columns=columns)
 
-    def _stored_keys(self, conn: psycopg.Connection, start: Optional[date]) -> set:
-        """The keys already stored that the frame could repeat: every one on
-        a full run, else those still valid at the window's start (a
-        snapshot of that day or later only shows contracts expiring then or
-        later)."""
+    def _stored_versions(self, conn: psycopg.Connection, start: Optional[date]) -> Dict[str, List[Tuple[date, date]]]:
+        """The stored versions (valid_from, valid_to) per key that the frame
+        could repeat: every one on a full run, else those still valid at the
+        window's start (a snapshot of that day or later only shows contracts
+        expiring then or later)."""
         target = sql.SQL("{}.{}").format(sql.Identifier(self.table.schema), sql.Identifier(self.table.name))
         if conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is None:
-            return set()
-        if start is None:
-            found = conn.execute(sql.SQL("SELECT contract_key FROM {}").format(target))
-        else:
-            found = conn.execute(
-                sql.SQL("SELECT contract_key FROM {} WHERE sec_type = 'FUT' OR valid_to >= %s").format(target), (start,)
-            )
-        return {r[0] for r in found}
+            return {}
+        query = sql.SQL("SELECT contract_key, valid_from, COALESCE(valid_to, DATE '9999-12-31') FROM {}").format(target)
+        if start is not None:
+            query += sql.SQL(" WHERE sec_type = 'FUT' OR valid_to >= %s OR valid_to IS NULL")
+        versions: Dict[str, List[Tuple[date, date]]] = {}
+        for key, first, last in conn.execute(query, (start,) if start else ()):
+            versions.setdefault(key, []).append((first, last))
+        return versions
 
     def ensure_companions(self, conn: psycopg.Connection) -> None:
         ensure_no_overlap(conn, self.table.schema, self.table.name, ("contract_key",))
