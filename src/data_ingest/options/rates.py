@@ -5,7 +5,8 @@ Two ways to build it, in order of preference (quant-modeling WP 31, D3):
 1. **From the day's European parity** (`from_parity`): the discount factors
    the SPX, SPXW and XSP expiries imply, which are the option market's own
    financing rate (its box-spread rate) and valid for every USD underlying.
-   Only the expiries whose slope is reliable are nodes: see `NODE_*`.
+   Only the expiries whose slope is reliable are nodes: see `NODE_*`. Those
+   of one date, settled in the morning or at the close, are one node.
 2. **Fallback, from FRED** (`from_fred`), when no European chain gives
    enough nodes that day (every day stored before SPX was captured): SOFR at
    the overnight point, then the Treasury constant-maturity yields from one
@@ -33,6 +34,17 @@ NODE_MAX_RATE_SE = 0.0025
 NODE_MAX_DISPERSION = 0.5
 #: A node further than this from the median of its neighbours is dropped.
 NODE_MAX_DEVIATION = 0.0050
+#: Nodes closer than this are one node, their inverse-variance mean: an SPX
+#: monthly (settled at 09:30) and the SPXW and XSP expiries of its date
+#: (16:00) are 6.5 hours apart. Kept apart, the curve jumps by the noisier
+#: one's error over those hours, and every American expiry of the date (16:00
+#: too) reads that noise: 21 bp on SPY 2027-12-17 on 2026-12-14 (#86). Half a
+#: day merges the settlements of one date and nothing else: two dates are at
+#: least 17.5 hours apart (16:00 to the next 09:30). Measured over the 13
+#: parity days of 2026-11-27 to 2026-12-18: the nodes are 0 or 6.5 hours
+#: apart, or 6.7 days and more. Over 6.5 hours the curve itself moves by under
+#: 0.5 bp (at most 10.6 bp a week between nodes known to 3 bp, same days).
+NODE_MERGE_WINDOW = 0.5 / 365.0
 #: Fewest nodes a parity curve needs; below, the FRED fallback is used.
 MIN_NODES = 3
 
@@ -82,6 +94,24 @@ def _clean_nodes(ttm: np.ndarray, rate: np.ndarray) -> np.ndarray:
     return keep
 
 
+def _merge_close(ttm: np.ndarray, rate: np.ndarray, se: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The nodes (sorted by maturity) with the closest two merged until none
+    are within NODE_MERGE_WINDOW: the inverse-variance mean of their rates,
+    and of their maturities, so that merging two points of a straight line
+    stays on it."""
+    weight = 1.0 / np.maximum(se, 1e-6) ** 2
+    nodes = list(zip(ttm, rate, weight))
+    while len(nodes) > 1:
+        gaps = np.diff([n[0] for n in nodes])
+        i = int(np.argmin(gaps))
+        if gaps[i] >= NODE_MERGE_WINDOW:
+            break
+        (t0, r0, w0), (t1, r1, w1) = nodes[i], nodes[i + 1]
+        w = w0 + w1
+        nodes[i:i + 2] = [((w0 * t0 + w1 * t1) / w, (w0 * r0 + w1 * r1) / w, w)]
+    return np.array([n[0] for n in nodes]), np.array([n[1] for n in nodes])
+
+
 def from_parity(nodes: Sequence[Tuple[float, float, float, float]], as_of: date) -> Optional[DiscountCurve]:
     """The curve of the day's European parity fits, from (ttm, discount,
     discount standard error, dispersion over the parity band) per expiry, or
@@ -107,12 +137,7 @@ def from_parity(nodes: Sequence[Tuple[float, float, float, float]], as_of: date)
     ttm, rate, se = ttm[keep], rate[keep], se[keep]
     if len(ttm) < MIN_NODES:
         return None
-    # Several expiries at one maturity (SPX and XSP on a monthly date):
-    # their inverse-variance mean.
-    unique, inverse = np.unique(np.round(ttm, 8), return_inverse=True)
-    weights = 1.0 / np.maximum(se, 1e-6) ** 2
-    merged = np.bincount(inverse, weights * rate) / np.bincount(inverse, weights)
-    return DiscountCurve("parity", unique, merged, as_of)
+    return DiscountCurve("parity", *_merge_close(ttm, rate, se), as_of)
 
 
 def from_fred(values: Dict[str, Tuple[date, float]]) -> Optional[DiscountCurve]:

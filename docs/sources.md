@@ -228,7 +228,10 @@ being waited for: SOFR for a day is published the next morning.
      weighted by 1 / (spread_C² + spread_P²), with Huber's loss.
 2. **The day's discount curve**, from the free fits whose slope is reliable:
    at least 14 days, a rate standard error under 25 bp, a dispersion under
-   half the parity band, and within 50 bp of their neighbours. The zero
+   half the parity band, and within 50 bp of their neighbours. Nodes less
+   than half a day apart (SPX's 09:30 and SPXW's or XSP's 16:00 settlement of
+   one date) are merged by inverse variance: apart, an American expiry of the
+   date read the noisier one, 21 bp off on SPY 2027-12-17 (#86). The zero
    rate is interpolated linearly in T. With fewer than three such nodes,
    the curve falls back to FRED (SOFR, then the Treasury CMT yields `DGS1MO`
    to `DGS30`), and every quote of the day is flagged `rate_fallback`. Every
