@@ -179,6 +179,10 @@ _NOT_COMMON = re.compile(r"preferred|note|debenture|bond|warrant|right|unit|%|\b
 _SHARES = re.compile(r"share|stock", re.I)
 #: A note or a preferred class can name the common stock it is linked to.
 _LINKED_TO = re.compile(r"linked to|matur|\bdue\b|preference|%", re.I)
+#: The classes a Form 25 lists, and one that buys or converts into the common
+#: stock it names ("Warrants to purchase 0.57 of a share of common stock").
+_CLASSES = re.compile(r"[;&]|\band\b", re.I)
+_BUYS_COMMON = re.compile(r"\b(?:warrants?|rights?|options?|units?|convertible|exchangeable)\b.*?(?:common|ordinary)", re.I | re.S)
 _REGIONAL_EXCHANGE = re.compile(r"chicago|boston|pacific|philadelphia|cincinnati|national stock exchange", re.I)
 _EXCHANGE = re.compile(r"((?:the )?(?:new york|nasdaq|american|nyse|chicago|boston|pacific|philadelphia|cincinnati|national)"
                        r"[\w ]*?(?:exchange|market)(?:,? (?:llc|inc\.?))?)", re.I)
@@ -264,7 +268,7 @@ def is_common(security: Optional[str]) -> bool:
     if _LINKED_TO.search(security) and not re.match(r"\W*common", security, re.I):
         return False
     if _COMMON.search(security):
-        return True
+        return any(_COMMON.search(c) and not _BUYS_COMMON.search(c) for c in _CLASSES.split(security))
     return bool(_SHARES.search(security)) and not _NOT_COMMON.search(security)
 
 

@@ -101,6 +101,16 @@ def test_a_class_that_only_names_the_common_stock_is_not_it():
     assert is_common("Common Stock and Rights to Purchase Preference Stock")
 
 
+def test_a_right_to_buy_the_common_stock_is_not_it():
+    # IAC's 25-NSE of 2009-02-04 (accession 0001354457-09-000024): its warrants; the stock went on trading (#101).
+    assert not is_common("Warrants to purchase 0.568454 of a share of IAC common stock at an exercise price of $19.49 per warrant, "
+                         "Warrant to purchase 1.102090 shares of IAC common stock at an exercise price of $14.44 per warrant")
+    assert not is_common("Units, each consisting of one share of Common Stock")
+    assert is_common("Common Stock and Preferred Share Purchase Rights")
+    assert is_common("Common Stock & Associated Purchase Rights")
+    assert is_common("Warrants to purchase Common Stock; Common Stock, par value $0.01")
+
+
 # The Form 25 Xerox filed on 2021-09-20 (accession 0001193125-21-277350), its
 # text cut after the rule.
 XEROX_25 = """<p>Commission File Number: 001-39013</p><p>Xerox Holdings Corporation</p><p>New York Stock Exchange</p>
