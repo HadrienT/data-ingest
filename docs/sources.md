@@ -301,6 +301,16 @@ day's level on 1 to 6 weeks, mean over the 13 parity days of 2026-11-27 to
 From December 2027 to December 2028 it grows by 4 bp instead of 15. January
 stays above December: SPY pays nothing between them while the index does.
 
+**On a day discounted with FRED it is worse, not better** (#93). FRED's
+curve is 52 to 58 bp under the index-implied one from six months on, which
+makes the carry forwards too low; dividends projected too small hid part of
+it. On SPY 2026-11-25 the median call/put IV gap near the forward goes from
+0.42 to 0.57 vol points, and two checks of
+`tests/integration/test_options_chain_iv_spy.py` (that day's real chain,
+skipped in CI) fail. With the index curve of 2026-11-27 on the same quotes
+the gap goes from 0.27 to 0.22. Over the 13 parity days it is smaller on 8
+for SPY and 11 for QQQ.
+
 **Why the ETFs take discrete dividends.** WP 31 §4.3 gave them a continuous
 yield. On SPY 2026-11-25/26, two inputs went wrong with it:
 - yfinance's trailing yield (0.79 %) is below what the stored payments give
