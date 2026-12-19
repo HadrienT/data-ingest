@@ -29,6 +29,10 @@ COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.js
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 SUBMISSIONS_PAGE_URL = "https://data.sec.gov/submissions/{name}"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
+#: A complete submission: its SGML header, then every document it holds.
+SUBMISSION_TEXT_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}.txt"
+#: Every filing of a quarter, sorted by form type.
+FORM_INDEX_URL = "https://www.sec.gov/Archives/edgar/full-index/{year}/QTR{quarter}/form.idx"
 
 #: Seconds between two requests: ~7 per second, under the SEC's limit of 10.
 MIN_INTERVAL = 0.15
@@ -68,19 +72,22 @@ class SecClient:
         response = self._get(url)
         return None if response is None else response.json()
 
-    def get_text(self, url: str) -> Optional[str]:
-        """The body as text (a filing's document), or None for a 404."""
-        response = self._get(url)
+    def get_text(self, url: str, first_bytes: Optional[int] = None) -> Optional[str]:
+        """The body as text (a filing's document), or None for a 404. With
+        `first_bytes`, only its beginning (a Range request): the header of a
+        complete submission, whose exhibits can weigh tens of megabytes."""
+        headers = {"Range": f"bytes=0-{first_bytes - 1}"} if first_bytes else None
+        response = self._get(url, headers)
         return None if response is None else response.text
 
-    def _get(self, url: str) -> Optional[requests.Response]:
+    def _get(self, url: str, headers: Optional[Dict[str, str]] = None) -> Optional[requests.Response]:
         for attempt in range(1, MAX_RETRIES + 1):
             wait = MIN_INTERVAL - (time.monotonic() - self._last)
             if wait > 0:
                 time.sleep(wait)
             self._last = time.monotonic()
             try:
-                response = self.session.get(url, timeout=60)
+                response = self.session.get(url, headers=headers, timeout=60)
             except requests.RequestException as exc:
                 logger.warning("%s: %s (attempt %d)", url, exc, attempt)
             else:
