@@ -177,6 +177,21 @@ def test_the_dividend_schedule_is_written_with_the_day_and_idempotently(db, clea
     assert _dividends(db) == stored
 
 
+def test_dividends_are_read_as_known_on_the_session_in_its_shares(db, clean):
+    """#87: a day computed again later must not see the dividends detached
+    since, nor a later split; a split before it restates the older amounts."""
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA "{SCHEMA}"')
+        conn.execute(f'CREATE TABLE "{SCHEMA}".dividends (ticker TEXT, ex_date DATE, amount DOUBLE PRECISION)')
+        conn.execute(f'CREATE TABLE "{SCHEMA}".splits (ticker TEXT, date DATE, ratio DOUBLE PRECISION)')
+        conn.execute(f"INSERT INTO \"{SCHEMA}\".dividends VALUES ('X', '2026-03-10', 4.0), ('X', '2026-06-10', 1.0), "
+                     "('X', '2026-11-25', 1.1), ('X', '2026-12-04', 9.0), ('Y', '2026-06-10', 2.0)")
+        conn.execute(f"INSERT INTO \"{SCHEMA}\".splits VALUES ('X', '2026-06-10', 4.0), ('X', '2026-12-01', 10.0)")
+        history = iv._dividend_history(conn, ["X", "Y"], DAY, SCHEMA)
+    assert list(history["X"]["amount"]) == [1.0, 1.0, 1.1]
+    assert list(history["Y"]["amount"]) == [2.0]
+
+
 def test_an_older_registry_gains_the_dividend_columns(db, clean):
     with db.connect() as conn:
         conn.execute(f'CREATE SCHEMA "{SCHEMA}"')

@@ -22,9 +22,10 @@ Per day, in this order:
    is tens of points of rate. The free DF stays in `chain_iv_expiries`.
 4. **The American chains** (ETFs and stocks): DF from the same curve; F from
    carry, `(S - PV(dividends)) exp((r - q) T)`, with the discrete cash
-   dividends projected from prices.dividends (the last amount, at the last
-   observed frequency) for every ticker that has a history, index ETFs
-   included, and the continuous trailing yield of prices.dividend_yields as
+   dividends projected from prices.dividends for every ticker that has a
+   history, index ETFs included (a regular payer's last year, grown by its
+   growth on the year before; else the last amount, at the last observed
+   frequency: see `dividend_schedule`), and the continuous trailing yield of prices.dividend_yields as
    the fallback (see `carry_of`). Near the money, the parity forward K + (C - P) / DF is kept as
    a diagnostic: its gap from the carry forward measures the spot's
    asynchrony (SPY's options close at 16:15, its stored close is 16:00's), and
@@ -171,6 +172,14 @@ AMERICAN_MAX_DISPERSION = 1.0
 #: gaps without one end a dividend history.
 DIVIDEND_HISTORY = 5
 DIVIDEND_STOPPED_AFTER = 2.0
+#: The year a projected dividend is shifted by: 52 weeks, which keeps the
+#: weekday and, within the options' three years, the week of the quarter
+#: (SPY's third Friday).
+DIVIDEND_YEAR = timedelta(weeks=52)
+#: A year's growth, or a last payment against its year-ago one less that
+#: growth, beyond this factor either way is a change of level, not a season
+#: (NVDA's 0.01 to 0.25 in 2026): the last amount is then repeated flat.
+DIVIDEND_MAX_CHANGE = 1.5
 
 NEW_YORK = ZoneInfo("America/New_York")
 _NYSE = market_calendars.get_calendar("NYSE")
@@ -285,7 +294,7 @@ class OptionsChainIV(Source):
     name = "options-chain-iv"
     description = "Implied vols, forwards and discounts of the stored option chains (computed)"
     write_mode = WriteMode.SNAPSHOT
-    inputs = ("options-chain-snapshot", "sp500-prices", "dividend-yields", "equity-dividends")
+    inputs = ("options-chain-snapshot", "sp500-prices", "dividend-yields", "equity-dividends", "equity-splits")
     lookback_days = 5
     catch_up_on = "date"
 
@@ -707,15 +716,33 @@ def _yields(conn: psycopg.Connection, tickers: List[str], day: date) -> Dict[str
     return {r.ticker: (r.date, float(r.trailing_yield)) for r in rows.itertuples()}
 
 
-def _dividend_history(conn: psycopg.Connection, tickers: List[str], day: date) -> Dict[str, pd.DataFrame]:
-    if not _table_exists(conn, "prices.dividends"):
+def _dividend_history(conn: psycopg.Connection, tickers: List[str], session: date,
+                      schema: str = "prices") -> Dict[str, pd.DataFrame]:
+    """Each ticker's cash dividends known at `session`, per share as counted
+    that day. prices.dividends is fed on the ex-date and does not say when a
+    dividend was announced, so a later ex-date is not read: recomputing an
+    old day would otherwise see dividends unknown then (#87). Its amounts are
+    per share as counted on the ex-date: a split since divides them."""
+    if not _table_exists(conn, f"{schema}.dividends"):
         return {}
     rows = _read(
         conn,
-        "SELECT ticker, ex_date, amount FROM prices.dividends WHERE ticker = ANY(%s) AND ex_date <= %s "
-        "ORDER BY ticker, ex_date",
-        (tickers, day + timedelta(days=400)),
+        sql.SQL("SELECT ticker, ex_date, amount FROM {}.dividends WHERE ticker = ANY(%s) AND ex_date <= %s "
+                "ORDER BY ticker, ex_date").format(sql.Identifier(schema)),
+        (tickers, session),
     )
+    if rows.empty:
+        return {}
+    if _table_exists(conn, f"{schema}.splits"):
+        splits = _read(
+            conn,
+            sql.SQL("SELECT ticker, date, ratio FROM {}.splits WHERE ticker = ANY(%s) AND date <= %s "
+                    "AND ratio > 0").format(sql.Identifier(schema)),
+            (tickers, session),
+        )
+        for split in splits.itertuples():
+            before = (rows["ticker"] == split.ticker) & (rows["ex_date"] < split.date)
+            rows.loc[before, "amount"] /= split.ratio
     return {t: g.reset_index(drop=True) for t, g in rows.groupby("ticker")}
 
 
@@ -743,32 +770,95 @@ class Dividend:
     projected: bool
 
 
+def _regular_dividends(dates: List[date], amounts: List[float]) -> Tuple[List[date], List[float]]:
+    """The history without its extra payments: of two ex-dates closer than
+    half the usual gap, the one whose amount is further (in log) from the
+    median of those around it goes. QQQ's 0.216 of 2023-12-27, nine days
+    after its quarterly 0.808, is one."""
+    dates, amounts = list(dates), list(amounts)
+    if len(dates) < 3:
+        return dates, amounts
+    half_gap = float(np.median(np.diff([d.toordinal() for d in dates[-13:]]))) / 2.0
+    i = 1
+    while i < len(dates):
+        if (dates[i] - dates[i - 1]).days < half_gap:
+            usual = np.log(np.median(amounts[max(0, i - 5):i + 4]))
+            off = [abs(np.log(amounts[j]) - usual) for j in (i - 1, i)]
+            extra = i if off[1] >= off[0] else i - 1
+            del dates[extra], amounts[extra]
+        else:
+            i += 1
+    return dates, amounts
+
+
+def _seasonal_growth(dates: List[date], amounts: List[float]) -> Optional[Tuple[int, float]]:
+    """(payments a year, growth a year) when the last two years are regular
+    enough to project the last one: 1, 2, 4 or 12 payments a year, two whole
+    years of them at even gaps, and no change of level (a cut, a raise of
+    several times): neither the year's total nor the last payment against
+    its year-ago one. None otherwise."""
+    if len(dates) < 2:
+        return None
+    gaps = np.diff([d.toordinal() for d in dates])
+    usual = float(np.median(gaps[-8:]))
+    per_year = min((1, 2, 4, 12), key=lambda p: abs(np.log(365.0 / p / usual)))
+    cadence = 365.0 / per_year
+    if abs(np.log(cadence / usual)) > np.log(1.2) or len(dates) < 2 * per_year:
+        return None
+    recent = gaps[-(2 * per_year - 1):]
+    if recent.max() > 1.4 * cadence or recent.min() < 0.6 * cadence:
+        return None
+    last, before = sum(amounts[-per_year:]), sum(amounts[-2 * per_year:-per_year])
+    growth = last / before
+    step = amounts[-1] / amounts[-1 - per_year] / growth
+    if max(growth, 1.0 / growth, step, 1.0 / step) > DIVIDEND_MAX_CHANGE:
+        return None
+    return per_year, growth
+
+
 def dividend_schedule(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Dividend]:
     """The cash dividends expected in (valuation, horizon]: those already
-    known, then the last amount repeated at the median gap of the last
-    DIVIDEND_HISTORY ex-dates. None when the ticker pays none, or stopped
-    (no ex-date for DIVIDEND_STOPPED_AFTER gaps)."""
+    known, then projected ones. `history` holds what is known at the
+    valuation, in today's shares.
+
+    A regular payer (`_seasonal_growth`) repeats its last year, each payment
+    52 weeks later (the weekday and the week of the quarter are kept) and
+    grown by the year's total over the previous year's, compounded. Any
+    other repeats its last regular amount at the median gap of its last
+    DIVIDEND_HISTORY ex-dates. None when the ticker pays none, or stopped (no
+    ex-date for DIVIDEND_STOPPED_AFTER gaps)."""
     if history is None or history.empty:
         return []
     ex_dates = list(pd.to_datetime(history["ex_date"]).dt.date)
     amounts = list(history["amount"].astype(float))
     known = [Dividend(d, a, False) for d, a in zip(ex_dates, amounts) if valuation < d <= horizon]
+    paid = [(d, a) for d, a in zip(ex_dates, amounts) if a > 0]
+    ex_dates, amounts = _regular_dividends([d for d, _ in paid], [a for _, a in paid])
     if len(ex_dates) < 2:
         return known
     recent = ex_dates[-DIVIDEND_HISTORY:]
     gap = timedelta(days=float(np.median(np.diff([d.toordinal() for d in recent]))))
     if gap.days <= 0:
         return known
-    last_date, last_amount = ex_dates[-1], amounts[-1]
+    last_date = ex_dates[-1]
     if last_date < valuation and (valuation - last_date) > DIVIDEND_STOPPED_AFTER * gap:
         return known
-    schedule = list(known)
-    next_date = last_date + gap
-    while next_date <= horizon:
-        if next_date > valuation:
-            schedule.append(Dividend(next_date, last_amount, True))
-        next_date += gap
-    return schedule
+
+    projected: List[Dividend] = []
+    seasonal = _seasonal_growth(ex_dates, amounts)
+    if seasonal is not None:
+        per_year, growth = seasonal
+        year = list(zip(ex_dates[-per_year:], amounts[-per_year:]))
+        years = 1
+        while year[0][0] + years * DIVIDEND_YEAR <= horizon:
+            projected += [Dividend(d + years * DIVIDEND_YEAR, a * growth ** years, True) for d, a in year]
+            years += 1
+    else:
+        next_date = last_date + gap
+        while next_date <= horizon:
+            projected.append(Dividend(next_date, amounts[-1], True))
+            next_date += gap
+    return known + [d for d in projected if valuation < d.ex_date <= horizon]
 
 
 def project_dividends(history: Optional[pd.DataFrame], valuation: date, horizon: date) -> List[Tuple[date, float]]:
@@ -843,7 +933,7 @@ def load_inputs(conn: psycopg.Connection, day: date, schema: str = "options") ->
     american_tickers = [t for t in sorted(chain["ticker"].unique()) if t not in EUROPEAN_UNDERLYING]
     underlyings = sorted({u for u, _ in EUROPEAN_UNDERLYING.values()})
     inputs.closes = _closes(conn, american_tickers + underlyings, inputs.session)
-    inputs.dividends = _dividend_history(conn, american_tickers, day)
+    inputs.dividends = _dividend_history(conn, american_tickers, inputs.session)
     inputs.yields = _yields(conn, american_tickers, day)
     inputs.fred = _fred(conn, day)
     return inputs
