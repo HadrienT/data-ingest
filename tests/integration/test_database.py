@@ -56,6 +56,24 @@ def test_ensure_table_is_idempotent(db, prices, price_rows):
     assert db.row_count(prices) == 1
 
 
+def test_a_column_declared_nullable_later_takes_a_missing_value(db, prices, price_rows):
+    # microstructure.capture_files.path, created NOT NULL: every run failed from the first missing one (#103).
+    name = next(c.name for c in prices.columns if c.nullable and c.name not in prices.primary_key)
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{prices.schema}"."{prices.name}" ALTER COLUMN "{name}" SET NOT NULL')
+    rows = price_rows.assign(**{name: None})
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        db.write(prices, rows, WriteMode.UPSERT)
+    db.ensure_table(prices, WriteMode.UPSERT)
+    assert db.write(prices, rows, WriteMode.UPSERT) == len(rows)
+    # the key keeps its constraint
+    with db.connect() as conn:
+        strict = {n for (n,) in conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = %s AND table_name = %s "
+            "AND is_nullable = 'NO'", (prices.schema, prices.name))}
+    assert set(prices.primary_key) <= strict
+
+
 def test_index_is_created_from_the_spec(db, prices):
     with db.connect() as conn:
         rows = conn.execute(

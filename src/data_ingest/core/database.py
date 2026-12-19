@@ -78,6 +78,7 @@ class Database:
                     sql.Identifier(spec.schema), sql.Identifier(spec.name)
                 )
             )
+            self._relax_columns(conn, spec, columns, primary_key)
             for index in spec.indexes:
                 conn.execute(
                     sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {}.{} ({})").format(
@@ -93,6 +94,31 @@ class Database:
                 companions(conn)
 
         logger.info("Table %s ready (%s)", spec.qualified, mode.value)
+
+    def _relax_columns(
+        self, conn: psycopg.Connection, spec: TableSpec, columns: Sequence[Column], primary_key: Sequence[str]
+    ) -> None:
+        """Drops NOT NULL where the source has since declared the column
+        nullable: CREATE TABLE IF NOT EXISTS leaves an existing table as it
+        was, and the first missing value then fails every run (#103). No row
+        changes. The other way, a column declared NOT NULL later, is left
+        alone: the rows already stored may break it."""
+        strict = {
+            name
+            for (name,) in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = %s AND table_name = %s AND is_nullable = 'NO'",
+                (spec.schema, spec.name),
+            )
+        }
+        for column in columns:
+            if column.nullable and column.name in strict and column.name not in primary_key:
+                conn.execute(
+                    sql.SQL("ALTER TABLE {}.{} ALTER COLUMN {} DROP NOT NULL").format(
+                        sql.Identifier(spec.schema), sql.Identifier(spec.name), sql.Identifier(column.name)
+                    )
+                )
+                logger.warning("%s: %s is nullable now, its NOT NULL is dropped", spec.qualified, column.name)
 
     def _ensure_latest_view(self, conn: psycopg.Connection, spec: TableSpec) -> None:
         """Current vintage of every key, for callers that do not care about history."""
