@@ -205,7 +205,7 @@ since its last run:
 - `options-chain-snapshot`;
 - `sp500-prices` (the American spots);
 - `dividend-yields`;
-- `equity-dividends`.
+- `equity-dividends`, with `equity-splits` (the same DAG).
 
 FRED is read as of the day's latest stored value and recorded, without
 being waited for: SOFR for a day is published the next morning.
@@ -243,9 +243,9 @@ being waited for: SOFR for a day is published the next morning.
    - DF from the same curve (WP 31, D3);
    - F from carry, `(S − PV(D)) e^{(r − q)T}`, with S the stored close of
      the session;
-   - the dividends are discrete, projected from `prices.dividends` (the last
-     amount at the median gap of the last five ex-dates), **for every ticker
-     with a history, the index ETFs included**. The trailing yield of
+   - the dividends are discrete, projected from `prices.dividends`, **for
+     every ticker with a history, the index ETFs included** (see "How
+     dividends are projected" below). The trailing yield of
      `prices.dividend_yields` is only the fallback;
    - a dividend is paid at the open (09:30 New York) of its ex-date, so it
      is within an expiry exactly when its ex-date is on or before the
@@ -258,6 +258,48 @@ being waited for: SOFR for a day is published the next morning.
      `early_exercise_premium` is American − European on the same tree, at
      the σ where Black on `mid − premium` gives σ back (a fixed point);
    - Black-76 is inverted by Jäckel's Let's Be Rational.
+
+**How dividends are projected** (#87). From the dividends whose ex-date is
+on or before the session, in the session's shares (`prices.splits`): a later
+ex-date is not read, even when recomputing an old day.
+- An extra payment (closer to its neighbour than half the usual gap, and
+  the further of the two from the usual amount) is left out.
+- A **regular payer** (1, 2, 4 or 12 payments a year, two whole years of
+  them at even gaps) repeats its last year 52 weeks later, each amount times
+  the growth of the last year's total over the previous year's, compounded.
+  This keeps SPY's December seasonal.
+- Otherwise the **last amount is repeated flat**, at the median gap of the
+  last five ex-dates: under two years of history, a missing payment, or a
+  change of level (the year's total, or the last payment against its
+  year-ago one less that growth, by more than a factor 1.5: a cut, NVDA's
+  0.01 to 0.25).
+- No ex-date for two gaps: the ticker stopped paying, nothing is projected.
+
+Repeating the last amount flat for everyone, the rule before version 5, left
+growth out. OptionMetrics does not: it projects the last dividend at a
+constant yield (IvyDB US reference manual 5.0, "Dividends"). Measured by
+projecting from every quarter end of 2010 to 2025, against the dividends then
+paid, in bp of the spot (bias / mean absolute error):
+
+| Horizon | 452 tickers, flat | projected | SPY, flat | projected |
+|---|---|---|---|---|
+| 1 year | −6 / 56 | +2 / 51 | −11 / 18 | −1 / 11 |
+| 2 years | −32 / 137 | +2 / 125 | −38 / 46 | −2 / 32 |
+
+The projection stays a forecast: at two years its tails are no shorter
+(95th percentile 373 bp against 355 over the 452 tickers).
+
+Against the index, ln(F/S) of SPY less ^SPX's plus SPY's fee × T, less each
+day's level on 1 to 6 weeks, mean over the 13 parity days of 2026-11-27 to
+2026-12-18 (bp):
+
+| SPY expiry | Mar27 | Jun 17 27 | Sep27 | Dec27 | Jan28 | Jun28 | Dec28 |
+|---|---|---|---|---|---|---|---|
+| flat | −2 | 27 | 5 | 10 | 18 | 18 | 25 |
+| projected | −2 | −1 | 2 | 3 | 11 | 8 | 8 |
+
+From December 2027 to December 2028 it grows by 4 bp instead of 15. January
+stays above December: SPY pays nothing between them while the index does.
 
 **Why the ETFs take discrete dividends.** WP 31 §4.3 gave them a continuous
 yield. On SPY 2026-11-25/26, two inputs went wrong with it:

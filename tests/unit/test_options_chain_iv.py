@@ -232,6 +232,63 @@ def test_tick_sizes():
 # ------------------------------------------------------------- dividends
 
 
+def _history(*rows):
+    return pd.DataFrame({"ex_date": [date.fromisoformat(d) for d, _ in rows], "amount": [a for _, a in rows]})
+
+
+#: SPY's and QQQ's dividends (prices.dividends), QQQ's 2023 special included.
+SPY_TWO_YEARS = _history(
+    ("2024-12-20", 1.966), ("2025-03-21", 1.696), ("2025-06-20", 1.761), ("2025-09-19", 1.831),
+    ("2025-12-19", 1.993), ("2026-03-20", 1.797), ("2026-06-18", 1.904), ("2026-09-18", 1.889))
+QQQ_SPECIAL = _history(
+    ("2022-03-21", 0.434), ("2022-06-21", 0.527), ("2022-09-19", 0.519), ("2022-12-19", 0.655),
+    ("2023-03-20", 0.472), ("2023-06-20", 0.504), ("2023-09-18", 0.536), ("2023-12-18", 0.808),
+    ("2023-12-27", 0.216))
+
+
+def test_a_regular_payer_repeats_its_last_year_grown():
+    """#87: the December seasonal and the growth, on SPY's own ex-dates (its
+    June one a Thursday both years: the Friday is Juneteenth's holiday)."""
+    schedule = iv.dividend_schedule(SPY_TWO_YEARS, date(2026, 12, 14), date(2028, 12, 15))
+    growth = (1.993 + 1.797 + 1.904 + 1.889) / (1.966 + 1.696 + 1.761 + 1.831)
+    assert all(d.projected for d in schedule)
+    assert [d.ex_date for d in schedule[:5]] == [
+        date(2026, 12, 18), date(2027, 3, 19), date(2027, 6, 17), date(2027, 9, 17), date(2027, 12, 17)]
+    assert [d.amount for d in schedule[:5]] == pytest.approx(
+        [1.993 * growth, 1.797 * growth, 1.904 * growth, 1.889 * growth, 1.993 * growth ** 2])
+    assert schedule[-1].ex_date == date(2028, 12, 15) and len(schedule) == 9
+    assert schedule[0].amount > 1.08 * schedule[1].amount
+
+
+def test_an_extra_payment_is_not_projected():
+    valuation = date(2024, 1, 10)
+    schedule = iv.dividend_schedule(QQQ_SPECIAL, valuation, date(2024, 12, 31))
+    assert schedule == iv.dividend_schedule(QQQ_SPECIAL.iloc[:-1], valuation, date(2024, 12, 31))
+    assert len(schedule) == 4 and schedule[-1].amount == max(d.amount for d in schedule)
+    # A special larger than the regular ones, between two of them (Costco's
+    # 15 $ of 2023-12-27).
+    costco = _history(("2023-02-02", 0.9), ("2023-05-04", 1.02), ("2023-08-31", 1.02), ("2023-11-02", 1.02),
+                      ("2023-12-27", 15.0), ("2024-02-01", 1.02), ("2024-05-09", 1.16))
+    assert {d.amount for d in iv.dividend_schedule(costco, date(2024, 6, 1), date(2025, 6, 1))} == {1.16}
+
+
+@pytest.mark.parametrize("amounts, level", [
+    ([1.0] * 7 + [0.5], 0.5),                          # cut on the last payment
+    ([1.0] * 4 + [0.5] * 4, 0.5),                      # cut a year ago
+    ([0.01] * 4 + [0.01, 0.25, 0.25, 0.25], 0.25),     # NVDA's raise of 2026
+])
+def test_a_change_of_level_is_repeated_flat_not_extrapolated(amounts, level):
+    history = SPY_TWO_YEARS.assign(amount=amounts)
+    schedule = iv.dividend_schedule(history, date(2026, 12, 14), date(2028, 12, 15))
+    assert len(schedule) >= 8 and {d.amount for d in schedule} == {level}
+
+
+def test_a_gap_in_the_history_or_too_few_dividends_repeat_the_last_amount():
+    for history in (SPY_TWO_YEARS.drop(index=3), SPY_TWO_YEARS.iloc[1:]):  # a missing quarter; seven payments
+        schedule = iv.dividend_schedule(history.reset_index(drop=True), date(2026, 12, 14), date(2027, 12, 17))
+        assert {d.amount for d in schedule} == {1.889}
+
+
 def test_dividends_project_the_last_amount_at_the_last_frequency():
     projected = iv.project_dividends(SPY_DIVIDENDS, DAY, date(2027, 6, 30))
     assert [a for _, a in projected] == [1.89, 1.89, 1.89]
