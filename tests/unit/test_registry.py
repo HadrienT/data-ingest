@@ -14,7 +14,7 @@ def test_discovers_the_shipped_sources():
         "equity-universe", "intl-equity-prices", "ecb-fx",
         "rating-default-rates",
         "equity-raw-prices", "equity-dividends", "equity-splits",
-        "sp500-membership", "sp500-delistings", "french-factors", "q-factors", "capture-catalogue",
+        "sp500-membership", "sp500-delistings", "sp500-sectors", "french-factors", "q-factors", "capture-catalogue",
         "microstructure-bars", "microstructure-costs", "crypto-daily", "bab-factor", "tsmom-factor",
     } <= names
 

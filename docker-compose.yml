@@ -62,6 +62,8 @@ x-airflow-common:
     - ./airflow/config:/opt/airflow/config
     # What the `capture` service records, for the capture-catalogue source.
     - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
+    # Files that may not be published, for sp500-sectors (data_ingest.config).
+    - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
     &airflow-common-depends-on
@@ -116,6 +118,8 @@ services:
       THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
+      # Files that may not be published, for sp500-sectors (data_ingest.config).
+      - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
     # Runs to completion: for manual/ad-hoc runs only. The schedule itself is
     # Airflow's job now (airflow-scheduler below), not this container's.
     restart: "no"
