@@ -50,8 +50,10 @@ def _store_history(db, source: str, day=DAY, chain=None):
     """One source's ^SPX chain of `day` in chain_history, with its load row,
     as a loader writes them."""
     spec = dataclasses.replace(history.TABLE, schema=SCHEMA)
-    chain = (spx_chain() if chain is None else chain).assign(date=day, source=source)
-    chain = chain[chain["root"].isin(["SPX", "SPXW"])]
+    if chain is None:
+        chain = spx_chain()
+        chain = chain[chain["root"].isin(["SPX", "SPXW"])]
+    chain = chain.assign(date=day, source=source)
     for column in ("bid_size", "ask_size", "last_price", "volume", "open_interest", "underlying_price", "quote_time"):
         chain[column] = None
     chain["last_trade_date"] = None
@@ -141,3 +143,28 @@ def test_a_source_out_of_scope_is_not_computed(db, clean):
     _store_history(db, "github-mirror")
     with db.connect() as conn:
         assert _HistoryIV().days_to_compute(conn, Window.everything()) == []
+
+
+def test_parallel_workers_write_what_one_process_writes(db, clean, monkeypatch):
+    """CHAIN_HISTORY_IV_WORKERS changes the speed of a backfill, not a number."""
+    days = [DAY - datetime.timedelta(days=k) for k in range(3)]
+    for day in days:
+        _store_history(db, "optionsdx", day)
+    run_source(db, _HistoryIV(), Window(start=days[-1], end=DAY))
+    serial = {key: value[1:3] for key, value in _loads(db).items()}
+    monkeypatch.setenv(hiv.WORKERS_VARIABLE, "2")
+    run_source(db, _HistoryIV(), Window.everything())
+    assert {key: value[1:3] for key, value in _loads(db).items()} == serial
+
+
+def test_an_etf_of_the_mirror_takes_the_curve_of_another_source(db, clean):
+    """The GitHub mirror has no index options: its curve is the same
+    session's ^SPX chain of ThetaData, else OptionsDX (#51)."""
+    from synthetic_options import spy_chain
+
+    _store_history(db, "optionsdx")
+    mirror = spy_chain()
+    _store_history(db, "github-mirror", chain=mirror.assign(root=mirror["ticker"]))
+    with db.connect() as conn:
+        _, _, curve_input = hiv.load_inputs(conn, "github-mirror", DAY, SCHEMA)
+    assert curve_input == "optionsdx"

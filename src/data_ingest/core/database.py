@@ -32,6 +32,11 @@ class Database:
     def __init__(self, dsn: str):
         self._dsn = dsn
 
+    @property
+    def dsn(self) -> str:
+        """The connection string, for a worker process that opens its own."""
+        return self._dsn
+
     @contextmanager
     def connect(self) -> Iterator[psycopg.Connection]:
         with psycopg.connect(self._dsn) as conn:
