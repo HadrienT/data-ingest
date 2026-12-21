@@ -53,6 +53,9 @@ x-airflow-common:
     SEC_USER_AGENT: ${SEC_USER_AGENT:-}
     SEC_TICKERS: ${SEC_TICKERS:-}
     CAPTURE_DIR: /data/capture
+    # Where the reference files are mounted (volumes below). Without it the
+    # default, data/reference, resolves from /opt/airflow and finds nothing.
+    REFERENCE_DIR: /data/reference
     # The Theta Terminal on this stack's network (theta-terminal below).
     THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
   volumes:
@@ -115,6 +118,7 @@ services:
       SEC_USER_AGENT: ${SEC_USER_AGENT:-}
       SEC_TICKERS: ${SEC_TICKERS:-}
       CAPTURE_DIR: /data/capture
+      REFERENCE_DIR: /data/reference
       THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
