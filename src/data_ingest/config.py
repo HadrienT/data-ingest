@@ -17,8 +17,10 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 DATA_DIR = Path(__file__).parent / "sources" / "data"
 
 #: Files a source reads that may not be published with this repository (the
-#: GICS sectors of sp500-sectors). Built on the server, never committed.
-REFERENCE_DIR = Path(os.getenv("REFERENCE_DIR", "data/reference"))
+#: GICS sectors of sp500-sectors). Built on the server, never committed. An
+#: empty variable (``REFERENCE_DIR=`` in .env) means the default, as it does
+#: for the compose mount.
+REFERENCE_DIR = Path(os.getenv("REFERENCE_DIR") or "data/reference")
 
 #: Where the capture service writes its event files, and where the catalogue
 #: reads them from.
