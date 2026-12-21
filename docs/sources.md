@@ -48,6 +48,7 @@ consumer needs to know about each one.
 | `chain-history-thetadata` | `options.chain_history` | snapshot | manual |
 | `chain-history-optionsdx` | `options.chain_history` | snapshot | manual |
 | `chain-history-github-mirror` | `options.chain_history` | snapshot | manual |
+| `options-chain-history-iv` | `options.chain_history_iv` | snapshot | manual |
 
 A **manual** source (`schedule = None`) has no Airflow DAG: it is run by hand
 with `ingest run <source>`, from the host, because it reads files the Airflow
@@ -823,3 +824,32 @@ rows are one series. Yahoo's `options.chain_snapshot` goes on next to it:
 on the ETF options both are the same closing NBBO; on the index options
 ThetaData's chains are fuller and their parity tighter (#62). A session the
 terminal has no data for is not written and fails the run.
+
+**Implied vols of the history: `options-chain-history-iv` (#51, part 2).**
+The quantities of `options.chain_iv`, by the same function and the same
+`METHOD_VERSION`, on the chains of `options.chain_history`, into
+`options.chain_history_iv`, `chain_history_iv_expiries`,
+`chain_history_iv_dividends` (the dividend schedules of the ETFs' forwards)
+and `chain_history_iv_loads`. They have the columns of their `chain_iv`
+counterparts, plus `source` at the head of every key, so each `(source,
+date)` is its own computation. The load row's `input_loaded_at` is the
+`chain_history_loads.loaded_at` it read, and `curve_input_source` the source
+whose ^SPX chain gave the curve. Scope: ^SPX, SPY, QQQ and IWM wherever a
+source has them (`SCOPE`). Differences from the snapshot:
+
+- the curve comes from the chain's own ^SPX; the GitHub mirror, which has no
+  index options, takes the same session's ^SPX chain of ThetaData, else
+  OptionsDX, else FRED (2008-2009, `rate_fallback`);
+- an ETF's spot is its close as quoted, from `prices.raw_daily`
+  (`prices.sp500_daily` is adjusted for the dividends paid since);
+- `ttm` is counted from the 16:00 close whatever the source's quote time;
+- OptionsDX's `SPX/SPXW` expiries are rejected as `unknown_root`;
+- the `stale` bit is never set.
+
+Manual: `ingest run options-chain-history-iv --start A --end B` computes the
+days of the window not yet computed, reloaded since, or of another method
+version, so a stopped backfill resumes; `--full` recomputes everything. On
+the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
+55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
+computes n days at once in worker processes (one by default), with the same
+numbers.
