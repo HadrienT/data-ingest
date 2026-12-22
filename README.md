@@ -18,7 +18,7 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 43.
+one source among 44.
 
 ## What it collects
 
@@ -36,6 +36,7 @@ one source among 43.
 | Factors | Fama-French three and five factors, momentum; q5 factors of Hou, Xue and Zhang; Betting Against Beta and time-series momentum rebuilt from their papers | Kenneth French data library, global-q.org; computed here |
 | Crypto | Daily bars of BTC/USD and ETH/USD since 2011 and 2017 | Bitstamp |
 | Microstructure | Catalogue of captured order book files, one-minute bars, daily quoted and effective spreads | This repository's capture |
+| Crypto options | Deribit's bitcoin option board every five minutes and every trade since November 2024, in Parquet files, with their catalogue | Deribit |
 | Reference data | Exchange calendars, index futures and option contracts with their terms, the last day of every dataset | pandas_market_calendars, exchange specifications, the stored chains |
 
 [`docs/sources.md`](docs/sources.md) lists every source with its table and
@@ -118,6 +119,13 @@ stream is checked as it is recorded, and `ingest capture-verify` replays a day
 and compares it with the exchange's own snapshots. Format, quality checks and
 retention are in [`docs/order-book-capture.md`](docs/order-book-capture.md).
 
+## Deribit recorder
+
+A second service, `ingest deribit-record`, records Deribit's bitcoin options
+into Parquet files: the whole board every five minutes, and every trade. Its
+gaps are recorded with it. Columns, checks, size and licence are in
+[`docs/deribit.md`](docs/deribit.md).
+
 ## Running it
 
 Requirements: Docker with the Compose plugin; Python 3.11 to run the tests
@@ -142,6 +150,10 @@ docker compose up -d                # scheduler, api-server, dag-processor, trig
 # the same reason (it runs as CAPTURE_UID)
 mkdir -p data/capture
 docker compose up -d capture
+
+# the Deribit recorder, likewise
+mkdir -p data/deribit
+docker compose up -d deribit
 ```
 
 The Airflow UI is at `http://127.0.0.1:8080` (login: `AIRFLOW_ADMIN_USER` /

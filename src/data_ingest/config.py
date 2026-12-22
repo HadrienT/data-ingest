@@ -34,6 +34,16 @@ CAPTURE_MAX_GB = float(os.getenv("CAPTURE_MAX_GB") or 0)
 #: (their sidecars, bars and costs stay). 0 keeps every day.
 CAPTURE_MAX_DAYS = int(os.getenv("CAPTURE_MAX_DAYS") or 0)
 
+#: Where the Deribit recorder writes its Parquet files, and where their
+#: catalogue reads them from.
+DERIBIT_DIR = Path(os.getenv("DERIBIT_DIR") or "data/deribit")
+
+#: What the option boards may weigh, in gigabytes, before the oldest days are
+#: removed, and what the trades may weigh before their download stops (nothing
+#: of them is removed). 0: no limit.
+DERIBIT_BOARDS_MAX_GB = float(os.getenv("DERIBIT_BOARDS_MAX_GB") or 5)
+DERIBIT_TRADES_MAX_GB = float(os.getenv("DERIBIT_TRADES_MAX_GB") or 2)
+
 
 def dsn() -> str:
     """libpq connection string built from the PG* environment variables."""

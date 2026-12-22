@@ -6,6 +6,7 @@
 #   docker compose up -d airflow-init           # once, then:
 #   docker compose up -d                        # the Airflow scheduler runs everything
 #   docker compose up -d capture               the order book recorder, always on
+#   docker compose up -d deribit               the Deribit option recorder, always on
 #
 # Scheduling is Airflow's job (see airflow/dags/data_ingest_dags.py and the
 # README's Scheduling section); its UI is at http://127.0.0.1:8080. `ingest`
@@ -53,6 +54,7 @@ x-airflow-common:
     SEC_USER_AGENT: ${SEC_USER_AGENT:-}
     SEC_TICKERS: ${SEC_TICKERS:-}
     CAPTURE_DIR: /data/capture
+    DERIBIT_DIR: /data/deribit
     # Where the reference files are mounted (volumes below). Without it the
     # default, data/reference, resolves from /opt/airflow and finds nothing.
     REFERENCE_DIR: /data/reference
@@ -65,6 +67,8 @@ x-airflow-common:
     - ./airflow/config:/opt/airflow/config
     # What the `capture` service records, for the capture-catalogue source.
     - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
+    # What the `deribit` service records, for the deribit-files source.
+    - ${DERIBIT_DIR:-./data/deribit}:/data/deribit:ro
     # Files that may not be published, for sp500-sectors (data_ingest.config).
     - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
   user: "${AIRFLOW_UID:-50000}:0"
@@ -123,10 +127,12 @@ services:
       SEC_USER_AGENT: ${SEC_USER_AGENT:-}
       SEC_TICKERS: ${SEC_TICKERS:-}
       CAPTURE_DIR: /data/capture
+      DERIBIT_DIR: /data/deribit
       REFERENCE_DIR: /data/reference
       THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
+      - ${DERIBIT_DIR:-./data/deribit}:/data/deribit:ro
       # Files that may not be published, for sp500-sectors (data_ingest.config).
       - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
     # Runs to completion: for manual/ad-hoc runs only. The schedule itself is
@@ -167,6 +173,40 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+  # --- Deribit: the option boards every five minutes, the trades every day. ---
+  # A service rather than a DAG for the same reasons as the capture: it writes
+  # files the Airflow containers only read, and needs neither Postgres nor an
+  # account (src/data_ingest/deribit/, docs/deribit.md). Recreating it loses
+  # nothing if it is back within three minutes of a five-minute mark.
+  deribit:
+    build: .
+    image: data-ingest:latest
+    container_name: deribit-recorder
+    restart: unless-stopped
+    user: "${CAPTURE_UID:-1000}:${CAPTURE_GID:-1000}"
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DERIBIT_DIR: /data/deribit
+      DERIBIT_BOARDS_MAX_GB: ${DERIBIT_BOARDS_MAX_GB:-5}
+      DERIBIT_TRADES_MAX_GB: ${DERIBIT_TRADES_MAX_GB:-2}
+    volumes:
+      - ${DERIBIT_DIR:-./data/deribit}:/data/deribit
+    command: ["deribit-record"]
+    mem_limit: 1g
+    networks:
+      - default
+      # Where quant-platform's probe reads /health/boards and /health/trades.
+      - dataplatform
+    expose:
+      - "8080"
+    healthcheck:
+      # 503 when a recorder is late: urlopen raises.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=8)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
 
   # --- ThetaData: the Theta Terminal, for options-chain-thetadata. ---------
   # ThetaData's local gateway (a Java program, ThetaData's jar and the

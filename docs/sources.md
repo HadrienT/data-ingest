@@ -38,6 +38,7 @@ consumer needs to know about each one.
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
 | `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
 | `microstructure-calibration` | `microstructure.daily_calibration` | upsert | `20 1 * * *` |
+| `deribit-files` | `microstructure.deribit_files` | upsert | `*/30 * * * *` |
 | `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
@@ -73,6 +74,12 @@ Kenneth French's data library allows use and forbids redistribution "in any
 form". The q-factor library (global-q.org) states no terms and no licence
 at all; its factors are kept on the same basis as French's: personal
 research use, never redistributed.
+
+Deribit's terms allow its market data, and what is derived from it, "for
+personal use only" ([deribit.md](deribit.md#licence)): recorded and studied
+here, never published. Eurex's delayed trades are not collected, because
+their automated download is not clearly allowed
+([deribit.md](deribit.md#eurex-delayed-trades-looked-at-not-collected)).
 
 The GICS sectors of `prices.sp500_sectors` come from English Wikipedia, whose
 text is under CC BY-SA 4.0, and GICS is the property of MSCI and S&P Dow Jones
