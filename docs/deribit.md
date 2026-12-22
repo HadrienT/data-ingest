@@ -99,7 +99,6 @@ board alone takes 28 kB, and the same contract next to itself five minutes
 earlier compresses to less than half. `microstructure.deribit_files` has the
 size of every packed day.
 
-
 - **Boards** are kept; above `DERIBIT_BOARDS_MAX_GB` (5) the oldest days go
   and their sidecars stay. They cannot be had again.
 - **Trades** are kept; the download stops at `DERIBIT_TRADES_MAX_GB` (2) and
@@ -112,8 +111,8 @@ size of every packed day.
   hours late, or the first download has not moved for an hour). Docker's
   healthcheck reads both: `docker compose ps deribit`.
 - quant-platform probes the two addresses, `http://deribit-recorder:8080/...`
-  on the `dataplatform` network, and its Grafana sends the alert to ntfy like
-  every other one.
+  on the `dataplatform` network, and its Grafana sends the alert
+  `qp-recorder-late` to ntfy like the others (HadrienT/quant-platform#26).
 - `deribit-files`, every 30 minutes, describes each day in
   `microstructure.deribit_files` (size, rows, boards expected, taken, partial
   and missing, with the list), and its run fails when a recorder is late.
