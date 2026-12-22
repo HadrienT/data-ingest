@@ -147,7 +147,7 @@ def test_the_stored_dividends_reproduce_the_american_forwards(american_day):
     schedule = day.dividends[day.dividends["ticker"] == "SPY"]
     assert len(schedule) > 0 and schedule["projected"].all()
     assert schedule["ex_date"].max() <= spy.loc[spy["status"] == "accepted", "expiry"].max()
-    assert schedule["ex_date"].is_unique and (schedule["method_version"] == iv.METHOD_VERSION).all()
+    assert schedule["ex_date"].is_unique and (schedule["method_version"] == iv.AMERICAN_METHOD_VERSION).all()
     for row in spy.itertuples():
         paid = schedule[schedule["ttm"] <= row.ttm]
         assert (paid["ex_date"] <= row.expiry).all() and (schedule.drop(paid.index)["ex_date"] > row.expiry).all()
@@ -370,6 +370,7 @@ def test_flag_bits_are_stable():
     assert {f.name: f.value for f in Flag} == {
         "NO_BID": 1, "WIDE_SPREAD": 2, "BELOW_TWO_TICKS": 4, "STALE": 8, "PARITY_OUTLIER": 16,
         "EXPIRY_REJECTED": 32, "IV_FAILED": 64, "NOT_OTM": 128, "SHORT_MATURITY": 256, "RATE_FALLBACK": 512,
+        "SPOT_MISMATCH": 1024,
     }
 
 
@@ -397,6 +398,24 @@ def test_index_chains_whose_forwards_are_not_the_close_are_unusable():
     assert set(quotes["ticker"]) == {"SPY"}
     spx = day.expiries[day.expiries["ticker"] == "^SPX"]
     assert set(spx["rejection_reason"]) == {"spot_mismatch"} and (spx["n_quotes"] == 0).all()
+
+
+def test_the_history_keeps_and_flags_a_chain_of_another_moment():
+    """#113: the same chain, as the history computes it. Its forward and its
+    vols are the chain's own: moving the stored close changes none."""
+    chain = _short_spx_chain(SPOT * np.exp(0.007))
+    kept, day = iv.compute(day_inputs(chain, keep_spot_mismatch=True))
+    at_its_own_close, _ = iv.compute(day_inputs(chain, closes={"^GSPC": SPOT * np.exp(0.007)}))
+    assert day.unusable == [] and set(day.expiries["status"]) == {"accepted"}
+    assert day.loads[0]["spot_gap_bp"] == pytest.approx(70.0, abs=6.0)
+    assert ((kept["flags"] & int(Flag.SPOT_MISMATCH)) != 0).all()
+    pd.testing.assert_frame_equal(kept.assign(flags=kept["flags"] & ~int(Flag.SPOT_MISMATCH)), at_its_own_close)
+
+
+def test_the_history_flags_nothing_within_the_limit():
+    quotes, day = iv.compute(day_inputs(_short_spx_chain(), keep_spot_mismatch=True))
+    assert ((quotes["flags"] & int(Flag.SPOT_MISMATCH)) == 0).all()
+    assert abs(day.loads[0]["spot_gap_bp"]) < 10.0
 
 
 def test_index_chains_at_the_close_pass_the_spot_check():

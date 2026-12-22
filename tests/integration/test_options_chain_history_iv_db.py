@@ -5,10 +5,11 @@ recomputes only what is new, reloaded or of another method version (#51)."""
 import dataclasses
 import datetime
 
+import pandas as pd
 import psycopg
 import pytest
 from psycopg import sql
-from synthetic_options import DAY, spx_chain
+from synthetic_options import DAY, SPOT, SPY_SPOT, quotes, spx_chain, ttm_to
 
 from data_ingest.config import dsn
 from data_ingest.core.database import Database
@@ -47,7 +48,7 @@ def clean(db):
 
 
 def _store_history(db, source: str, day=DAY, chain=None):
-    """One source's ^SPX chain of `day` in chain_history, with its load row,
+    """One source's chain (^SPX by default) of `day` in chain_history, with its load row,
     as a loader writes them."""
     spec = dataclasses.replace(history.TABLE, schema=SCHEMA)
     if chain is None:
@@ -65,9 +66,9 @@ def _store_history(db, source: str, day=DAY, chain=None):
             "origin TEXT NOT NULL, row_count INTEGER NOT NULL, loaded_at TIMESTAMPTZ NOT NULL, "
             "PRIMARY KEY (source, date, ticker))").format(sql.Identifier(SCHEMA), sql.Identifier(history.LOADS_TABLE)))
         conn.execute(sql.SQL(
-            "INSERT INTO {}.{} VALUES (%s, %s, '^SPX', 'test', %s, clock_timestamp()) "
+            "INSERT INTO {}.{} SELECT %s, %s, t, 'test', %s, clock_timestamp() FROM unnest(%s::text[]) t "
             "ON CONFLICT (source, date, ticker) DO UPDATE SET loaded_at = EXCLUDED.loaded_at").format(
-            sql.Identifier(SCHEMA), sql.Identifier(history.LOADS_TABLE)), (source, day, len(chain)))
+            sql.Identifier(SCHEMA), sql.Identifier(history.LOADS_TABLE)), (source, day, len(chain), sorted(chain["ticker"].unique())))
 
 
 def _loads(db):
@@ -116,7 +117,8 @@ def test_a_routine_run_recomputes_only_what_is_new_or_reloaded(db, clean):
     _store_history(db, "optionsdx", DAY)  # a reload of the chain
     _store_history(db, "thetadata", other)  # a new source for the other day
     with db.connect() as conn:
-        assert source.days_to_compute(conn, window) == [("thetadata", other), ("optionsdx", DAY)]
+        assert source.days_to_compute(conn, window) == [
+            ("thetadata", other, hiv.SCOPE["thetadata"]), ("optionsdx", DAY, hiv.SCOPE["optionsdx"])]
         assert len(source.days_to_compute(conn, Window.everything())) == 3
 
     run_source(db, source, window)
@@ -132,10 +134,75 @@ def test_another_method_version_is_recomputed(db, clean, monkeypatch):
     run_source(db, source, Window(start=DAY, end=DAY))
     monkeypatch.setattr(iv, "METHOD_VERSION", iv.METHOD_VERSION + 1)
     with db.connect() as conn:
-        assert source.days_to_compute(conn, Window(start=DAY, end=DAY)) == [("optionsdx", DAY)]
+        assert source.days_to_compute(conn, Window(start=DAY, end=DAY)) == [("optionsdx", DAY, ("^SPX",))]
     run_source(db, source, Window(start=DAY, end=DAY))
     assert _loads(db)[("optionsdx", "^SPX", DAY)][3] == iv.METHOD_VERSION
     assert _count(db, "chain_history_iv", f"WHERE method_version <> {iv.METHOD_VERSION}") == 0
+
+
+def _spx_and_spy():
+    from synthetic_options import spy_chain
+
+    index, spy = spx_chain(), spy_chain(expiries=(datetime.date(2027, 1, 15),))
+    return pd.concat([index[index["root"] == "SPX"], spy.assign(root="SPY")], ignore_index=True)
+
+
+def test_a_change_of_the_european_method_recomputes_the_index_alone(db, clean, monkeypatch):
+    """An ETF day is minutes of trees: a version of the European chains only
+    leaves the ETFs' rows as they are (#114)."""
+    monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT})
+    monkeypatch.setattr(hiv, "raw_closes", lambda *_: {"SPY": SPY_SPOT})
+    _store_history(db, "optionsdx", chain=_spx_and_spy())
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    before = _loads(db)
+    spx, spy = ("optionsdx", "^SPX", DAY), ("optionsdx", "SPY", DAY)
+    assert set(before) == {spx, spy}
+    monkeypatch.setattr(iv, "METHOD_VERSION", iv.METHOD_VERSION + 1)
+    run_source(db, source, window)
+    after = _loads(db)
+    assert after[spy] == before[spy] and after[spx][3] == iv.METHOD_VERSION
+    assert _count(db, "chain_history_iv", "WHERE ticker = 'SPY'") == before[spy][1]
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == []
+        # A version of the American method recomputes the whole day.
+        monkeypatch.setattr(iv, "AMERICAN_METHOD_VERSION", iv.AMERICAN_METHOD_VERSION + 1)
+        assert source.days_to_compute(conn, window) == [("optionsdx", DAY, hiv.SCOPE["optionsdx"])]
+
+
+def test_a_session_whose_index_moved_after_the_close_is_kept(db, clean, monkeypatch):
+    """#113: the quotes, the expiries and the gap of a spot_mismatch session."""
+    monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT * 1.02})
+    chain = spx_chain()
+    # The check reads the expiries within 30 days.
+    ttm = ttm_to(datetime.date(2026, 12, 18), "am")
+    near = quotes("^SPX", "SPX", datetime.date(2026, 12, 18), SPOT, 0.997, ttm, range(6500, 7900, 25))
+    _store_history(db, "thetadata", chain=pd.concat([chain[chain["root"] == "SPX"], near], ignore_index=True))
+    written = run_source(db, _HistoryIV(), Window(start=DAY, end=DAY))
+    flag = int(iv.Flag.SPOT_MISMATCH)
+    assert written == _count(db, "chain_history_iv", f"WHERE flags & {flag} <> 0") > 0
+    assert _count(db, hiv.EXPIRIES_TABLE, "WHERE status = 'accepted'") > 0
+    with db.connect() as conn:
+        gap = conn.execute(f'SELECT spot_gap_bp FROM "{SCHEMA}".{hiv.LOADS_TABLE}').fetchone()[0]
+    assert -250.0 < gap < -200.0
+
+
+def test_the_gap_column_is_added_to_the_table_of_an_earlier_version(db, clean):
+    _store_history(db, "thetadata")
+    source = _HistoryIV()
+    run_source(db, source, Window(start=DAY, end=DAY))
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.LOADS_TABLE} DROP COLUMN spot_gap_bp')
+    run_source(db, source, Window.everything())
+    assert _count(db, hiv.LOADS_TABLE) == 1
+
+
+def test_a_dry_run_says_the_days_and_writes_nothing(db, clean):
+    _store_history(db, "thetadata")
+    said = _HistoryIV().plan(db, Window(start=DAY, end=DAY))
+    assert "1 day(s) to compute" in said and f"thetadata {DAY}" in said
+    with db.connect() as conn:
+        assert conn.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.chain_history_iv",)).fetchone()[0] is None
 
 
 def test_a_source_out_of_scope_is_not_computed(db, clean):

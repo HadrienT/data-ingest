@@ -167,7 +167,7 @@ def test_the_dividend_schedule_is_written_with_the_day_and_idempotently(db, clea
 
     stored = _dividends(db)
     assert {r[0] for r in stored} == {"SPY"} and len(stored) == 2  # 2026-12-18, 2027-03-19
-    assert all(r[4] and r[6] == iv.METHOD_VERSION for r in stored)
+    assert all(r[4] and r[6] == iv.AMERICAN_METHOD_VERSION for r in stored)
     with db.connect() as conn:
         registry = dict(((r[0], r[1:]) for r in conn.execute(
             f'SELECT ticker, dividend_source, dividend_count FROM "{SCHEMA}".{iv.LOADS_TABLE}')))
