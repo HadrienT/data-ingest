@@ -42,7 +42,9 @@ What differs from the snapshot:
   in a comparable form, so the `stale` flag is never set here.
 - **Spot.** The `spot_mismatch` check reads ^GSPC's close of the session in
   `prices.sp500_daily`, as for the snapshot (an index level is not
-  adjusted). An ETF's spot is its close as quoted, from `prices.raw_daily`:
+  adjusted). A session that fails it is **kept**, every ^SPX quote flagged
+  `spot_mismatch` (#113), and the gap of every ^SPX session is stored in
+  basis points (`chain_history_iv_loads.spot_gap_bp`). An ETF's spot is its close as quoted, from `prices.raw_daily`:
   `prices.sp500_daily` is adjusted for the dividends paid since it was read.
 - **Dividends.** The American forwards carry the cash dividends known at the
   session (`_dividend_history` reads no later ex-date, #87), projected as for
@@ -55,10 +57,12 @@ key led by `source`. A load row says which `chain_history_loads` load it was
 computed from (`input_loaded_at`), so a reloaded chain is recomputed.
 
 Runs: manual (`schedule = None`). `ingest run options-chain-history-iv
---start A --end B` computes the days of [A, B] not yet computed, computed by
-another `METHOD_VERSION`, or whose chain was reloaded since; `--full`
+--since A --until B` computes the days of [A, B] not yet computed, computed
+by another method version, or whose chain was reloaded since; `--full`
 recomputes every day of the history. A stopped backfill resumes where it
-stopped.
+stopped. A day due only because the method of the European chains changed
+recomputes ^SPX alone: the ETFs' rows keep their version and their numbers
+(`options_chain_iv.method_version`).
 """
 
 from __future__ import annotations
@@ -69,7 +73,7 @@ import os
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -119,6 +123,9 @@ LOAD_COLUMNS = (
     Column("curve_source", "TEXT"),
     Column("curve_date", "DATE"),
     Column("spot_date", "DATE"),
+    #: ^SPX: the median of ln(F DF / S) up to 30 days, in basis points, S the
+    #: stored close. Beyond SPOT_CHECK_BP, the quotes are flagged SPOT_MISMATCH.
+    Column("spot_gap_bp", "DOUBLE PRECISION"),
     #: The source whose ^SPX chain gave the curve: this one, another (the
     #: mirror's), or NULL on FRED's.
     Column("curve_input_source", "TEXT"),
@@ -161,6 +168,10 @@ class OptionsChainHistoryIV(Source):
                                    (DIVIDENDS_TABLE, DIVIDEND_COLUMNS, DIVIDEND_KEY)):
             body = ",\n    ".join([c.ddl() for c in columns] + [f"PRIMARY KEY ({', '.join(key)})"])
             conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {} (\n    " + body + "\n)").format(self._qualified(name)))
+            for column in columns:
+                if column.nullable:
+                    conn.execute(sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS " + column.ddl()).format(
+                        self._qualified(name)))
 
     def after_write(self, cur: psycopg.Cursor, frame: pd.DataFrame) -> None:
         """Writes the day's expiries and registry rows with its quotes, for
@@ -211,12 +222,13 @@ class OptionsChainHistoryIV(Source):
             cur.execute(
                 sql.SQL(
                     "INSERT INTO {loads} (source, ticker, date, loaded_at, input_loaded_at, row_count, checksum, "
-                    "method_version, valuation_time, curve_source, curve_date, spot_date, curve_input_source, "
+                    "method_version, valuation_time, curve_source, curve_date, spot_date, spot_gap_bp, curve_input_source, "
                     "dividend_date, dividend_source, dividend_count) "
                     "SELECT %(source)s, %(ticker)s, %(date)s, now(), %(input_loaded_at)s, count(c.*), "
                     "md5(string_agg({row}, '|' ORDER BY c.expiry, c.root COLLATE \"C\", "
                     "c.option_type COLLATE \"C\", c.strike)), "
                     "%(method_version)s, %(valuation_time)s, %(curve_source)s, %(curve_date)s, %(spot_date)s, "
+                    "%(spot_gap_bp)s, "
                     "%(curve_input_source)s, %(dividend_date)s, %(dividend_source)s, %(dividend_count)s "
                     "FROM {chain} c WHERE c.source = %(source)s AND c.ticker = %(ticker)s AND c.date = %(date)s "
                     "ON CONFLICT (source, ticker, date) DO UPDATE SET loaded_at = EXCLUDED.loaded_at, "
@@ -224,6 +236,7 @@ class OptionsChainHistoryIV(Source):
                     "checksum = EXCLUDED.checksum, method_version = EXCLUDED.method_version, "
                     "valuation_time = EXCLUDED.valuation_time, curve_source = EXCLUDED.curve_source, "
                     "curve_date = EXCLUDED.curve_date, spot_date = EXCLUDED.spot_date, "
+                    "spot_gap_bp = EXCLUDED.spot_gap_bp, "
                     "curve_input_source = EXCLUDED.curve_input_source, dividend_date = EXCLUDED.dividend_date, "
                     "dividend_source = EXCLUDED.dividend_source, dividend_count = EXCLUDED.dividend_count"
                 ).format(loads=self._qualified(LOADS_TABLE), row=row, chain=self._qualified(self.table.name)),
@@ -233,36 +246,49 @@ class OptionsChainHistoryIV(Source):
 
     # -------------------------------------------------------------- days
 
-    def days_to_compute(self, conn: psycopg.Connection, window: Window) -> List[Tuple[str, date]]:
-        """The (source, date) of the scope's stored chains to (re)compute: all
-        of them with `window.full`, otherwise those of [start, end] not yet
-        computed, computed by another METHOD_VERSION, or reloaded since."""
+    def days_to_compute(self, conn: psycopg.Connection, window: Window) -> List[Tuple[str, date, Tuple[str, ...]]]:
+        """The (source, date, tickers) of the scope's stored chains to
+        (re)compute: all of them with `window.full`, otherwise those of
+        [start, end] with a ticker not yet computed, reloaded since, or
+        computed by another method version.
+
+        The tickers are the source's whole scope, whose ETFs take their curve
+        from the day's ^SPX chain, except when only the method of the
+        European chains changed: the chains, so the curve, are then the same
+        and ^SPX alone is recomputed."""
         if not iv._table_exists(conn, f"{self.table.schema}.{INPUT_LOADS_TABLE}"):
             return []
-        conditions = [sql.SQL("(" + " OR ".join(
-            "(h.source = %s AND h.ticker = ANY(%s))" for _ in SCOPE) + ")")]
-        params: list = [x for source, tickers in SCOPE.items() for x in (source, list(tickers))]
-        if not window.full:
-            conditions.append(sql.SQL("h.date BETWEEN %s AND %s"))
-            params += [window.start or date.min, window.end or date.max]
-        computed = iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}")
-        join = sql.SQL("")
-        if computed and not window.full:
-            join = sql.SQL("LEFT JOIN {} i ON i.source = h.source AND i.ticker = h.ticker AND i.date = h.date").format(
-                self._qualified(LOADS_TABLE))
-            conditions.append(sql.SQL(
-                "(i.ticker IS NULL OR i.input_loaded_at < h.loaded_at OR i.method_version <> %s)"))
-            params.append(iv.METHOD_VERSION)
-        query = sql.SQL("SELECT DISTINCT h.source, h.date FROM {} h {} WHERE {} ORDER BY 2, 1").format(
-            self._qualified(INPUT_LOADS_TABLE), join, sql.SQL(" AND ").join(conditions))
-        return [(s, d) for s, d in conn.execute(query, params).fetchall()]
+        in_scope = " OR ".join("(h.source = %s AND h.ticker = ANY(%s))" for _ in SCOPE)
+        scope_params: list = [x for source, tickers in SCOPE.items() for x in (source, list(tickers))]
+        inputs = self._qualified(INPUT_LOADS_TABLE)
+        if window.full or not iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
+            rows = conn.execute(
+                sql.SQL("SELECT h.source, h.date, FALSE FROM {} h WHERE (" + in_scope + ") "
+                        "AND (%s OR h.date BETWEEN %s AND %s) GROUP BY 1, 2 ORDER BY 2, 1").format(inputs),
+                [*scope_params, window.full, window.start or date.min, window.end or date.max],
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                sql.SQL(
+                    "SELECT source, date, bool_and(european AND NOT new) FROM ("
+                    "SELECT h.source, h.date, h.ticker = ANY(%s) AS european, "
+                    "i.ticker IS NULL OR i.input_loaded_at < h.loaded_at AS new, i.method_version "
+                    "FROM {} h LEFT JOIN {} i ON i.source = h.source AND i.ticker = h.ticker AND i.date = h.date "
+                    "WHERE (" + in_scope + ") AND h.date BETWEEN %s AND %s) t "
+                    "WHERE new OR method_version <> CASE WHEN european THEN %s ELSE %s END "
+                    "GROUP BY 1, 2 ORDER BY 2, 1").format(inputs, self._qualified(LOADS_TABLE)),
+                [list(iv.EUROPEAN_UNDERLYING), *scope_params, window.start or date.min, window.end or date.max,
+                 iv.METHOD_VERSION, iv.AMERICAN_METHOD_VERSION],
+            ).fetchall()
+        return [(source, day, _european(source) if european_only else SCOPE[source])
+                for source, day, european_only in rows]
 
     def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
         with db.connect() as conn:
             days = self.days_to_compute(conn, window)
         workers = workers_from_environment()
         logger.info("%s: %d (source, day) to compute, %d process(es)", self.name, len(days), workers)
-        for source, day, (quotes, pending, loaded, curve_input) in computed(db.dsn, self.table.schema, days, workers):
+        for source, day, _, (quotes, pending, loaded, curve_input) in computed(db.dsn, self.table.schema, days, workers):
             self._pending = (source, pending, loaded, curve_input)
             accepted = int((pending.expiries["status"] == "accepted").sum()) if not pending.expiries.empty else 0
             logger.info(
@@ -300,43 +326,49 @@ def workers_from_environment() -> int:
     return workers
 
 
-def compute_one(dsn: str, schema: str, source: str, day: date):
-    """One (source, day) from the database to its rows: what a worker runs."""
+def _european(source: str) -> Tuple[str, ...]:
+    return tuple(t for t in SCOPE[source] if t in iv.EUROPEAN_UNDERLYING)
+
+
+def compute_one(dsn: str, schema: str, source: str, day: date, tickers: Tuple[str, ...]):
+    """The `tickers` of one (source, day) from the database to their rows: what
+    a worker runs."""
     with psycopg.connect(dsn) as conn:
-        inputs, loaded, curve_input = load_inputs(conn, source, day, schema)
+        inputs, loaded, curve_input = load_inputs(conn, source, day, schema, tickers)
     quotes, pending = iv.compute(inputs)
     return quotes, pending, loaded, curve_input
 
 
-def computed(dsn: str, schema: str, days: List[Tuple[str, date]], workers: int):
-    """(source, day, result) of each of `days`, in their order. With more than
+def computed(dsn: str, schema: str, days: List[Tuple[str, date, Tuple[str, ...]]], workers: int):
+    """(source, day, tickers, result) of each of `days`, in their order. With more than
     one worker, at most twice as many days are in flight as there are
     workers, so memory stays bounded however long the backfill."""
     if workers == 1:
-        for source, day in days:
-            yield source, day, compute_one(dsn, schema, source, day)
+        for item in days:
+            yield (*item, compute_one(dsn, schema, *item))
         return
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
         pending: deque = deque()
         queue = iter(days)
-        for source, day in queue:
-            pending.append((source, day, pool.submit(compute_one, dsn, schema, source, day)))
+        for item in queue:
+            pending.append((item, pool.submit(compute_one, dsn, schema, *item)))
             if len(pending) >= 2 * workers:
                 break
         while pending:
-            source, day, future = pending.popleft()
+            item, future = pending.popleft()
             nxt = next(queue, None)
             if nxt is not None:
-                pending.append((*nxt, pool.submit(compute_one, dsn, schema, *nxt)))
-            yield source, day, future.result()
+                pending.append((nxt, pool.submit(compute_one, dsn, schema, *nxt)))
+            yield (*item, future.result())
 
 
 def load_inputs(conn: psycopg.Connection, source: str, day: date,
-                schema: str = "options") -> Tuple[iv.DayInputs, Dict[str, object], Optional[str]]:
-    """One source's chains of one session in the shape `options_chain_iv.compute`
+                schema: str = "options", tickers: Optional[Sequence[str]] = None,
+                ) -> Tuple[iv.DayInputs, Dict[str, object], Optional[str]]:
+    """One source's chains of one session (its `tickers`, all by default) in the shape `options_chain_iv.compute`
     takes, the `loaded_at` of each ticker's chain_history load, and the source
     whose ^SPX chain the curve is to come from."""
-    tickers = list(SCOPE[source])
+    tickers = list(SCOPE[source] if tickers is None else tickers)
     chain = _history_chain(conn, schema, source, tickers, day)
     loaded = dict(conn.execute(
         sql.SQL("SELECT ticker, loaded_at FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s").format(
@@ -344,7 +376,8 @@ def load_inputs(conn: psycopg.Connection, source: str, day: date,
         (source, tickers, day),
     ).fetchall())
     valuation = iv.valuation_time(day)
-    inputs = iv.DayInputs(day=day, chain=chain, stale=np.zeros(len(chain), dtype=bool), valuation=valuation)
+    inputs = iv.DayInputs(day=day, chain=chain, stale=np.zeros(len(chain), dtype=bool), valuation=valuation,
+                          keep_spot_mismatch=True)
     curve_input: Optional[str] = source
     if chain.empty:
         return inputs, loaded, curve_input

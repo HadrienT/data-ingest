@@ -110,6 +110,12 @@ code is written): on a work branch, or with uncommitted changes, it says so in
 the journal and waits. The rollback covers the code and the images, not the
 data: a table a new source created, or rows it wrote, stay.
 
+A change to the `postgres` service itself (its image, `shm_size`) recreates the
+store's container on that deploy: the data stays in the `pgdata` volume, but
+every open connection is cut, the quant-modeling site's included. The busy
+check only sees Airflow's tasks, not a manual `ingest run` on the host: merge
+such a change when no backfill is running.
+
 By hand — the same thing, from `main`:
 
 ```bash
