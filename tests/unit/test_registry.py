@@ -15,7 +15,8 @@ def test_discovers_the_shipped_sources():
         "rating-default-rates",
         "equity-raw-prices", "equity-dividends", "equity-splits",
         "sp500-membership", "sp500-delistings", "sp500-sectors", "french-factors", "q-factors", "capture-catalogue",
-        "microstructure-bars", "microstructure-costs", "crypto-daily", "bab-factor", "tsmom-factor",
+        "microstructure-bars", "microstructure-costs",
+        "microstructure-calibration", "crypto-daily", "bab-factor", "tsmom-factor",
     } <= names
 
 

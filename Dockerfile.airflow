@@ -1,6 +1,19 @@
 # Airflow, with data_ingest installed into it: DAGs in airflow/dags/ import
 # and call the ingestion code directly (see data_ingest_dags.py), so this
 # image needs the package itself, not just its DAG files.
+# --- The calibration of the recorded order books (microstructure-calibration) --
+# A C++ library with Python bindings, published as source only: built here at
+# one commit, whose sha is written in every row it computes. To move to
+# another version, change the pin and run `ingest run
+# microstructure-calibration --full`, which redoes the days still on disk.
+# Same Debian and Python as the Airflow image below, so that the wheel loads.
+FROM python:3.11-slim-bookworm AS microstructure
+ARG QUANT_MICROSTRUCTURE_COMMIT=a892e0051e72b4a4ffca8e632f65f69078501587
+RUN apt-get update && apt-get install -y --no-install-recommends g++ git \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels \
+    "git+https://github.com/HadrienT/quant-microstructure@${QUANT_MICROSTRUCTURE_COMMIT}"
+
 FROM apache/airflow:3.3.2-python3.11
 
 # Installed against Airflow's own constraints file so data_ingest's deps
@@ -14,3 +27,7 @@ COPY --chown=airflow:root pyproject.toml README.md LICENSE /opt/data-ingest/
 COPY --chown=airflow:root src/ /opt/data-ingest/src/
 RUN pip install --no-cache-dir "/opt/data-ingest" \
     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.3.2/constraints-3.11.txt"
+
+# numpy, its one dependency, is already there.
+COPY --from=microstructure --chown=airflow:root /wheels /opt/wheels
+RUN pip install --no-cache-dir --no-deps /opt/wheels/*.whl

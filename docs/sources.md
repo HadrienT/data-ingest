@@ -37,6 +37,7 @@ consumer needs to know about each one.
 | `capture-catalogue` | `microstructure.capture_files` | upsert | `*/15 * * * *` |
 | `microstructure-bars` | `microstructure.bars_1m` | upsert | `7 * * * *` |
 | `microstructure-costs` | `microstructure.daily_costs` | upsert | `40 0 * * *` |
+| `microstructure-calibration` | `microstructure.daily_calibration` | upsert | `20 1 * * *` |
 | `deribit-files` | `microstructure.deribit_files` | upsert | `*/30 * * * *` |
 | `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
