@@ -137,7 +137,7 @@ or with an empty quantity (`unknown_order`, `empty_order` in the sidecar),
 are about 170 a day, out of 28 million: counted, and left out of the book.
 
 **In Postgres**, computed from the files and never the reverse. The capture
-itself does not touch the database, so it records through an outage; three
+itself does not touch the database, so it records through an outage; four
 scheduled sources read its directory:
 
 - `capture-catalogue`, every 15 minutes, keeps one row per pair and per day in
@@ -155,6 +155,15 @@ scheduled sources read its directory:
   (`measures/spread.hpp`), and the traded amount. Its
   `effective_half_spread_rel` is the proportional cost a backtest of the pair
   declares (data-ingest#21).
+- `microstructure-calibration`, an hour later, replays the same day with the
+  calibration of `quant-microstructure` (its ADR-016) into
+  `microstructure.daily_calibration`: one row per parameter, for the day
+  (`hour` = -1) and for each hour, with a 95 % interval. How the arrival rate
+  of aggressive orders falls with the distance, volatility at several
+  horizons, spread, order flow imbalance, price impact, and what the recording
+  was like. It is what stays of a day once its events are removed. The
+  library is built into the Airflow image at the commit pinned in
+  `Dockerfile.airflow`; a day takes about a minute, one core and 100 MB.
 
 `bars_1m` is a plain table, not a TimescaleDB hypertable. A pair is 1,440 rows
 a day, half a million a year: the primary key `(venue, pair, ts)` serves that
