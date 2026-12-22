@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Rebuild and restart data-ingest's stack: the store, Airflow and the order
-# book capture.
+# Rebuild and restart data-ingest's stack: the store, Airflow, the order book
+# capture and the Deribit recorder.
 #
 #   scripts/deploy.sh           deploy main (pull, build, restart, verify)
 #   scripts/deploy.sh --check   every check, nothing built or restarted
@@ -36,6 +36,7 @@ CHECK_ONLY=0
 STORE=(postgres airflow-postgres)
 AIRFLOW=(airflow-apiserver airflow-scheduler airflow-dag-processor airflow-triggerer)
 CAPTURE=(capture)
+DERIBIT=(deribit)
 
 fail() {
   echo "✗ $*" >&2
@@ -92,6 +93,16 @@ if [[ -d "$capture_dir" ]]; then
     fail "$capture_dir is owned by uid $owner, the capture runs as $capture_uid: set CAPTURE_UID in .env or chown the directory"
 fi
 
+# The Deribit recorder writes there, as the same user.
+deribit_dir="$(env_value DERIBIT_DIR)"
+deribit_dir="${deribit_dir:-./data/deribit}"
+[[ $CHECK_ONLY -eq 1 ]] || mkdir -p "$deribit_dir"
+if [[ -d "$deribit_dir" ]]; then
+  owner="$(stat -c %u "$deribit_dir")"
+  [[ "$owner" == "$capture_uid" ]] ||
+    fail "$deribit_dir is owned by uid $owner, the Deribit recorder runs as $capture_uid: chown the directory"
+fi
+
 COMMIT_SHA="$(git rev-parse --short HEAD)"
 if [[ $CHECK_ONLY -eq 1 ]]; then
   echo "✓ ready to deploy $COMMIT_SHA (--check: nothing built or restarted)"
@@ -101,7 +112,7 @@ fi
 # ── Build and restart ────────────────────────────────────────────────────────
 echo "→ deploying $COMMIT_SHA"
 docker compose build
-docker compose up -d "${STORE[@]}" airflow-init "${AIRFLOW[@]}" "${CAPTURE[@]}"
+docker compose up -d "${STORE[@]}" airflow-init "${AIRFLOW[@]}" "${CAPTURE[@]}" "${DERIBIT[@]}"
 
 # ── Health gate ──────────────────────────────────────────────────────────────
 echo -n "→ waiting for Airflow to be healthy "
@@ -155,6 +166,11 @@ id="$(docker compose ps -q "${CAPTURE[@]}")"
 [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == "true" ]] ||
   fail "the capture is not running: docker compose logs --tail 30 capture"
 echo "→ capture running, writing to $capture_dir"
+
+id="$(docker compose ps -q "${DERIBIT[@]}")"
+[[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == "true" ]] ||
+  fail "the Deribit recorder is not running: docker compose logs --tail 30 deribit"
+echo "→ Deribit recorder running, writing to $deribit_dir"
 
 docker image prune -f >/dev/null
 # What runs now, for scripts/auto-deploy.sh: HEAD alone does not say it.

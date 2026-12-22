@@ -21,7 +21,8 @@ from datetime import date
 from pathlib import Path
 from typing import List, Optional
 
-from .config import CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, LOG_LEVEL, dsn
+from .config import (CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, DERIBIT_BOARDS_MAX_GB, DERIBIT_DIR,
+                     DERIBIT_TRADES_MAX_GB, LOG_LEVEL, dsn)
 from .core.database import Database
 from .core.runner import routine_window, run_order, run_source
 from .core.source import Window
@@ -175,6 +176,20 @@ def cmd_capture_verify(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_deribit_record(args: argparse.Namespace) -> int:
+    from .deribit.service import run
+
+    async def until_stopped() -> None:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+        await run(Path(args.dir), int(args.boards_max_gb * 1e9), int(args.trades_max_gb * 1e9), args.port)
+
+    try:
+        asyncio.run(until_stopped())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        logger.info("Deribit recorder stopped")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ingest", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -210,6 +225,17 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser("capture-verify", help="replay recorded day files and report their quality")
     check.add_argument("file", nargs="+", help="event files (.qmev or .qmev.xz)")
     check.set_defaults(func=cmd_capture_verify)
+
+    deribit = sub.add_parser("deribit-record", help="record Deribit's bitcoin option boards and trades until stopped")
+    deribit.add_argument("--dir", default=str(DERIBIT_DIR), help="where the files go (default: DERIBIT_DIR)")
+    deribit.add_argument("--boards-max-gb", type=float, default=DERIBIT_BOARDS_MAX_GB, metavar="GB",
+                         help="size of the boards above which the oldest days are removed; 0 keeps everything "
+                              "(default: DERIBIT_BOARDS_MAX_GB, 5)")
+    deribit.add_argument("--trades-max-gb", type=float, default=DERIBIT_TRADES_MAX_GB, metavar="GB",
+                         help="size of the trades above which their download stops; 0: no limit "
+                              "(default: DERIBIT_TRADES_MAX_GB, 2)")
+    deribit.add_argument("--port", type=int, default=8080, help="port of the health page (default: 8080)")
+    deribit.set_defaults(func=cmd_deribit_record)
     return parser
 
 
