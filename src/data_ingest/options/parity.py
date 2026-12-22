@@ -18,6 +18,11 @@ Two checks follow:
 - the bid/ask parity bounds, bid_C - ask_P <= DF (F - K) <= ask_C - bid_P
   (Madan et al. 2019), for every pair;
 - the residuals' robust dispersion, the expiry's quality.
+
+A pair's own check is in units of its half-spread, the half-width of its
+bid/ask parity band (`outliers`): the same distance from the line is a
+broken pair near the money, where the band is a point wide, and nothing at
+all on a deep in-the-money leg quoted 24 points wide (#114).
 """
 
 from __future__ import annotations
@@ -34,9 +39,16 @@ PARITY_BAND = 0.10
 MIN_PAIRS = 5
 #: Huber's threshold, in robust standard deviations of the residuals.
 HUBER_K = 1.345
-#: A pair whose residual exceeds this many robust standard deviations, or
-#: that breaks the bid/ask bounds, is a parity outlier.
+#: A pair is a parity outlier when it breaks the bid/ask bounds, or when its
+#: residual, in its own half-spreads, exceeds both OUTLIER_SIGMAS times the
+#: expiry's usual one and OUTLIER_MIN_HALF_SPREADS.
 OUTLIER_SIGMAS = 4.0
+#: Where both legs have the same spread, 0.5 is a mid wrong by one half-spread
+#: of its leg. Without this floor, an expiry whose pairs all lie within a
+#: few hundredths of their band has a tiny usual residual, and strikes well
+#: inside their quotes are flagged: more of them near the money than by the
+#: rule this one replaces (docs/sources.md, "Parity outliers").
+OUTLIER_MIN_HALF_SPREADS = 0.5
 #: The plausible range of a discount factor: outside it, the fit is wrong.
 DISCOUNT_RANGE = (0.5, 1.02)
 
@@ -84,6 +96,20 @@ def first_forward(both: pd.DataFrame) -> float:
 def _robust_sigma(residuals: np.ndarray) -> float:
     mad = np.median(np.abs(residuals - np.median(residuals)))
     return 1.4826 * mad
+
+
+def outliers(residuals: np.ndarray, half_spreads: np.ndarray) -> np.ndarray:
+    """Which pairs break the parity line, from their distance to it and the
+    half-widths of their bid/ask parity bands (half the sum of the two legs'
+    spreads).
+
+    The distance is to the line itself, not to the median residual: the
+    in-the-money wings can be the majority and all sit off the line on one
+    side, and the median is then theirs (#114). A distance above one
+    half-spread is a violation of the bid/ask bounds."""
+    distance = np.abs(residuals) / np.maximum(half_spreads, 1e-12)
+    usual = 1.4826 * np.median(distance)
+    return (distance > 1.0) | (distance > max(OUTLIER_SIGMAS * usual, OUTLIER_MIN_HALF_SPREADS))
 
 
 def _huber(design: np.ndarray, y: np.ndarray, weights: np.ndarray, iterations: int = 50):
@@ -163,7 +189,7 @@ def fit(chain: pd.DataFrame, discount: Optional[float] = None) -> Optional[Parit
     fitted = discount * (forward - x)
     outside = (fitted < lower) | (fitted > upper)
     dispersion = _robust_sigma(residuals)
-    far = np.abs(residuals - np.median(residuals)) > OUTLIER_SIGMAS * max(dispersion, 1e-12)
+    far = outliers(residuals, (upper - lower) / 2.0)
     half_band = float(np.median((upper - lower) / 2.0))
 
     return ParityFit(

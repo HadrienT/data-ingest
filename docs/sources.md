@@ -231,7 +231,7 @@ being waited for: SOFR for a day is published the next morning.
 - A routine run looks back five days, catching up from the last computed
   day after a gap. It recomputes the days whose snapshot changed since they
   were computed (`chain_snapshot_loads.loaded_at`), that were computed by
-  another `METHOD_VERSION`, or that were discounted with FRED and whose
+  another method version, or that were discounted with FRED and whose
   session's index chains have reached `options.chain_history` since.
 - `ingest run options-chain-iv --full` recomputes every stored day, whatever
   its state. It is the deliberate command after a method change, from the
@@ -402,7 +402,7 @@ flagged `expiry_rejected`) when:
 | European | `parity_bounds`: over half the pairs outside the bid/ask parity bounds |
 | European | `wide_parity_band`: the median bid/ask half-band is above 2 % of the forward, so the quotes do not say where the forward is (#85); no node of the discount curve either. In December 2026 that is ^SPX 2030-12 and 2031-12 (3.8 to 7.6 %); every other index expiry was at 1.1 % or less. American expiries are not concerned: their forward comes from carry |
 | European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
-| European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54) |
+| European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54). The history keeps such a session and flags it instead (bit 1024, #113) |
 | European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from its session's chains in `options.chain_history`, or from FRED (#54) |
 | American | `parity_dispersion`: the de-Americanized parity forwards near the money spread wider than their half-band |
 | American | `no_spot`: no close for the session; no quote rows |
@@ -415,15 +415,71 @@ flagged `expiry_rejected`) when:
 | 2 | `wide_spread` | (ask − bid) / mid above 50 % |
 | 4 | `below_two_ticks` | mid under two ticks (SPX: 0.05/0.10; XSP, SPY, QQQ, IWM: 0.01; other equities: 0.01/0.05) |
 | 8 | `stale` | same bid and ask as the previous snapshot, no trade since its session closed |
-| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`) or a residual beyond 4 robust σ |
+| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`) or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
 | 32 | `expiry_rejected` | see above |
 | 64 | `iv_failed` | no implied vol: no mid, or a price outside Black's range |
 | 128 | `not_otm` | the ITM side, kept near the forward for the call/put diagnostic only |
 | 256 | `short_maturity` | under 7 days |
 | 512 | `rate_fallback` | DF from FRED, not from the session's European parity |
+| 1024 | `spot_mismatch` | history only: the chain is of another moment than the stored close (#113, see `options-chain-history-iv`) |
 
 A bit never changes meaning; new ones are added. The thresholds are starting
 values, to be fixed by WP 31's literature review (lot L0).
+
+**Which quotes to use.** `flags = 0` is not "a usable quote": bits 512 and
+1024 describe the session, not the quote, and are set on every quote of some
+sessions whose expiries are accepted (`rate_fallback` on ^SPX's 2010-05-06 and
+2020-03-16, `spot_mismatch` on 2011-08-04 and 2025-04-02). A filter on
+`flags = 0` drops them whole, and they are mostly violent sessions. The
+recommended filter excludes the bits that say something of the quote:
+
+```sql
+-- no_bid 1, wide_spread 2, below_two_ticks 4, parity_outlier 16,
+-- expiry_rejected 32, iv_failed 64, not_otm 128
+WHERE flags & 247 = 0
+-- add 256 (short_maturity) to leave out expiries under 7 days: & 503
+```
+
+`stale` (8) is never set in the history; in the snapshot it is for the
+consumer to weigh. With `rate_fallback`, DF is FRED's; with `spot_mismatch`,
+the stored close is not the chain's underlying (below).
+
+**Parity outliers (#114, version 7).** A European pair is one when its
+residual from the fitted line, |C − P − DF (F − K)|, exceeds
+
+- its half-spread, half the sum of the two legs' spreads: the bid/ask parity
+  bounds; or
+- both half of its half-spread and four times the expiry's usual residual
+  (1.4826 × the median), all in units of each pair's own half-spread.
+
+Near the money, where the two legs' spreads are alike, half of the pair's
+half-spread is a mid wrong by one half-spread of its leg. Until version 6 the
+residual was in points and measured from the median residual: some evenings
+the wide in-the-money wings are the majority, all off the line on one side,
+and the strikes near the money were the ones flagged. The line itself is
+unchanged: forwards, discounts, vols and rejections are those of version 6.
+
+Measured on every pair of the accepted ^SPX expiries of the history (2010 to
+2026, 11.4 M pairs within 10 % of the money). "Bad" is a judge independent of
+the parity: the OTM mid is more than its own half-spread off the smile of its
+neighbours.
+
+| | Version 6 | bounds only | 4σ in half-spreads, no floor | Version 7 |
+|---|---|---|---|---|
+| pairs flagged, \|ln K/F\| < 2 % | 5.1 % | 1.7 % | 5.3 % | 2.8 % |
+| pairs flagged, 5 to 10 % | 6.5 % | 0.6 % | 2.3 % | 1.0 % |
+| bad quotes flagged, < 2 % | 27 % | 25 % | 30 % | 29 % |
+| flagged quotes that are bad, < 2 % | 9 % | 26 % | 10 % | 18 % |
+| bad quotes flagged, 2 to 10 % | 13 % | 9 % | 11 % | 10 % |
+| expiry-days of 7 to 100 days with over half of the < 2 % strikes flagged | 1,271 | 224 | 637 | 285 |
+
+The bit is a check of the *pair*. In the wings the in-the-money leg is wide
+and hides an error of the OTM one: it finds few bad OTM quotes there, before
+and after, and is no substitute for a check of the smile.
+What is left near the money is mostly OptionsDX in 2019-2023, whose call and
+put mids disagree there; on 0.24 % of the expiry-days the whole neighbourhood
+of the money is off the line by more than half a half-spread, a few basis
+points of forward.
 
 **Tables.**
 - `options.chain_iv`: one row per kept quote and day, keyed like the chain:
@@ -444,7 +500,9 @@ values, to be fixed by WP 31's literature review (lot L0).
   written in the same transaction as the quotes. It holds:
   - `row_count` and `checksum`, the md5 of the rows as text, ordered like
     the chain's, with the settings of `chain_snapshot_loads`;
-  - `method_version`;
+  - `method_version`: that of the last change to the ticker's kind of chain,
+    European or American (an ETF's rows stay at 6 while version 7 changed
+    only the European chains);
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates;
@@ -851,11 +909,33 @@ source has them (`SCOPE`). Differences from the snapshot:
   (`prices.sp500_daily` is adjusted for the dividends paid since);
 - `ttm` is counted from the 16:00 close whatever the source's quote time;
 - OptionsDX's `SPX/SPXW` expiries are rejected as `unknown_root`;
-- the `stale` bit is never set.
+- the `stale` bit is never set;
+- **a session that fails the `spot_mismatch` check is kept** (#113), every
+  ^SPX quote flagged 1024, its expiries accepted or rejected on their own
+  parity.
 
-Manual: `ingest run options-chain-history-iv --start A --end B` computes the
+**Sessions of another moment than the close.** On 27 `(source, session)`
+of ^SPX, 10 of OptionsDX and 17 of ThetaData, the chain puts the index 50 to
+234 bp from the stored 16:00 close: ThetaData's report is of 17:15 New York,
+after the earnings and the headlines (2025-04-02, −234 bp, the tariffs). None
+of the gaps is the session's return with its sign changed, which a chain of the
+previous day would give. They are mostly violent sessions, so dropping them,
+as version 6 did, biased any study of crises. The forwards and the vols are
+the chain's own and do not use the close; **a delta or a P&L that mixes them
+with the close does**. `chain_history_iv_loads.spot_gap_bp` holds the gap of
+every ^SPX session, the median of ln(F·DF/S) over the accepted expiries up to
+30 days: the index at the chain's moment is S·exp(gap / 10⁴) (less a few
+basis points of dividends, the usual gap being −4 to −8 bp). Expiries
+of these sessions are `accepted` in `chain_history_iv_expiries`: a consumer
+that wants the close to be the chain's filters on `spot_gap_bp`.
+
+Manual: `ingest run options-chain-history-iv --since A --until B` computes the
 days of the window not yet computed, reloaded since, or of another method
-version, so a stopped backfill resumes; `--full` recomputes everything. On
+version, so a stopped backfill resumes; `--full` recomputes everything and
+`--dry-run` lists the days without computing them. When only the European
+method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
+its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
+after each, and the table reuses the space instead of growing by its size. On
 the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
 55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
 computes n days at once in worker processes (one by default), with the same

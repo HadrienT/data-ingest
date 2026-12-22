@@ -84,6 +84,11 @@ services:
     image: postgres:16
     container_name: data-ingest-postgres
     restart: unless-stopped
+    # Parallel queries exchange their rows through /dev/shm. Docker's default
+    # of 64 MB fills up when a few run at once, and they then fail with "could
+    # not resize shared memory segment ... No space left on device" (#115).
+    # A ceiling, not a reservation: only what queries use is allocated.
+    shm_size: 1gb
     environment:
       POSTGRES_DB: ${PGDATABASE:-dataingest}
       POSTGRES_USER: ${PGUSER:-dataingest}

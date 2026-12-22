@@ -125,6 +125,19 @@ class Source(ABC):
         """
         yield self.fetch(window)
 
+    def plan(self, db: "Database", window: Window) -> str:
+        """What a run over `window` would compute, read without writing:
+        `ingest run --dry-run`. Only a source that computes stored days can
+        say it (`days_to_compute`); a fetch from upstream cannot."""
+        days_to_compute = getattr(self, "days_to_compute", None)
+        if days_to_compute is None:
+            raise ValueError(f"{self.name} fetches from upstream: it has no dry run")
+        with db.connect() as conn:
+            days = days_to_compute(conn, window)
+        lines = [f"{self.name}: {len(days)} day(s) to compute over {window}"]
+        lines += ["  " + " ".join(map(str, day)) if isinstance(day, tuple) else f"  {day}" for day in days]
+        return "\n".join(lines)
+
     def ensure_companions(self, conn: "psycopg.Connection") -> None:
         """Create the tables this source maintains next to its own.
 
