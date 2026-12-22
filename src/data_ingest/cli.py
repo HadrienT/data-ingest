@@ -69,10 +69,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.full:
             window = Window.everything()
         elif args.since:
-            window = Window(start=date.fromisoformat(args.since), end=date.today())
+            window = Window(start=date.fromisoformat(args.since),
+                            end=date.fromisoformat(args.until) if args.until else date.today())
         else:
             window = routine_window(db, source)
         try:
+            if args.dry_run:
+                print(source.plan(db, window))
+                continue
             run_source(db, source, window)
         except Exception:
             # With --all, one broken upstream must not stop the others.
@@ -188,7 +192,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("source", nargs="*", help="source names; omit with --all")
     run.add_argument("--all", action="store_true", help="run every scheduled source (not the manual ones)")
     run.add_argument("--full", action="store_true", help="fetch the entire history")
-    run.add_argument("--since", metavar="YYYY-MM-DD", help="fetch from this date to today")
+    run.add_argument("--since", metavar="YYYY-MM-DD", help="fetch from this date to today, or to --until")
+    run.add_argument("--until", metavar="YYYY-MM-DD", help="with --since, the last date to fetch (included)")
+    run.add_argument("--dry-run", action="store_true",
+                     help="say what a computed source would recompute, and write nothing")
     run.set_defaults(func=cmd_run)
 
     sub.add_parser("status", help="show what is stored").set_defaults(func=cmd_status)
@@ -222,6 +229,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("name at least one source, or pass --all")
     if args.command == "run" and args.full and args.since:
         parser.error("--full and --since are mutually exclusive")
+    if args.command == "run" and args.until and not args.since:
+        parser.error("--until needs --since")
 
     return args.func(args)
 

@@ -73,7 +73,8 @@ A European ticker is checked against the stored index close: the median
 of ln(F DF / S) over its accepted expiries up to 30 days, where F DF is the
 spot less a few basis points of dividends, must stay within 50 bp of zero
 (`SPOT_CHECK_BP`). A chain that fails is of another moment than the close:
-every expiry is rejected (`spot_mismatch`) and the ticker is unusable.
+every expiry is rejected (`spot_mismatch`) and the ticker is unusable. The
+history keeps such a chain and flags it (`DayInputs.keep_spot_mismatch`, #113).
 
 **Holidays** (#54). A snapshot dated a day that is not an NYSE session holds
 the previous session's quotes for the ETFs and stocks, but not for the
@@ -90,7 +91,7 @@ York on the expiry date for the AM-settled SPX root, 16:00 for every other.
 
 Runs and backfill: a routine run recomputes the days of its window whose
 snapshot changed since they were computed, that were computed by another
-`METHOD_VERSION`, or whose curve came from FRED and whose session's index
+method version (`method_version`), or whose curve came from FRED and whose session's index
 chains have been loaded into `options.chain_history` since. `ingest run options-chain-iv --full` recomputes every
 stored day, whatever its state: the deliberate command after a method change.
 
@@ -122,7 +123,13 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
-METHOD_VERSION = 6
+#: Version 7 (#114) changed the parity outliers of the European chains.
+METHOD_VERSION = 7
+#: The last version that changed a number of an American ticker. Their rows
+#: carry it, so a change of the European chains alone does not send the ETFs'
+#: history, hours of trees, through a recomputation that gives the same rows.
+#: A change that alters an American number sets it to METHOD_VERSION.
+AMERICAN_METHOD_VERSION = 6
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -195,6 +202,11 @@ _NYSE = market_calendars.get_calendar("NYSE")
 _SECONDS_PER_YEAR = 365.0 * 86400.0
 
 
+def method_version(ticker: str) -> int:
+    """The version of the method a ticker's rows are computed by."""
+    return METHOD_VERSION if ticker in EUROPEAN_UNDERLYING else AMERICAN_METHOD_VERSION
+
+
 class Flag(enum.IntFlag):
     """Bits of `options.chain_iv.flags`. Part of the contract in
     docs/sources.md: a bit's meaning never changes, new ones are added."""
@@ -203,12 +215,13 @@ class Flag(enum.IntFlag):
     WIDE_SPREAD = 2        # (ask - bid) / mid above WIDE_SPREAD
     BELOW_TWO_TICKS = 4    # mid under two ticks of its product
     STALE = 8              # same bid and ask as the previous snapshot, no trade since
-    PARITY_OUTLIER = 16    # its strike's pair breaks parity (bounds, or a far residual)
+    PARITY_OUTLIER = 16    # its strike's pair breaks parity (parity.outliers; American: the bounds)
     EXPIRY_REJECTED = 32   # its expiry failed the parity checks (chain_iv_expiries says why)
     IV_FAILED = 64         # no implied vol: price outside Black's range, or no mid
     NOT_OTM = 128          # the ITM side, kept within BOTH_SIDES_BAND for the diagnostic only
     SHORT_MATURITY = 256   # under SHORT_MATURITY
     RATE_FALLBACK = 512    # DF from the FRED fallback, not from the session's European parity
+    SPOT_MISMATCH = 1024   # history only: the chain is of another moment than the stored close (#113)
 
 
 EXPIRIES_TABLE = "chain_iv_expiries"
@@ -440,7 +453,7 @@ class OptionsChainIV(Source):
     def days_to_compute(self, conn: psycopg.Connection, window: Window) -> List[date]:
         """The stored snapshot days of the window to (re)compute: all of
         them with `window.full`, otherwise those not yet computed, computed
-        before their snapshot last changed, or by another METHOD_VERSION, or
+        before their snapshot last changed, or by another method version, or
         on FRED's rates before their session's index chains were loaded."""
         if not _table_exists(conn, f"{self.table.schema}.{SNAPSHOT_REGISTRY}"):
             return []
@@ -451,8 +464,10 @@ class OptionsChainIV(Source):
         computed = _table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}")
         if computed and not window.full:
             conditions.append(sql.SQL(
-                "(i.ticker IS NULL OR i.loaded_at < s.loaded_at OR i.method_version <> %(version)s)"
+                "(i.ticker IS NULL OR i.loaded_at < s.loaded_at OR i.method_version <> "
+                "CASE WHEN s.ticker = ANY(%(european)s) THEN %(version)s ELSE %(american_version)s END)"
             ))
+            params.update(european=list(EUROPEAN_UNDERLYING), american_version=AMERICAN_METHOD_VERSION)
         join = sql.SQL("LEFT JOIN {} i ON i.ticker = s.ticker AND i.date = s.date").format(
             self._qualified(LOADS_TABLE)
         ) if computed else sql.SQL("")
@@ -667,7 +682,7 @@ def quote_rows(group: pd.DataFrame, exp: _Expiry, stale: np.ndarray, band: float
         "log_moneyness": log_moneyness,
         "vega": vega,
         "flags": flags,
-        "method_version": METHOD_VERSION,
+        "method_version": method_version(group["ticker"].iloc[0]),
     })
 
 
@@ -937,7 +952,8 @@ def spot_gap_bp(rows: List[dict]) -> Optional[float]:
 
 def _expiry_row(day, ticker, expiry, root, exercise, **values) -> dict:
     row = {c.name: None for c in EXPIRY_COLUMNS}
-    row.update(date=day, ticker=ticker, expiry=expiry, root=root, exercise=exercise, method_version=METHOD_VERSION)
+    row.update(date=day, ticker=ticker, expiry=expiry, root=root, exercise=exercise,
+               method_version=method_version(ticker))
     row.update(values)
     return row
 
@@ -967,6 +983,13 @@ class DayInputs:
     #: the curve when the snapshot's own give none (#93). Empty until they are
     #: loaded, the next morning.
     index_history: pd.DataFrame = field(default_factory=pd.DataFrame)
+    #: What a European chain of another moment than the stored close becomes:
+    #: rejected (the snapshot: a late capture, #54), or kept with every quote
+    #: flagged SPOT_MISMATCH (the history: the index moved between the close
+    #: and the source's report, and dropping the session would drop the
+    #: violent ones, #113). Its vols rest on the chain's own forward, not on
+    #: the close.
+    keep_spot_mismatch: bool = False
 
     @property
     def session(self) -> date:
@@ -1145,9 +1168,17 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             n_pairs=fitted.n_pairs, n_bound_violations=fitted.bound_violations, n_quotes=len(rows),
             status="rejected" if reason else "accepted", rejection_reason=reason, **base,
         )))
+    spot_gaps: Dict[str, Optional[float]] = {}
     for ticker, results in european_rows.items():
-        gap = spot_gap_bp([row for _, row in results])
-        if gap is not None and abs(gap) > SPOT_CHECK_BP:
+        gap = spot_gaps[ticker] = spot_gap_bp([row for _, row in results])
+        mismatch = gap is not None and abs(gap) > SPOT_CHECK_BP
+        if mismatch and inputs.keep_spot_mismatch:
+            logger.warning("options-chain-iv %s: %s's parity forwards are %+.0f bp from the stored close "
+                           "(limit %.0f): kept, flagged spot_mismatch", day, ticker, gap, SPOT_CHECK_BP)
+            for rows, _ in results:
+                if not rows.empty:
+                    rows["flags"] |= int(Flag.SPOT_MISMATCH)
+        elif mismatch:
             # The chain is not of the stored close's moment: no quote is kept,
             # so the ticker is unusable that day, an error.
             logger.error("options-chain-iv %s: %s's parity forwards are %+.0f bp from the stored close "
@@ -1222,10 +1253,12 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         )
     loads = [
         {
-            "ticker": ticker, "date": day, "method_version": METHOD_VERSION, "valuation_time": valuation.to_pydatetime(),
+            "ticker": ticker, "date": day, "method_version": method_version(ticker),
+            "valuation_time": valuation.to_pydatetime(),
             "curve_source": curve.source, "curve_date": curve.as_of,
             "spot_date": session if (EUROPEAN_UNDERLYING.get(ticker, (ticker,))[0] in closes) else None,
             "dividend_date": dividend_dates.get(ticker),
+            "spot_gap_bp": spot_gaps.get(ticker),
             "dividend_source": None if ticker in EUROPEAN_UNDERLYING else dividend_source(ticker, inputs),
             "dividend_count": None if ticker in EUROPEAN_UNDERLYING else int((dividends["ticker"] == ticker).sum()),
         }
@@ -1249,7 +1282,7 @@ def _dividend_rows(inputs: DayInputs, expiries: pd.DataFrame, tickers: List[str]
         for d in dividend_schedule(inputs.dividends[ticker], inputs.session, last):
             rows.append({"date": inputs.day, "ticker": ticker, "ex_date": d.ex_date, "amount": d.amount,
                          "projected": d.projected, "ttm": dividend_time(inputs.valuation, d.ex_date),
-                         "method_version": METHOD_VERSION})
+                         "method_version": method_version(ticker)})
     return pd.DataFrame(rows, columns=[c.name for c in DIVIDEND_COLUMNS])
 
 
