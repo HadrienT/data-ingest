@@ -11,7 +11,7 @@ import pytest
 from synthetic_options import DAY, SPOT, SPY_DIVIDENDS, SPY_SPOT, spx_chain, spy_chain
 
 from data_ingest.config import dsn
-from data_ingest.core.database import Database
+from data_ingest.core.database import Database, read_only
 from data_ingest.core.runner import run_source
 from data_ingest.core.source import Window
 from data_ingest.sources import options_chain_iv as iv
@@ -103,6 +103,7 @@ def test_a_routine_run_recomputes_only_the_days_that_changed(db, clean):
     with db.connect() as conn:
         assert source.days_to_compute(conn, window) == [DAY]
         assert source.days_to_compute(conn, Window.everything()) == [other, DAY]
+    assert f"1 day(s) to compute over {window}\n  {DAY}" in source.plan(Database(read_only(db.dsn)), window)
 
     run_source(db, source, window)
     after = _loads(db)

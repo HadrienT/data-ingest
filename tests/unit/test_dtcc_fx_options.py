@@ -141,7 +141,7 @@ def test_each_asset_class_has_its_own_file(monkeypatch):
     urls = []
 
     class Reply:
-        status_code = 403
+        status_code, content = 403, b""
 
     monkeypatch.setattr(dtcc.requests, "get", lambda url, **_: urls.append(url) or Reply())
     dtcc.download_day.cache_clear()

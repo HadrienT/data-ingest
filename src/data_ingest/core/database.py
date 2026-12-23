@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from contextlib import contextmanager
 from typing import Callable, Iterator, Optional, Sequence
 
 import pandas as pd
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from .spec import Column, TableSpec, WriteMode
 
@@ -24,6 +26,15 @@ AfterWrite = Callable[[psycopg.Cursor, pd.DataFrame], None]
 
 #: Added by the engine to versioned tables. Sources never declare it.
 OBSERVED_AT = Column("observed_at", "TIMESTAMPTZ", nullable=False)
+
+
+def read_only(dsn: str) -> str:
+    """`dsn` with sessions in which Postgres itself refuses to write: what a
+    dry run connects with, so that "writes nothing" does not rest on the code
+    that runs. In the connection string rather than set after connecting, so
+    that it also holds for a process that opens its own (`Database.dsn`)."""
+    options = conninfo_to_dict(dsn).get("options") or os.getenv("PGOPTIONS") or ""
+    return make_conninfo(dsn, options=f"{options} -c default_transaction_read_only=on".strip())
 
 
 class Database:
