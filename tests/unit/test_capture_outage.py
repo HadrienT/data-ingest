@@ -18,7 +18,7 @@ import pytest
 from data_ingest import cli
 from data_ingest.capture import service
 from data_ingest.capture.bitstamp import Instrument, Snapshot
-from data_ingest.capture.events import RECORD, Side
+from data_ingest.capture.events import RECORD, EventType, Side
 from data_ingest.capture.files import events_file, record_chunks
 from data_ingest.capture.health import CHECKS, MOST_LOST, SILENT, health
 from data_ingest.capture.outage import SECOND, Outage, day_start
@@ -174,6 +174,31 @@ def test_blocks_of_records_count_like_single_events(tmp_path):
         outage.replay(records[i:i + step] for i in range(0, len(records), step))
         assert outage.until(outage.last_ts) == (1 + 3 + 4 + 5 + 6) * SECOND
         assert outage.last_ts == station.recorder.writer.outage.last_ts
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 4, 100])
+def test_a_time_that_goes_back_does_not_count_twice(size):
+    # The exchange's times are not in order, nor is a fresh book always dated after the last event.
+    events = [("00:00:02", True), ("00:00:09", False), ("00:00:05", False), ("00:00:07", True), ("00:00:08", False),
+              ("00:00:20", True), ("00:00:30", False), ("00:00:25", False)]
+    one_by_one, in_blocks = Outage(date(2026, 10, 11)), Outage(date(2026, 10, 11))
+    for text, clear in events:
+        one_by_one.event(ns(text), clear)
+    records = [RECORD.pack(ns(text), 0, n, 1, 1, 1, EventType.CLEAR if clear else EventType.ADD, 0)
+               for n, (text, clear) in enumerate(events, 1)]
+    in_blocks.replay(b"".join(records[n:n + size]) for n in range(0, len(records), size))
+    for outage in (one_by_one, in_blocks):
+        assert outage.describe(ns("00:00:31")) == {
+            "last_ts": ns("00:00:30"), "seconds_without_data": 2 + 11 + 1, "counted_to": ns("00:00:31")}
+    late = Outage(date(2026, 10, 11))
+    late.event(ns("00:00:03"), True)
+    late.event(ns("00:00:01"), True)
+    assert late.last_ts == ns("00:00:03")
+
+
+def test_a_day_that_has_not_begun_lacks_nothing():
+    assert Outage(date(2026, 10, 11)).describe(ns("23:59:00", day=10)) == {
+        "last_ts": None, "seconds_without_data": 0, "counted_to": ns("00:00:00")}
 
 
 # ── restarts ─────────────────────────────────────────────────────────────────
@@ -769,6 +794,14 @@ def test_a_full_disk_when_the_last_day_was_not_closed_does_not_stop_the_service(
     assert sidecar(tmp_path, 9)["closed"] and sidecar(tmp_path, 10)["closed"]
 
 
+def test_a_day_that_cannot_be_settled_does_not_keep_the_next_ones_from_it(tmp_path, monkeypatch):
+    stopped(tmp_path, "10:00:00")
+    refuse(monkeypatch, "-11.qmev", PermissionError(13, "Permission denied"))
+    settle(tmp_path, BTCUSD, date(2026, 10, 14))
+    assert not sidecar(tmp_path)["closed"]
+    assert [sidecar(tmp_path, day)["seconds_without_data"] for day in (12, 13)] == [86_400, 86_400]
+
+
 def test_a_read_error_in_the_file_of_the_day_leaves_its_count_unknown(tmp_path, monkeypatch, capsys):
     stopped(tmp_path, "10:00:00")
     read = DayWriter.read_earlier
@@ -812,14 +845,13 @@ def test_the_recording_does_not_wait_for_what_measures(tmp_path, monkeypatch):
         return bool(recorded) and day["seconds_without_data"] is not None and sidecar(tmp_path, 10)["closed"]
 
     before = sidecar(tmp_path)["events"]
-    feed = Feed(tmp_path, monkeypatch, "11:00:00")
-    feed.record(until, port=1)
+    _, last = Feed(tmp_path, monkeypatch, "11:00:00").record(until, port=1)
     # Recorded meanwhile, the count being unknown until the file was gone over.
     assert recorded[0]["events"] > before and recorded[0]["seconds_without_data"] is None
-    assert verify(path_of(tmp_path, 11, ".qmev"))["outage"]["last_ts"] == sidecar(tmp_path)["last_ts"]
-    monkeypatch.undo()
-    start(tmp_path, feed.now).close(feed.now)
-    assert sidecar(tmp_path)["seconds_without_data"] == pytest.approx(11 * 3600, abs=60)
+    whole = Outage(date(2026, 10, 11))
+    whole.replay(record_chunks(path_of(tmp_path, 11, ".qmev")))
+    assert whole.describe(last["counted_to"]) == {
+        name: last[name] for name in ("last_ts", "seconds_without_data", "counted_to")}
 
 
 def test_a_day_that_ends_before_its_file_was_gone_over_gets_its_count(tmp_path):
@@ -887,5 +919,6 @@ def test_the_service_serves_the_page_of_its_pairs(tmp_path, monkeypatch):
     assert (seen["names"], seen["port"]) == (CHECKS, 8080)
     assert seen["state"]["feed"] == (False, "btcusd: no event recorded")
     seen.clear()
-    feed.record(lambda day: True)
+    before = sidecar(tmp_path)["events"]
+    feed.record(lambda day: day["events"] > before + 100)
     assert seen == {}
