@@ -120,6 +120,10 @@ def test_settlement_days(session, expiry, extra):
     assert list(got) == [extra]
 
 
+FRED = pd.DataFrame({"series_id": "SOFR", "date": pd.bdate_range("2023-12-01", "2025-01-31"),
+                     "value": 36000.0 * np.expm1(0.05 / 365.0)})
+
+
 def expiries(lag, spread=0.004, slope=0.0, shared=0.0, sessions=160, seed=0, own=1.0):
     """The rows of `prepare` for sessions whose zero rate is the overnight rate
     plus `spread` plus `slope` T, counted from payment to payment (`lag`) or
@@ -142,9 +146,7 @@ def expiries(lag, spread=0.004, slope=0.0, shared=0.0, sessions=160, seed=0, own
     f["free_discount_se"], f["discount_source"] = 1e-4 * f["free_discount"], "parity"
     f["parity_dispersion"], f["parity_half_band"], f["forward"], f["discount"] = 0.2, 2.0, FORWARD, f["free_discount"]
     f["implied_rate"] = f["y"] / 1e4 / f["ttm"]
-    fred = pd.DataFrame({"series_id": "SOFR", "date": pd.bdate_range("2023-12-01", "2025-01-31"),
-                         "value": 36000.0 * np.expm1(0.05 / 365.0)})
-    return study.prepare(f.drop(columns=["y", "off", "paid"]), fred)
+    return study.prepare(f.drop(columns=["y", "off", "paid"]), FRED)
 
 
 @pytest.mark.parametrize("lag, coefficient", [(True, 1.0), (False, 0.0)])
@@ -191,6 +193,38 @@ def test_the_line_is_not_pulled_towards_the_overnight_rate():
     assert (got["strict+anchor"][near] < e["y"][near]).all()
 
 
+def test_the_line_gives_little_weight_to_a_node_known_badly():
+    """Ten nodes 20 bp of DF too high, which their standard error says."""
+    e = expiries(True, sessions=1, own=0.0)
+    bad = e.index[5:15]
+    e.loc[bad, "y"], e.loc[bad, "se"] = e.loc[bad, "y"] + 20.0, 200.0
+    truth = 0.054 * e["paid_ttm"].to_numpy() * 1e4
+    assert study.curves(e, "paid_ttm")["line"] == pytest.approx(truth, abs=0.1)
+
+
+def test_a_node_too_dispersed_or_too_wide_is_not_used():
+    e = expiries(True, sessions=1)
+    e["parity_dispersion"] = np.where(e.index % 3 == 1, 1.5, 0.2)  # over half of the half-band, 2.0
+    e.loc[e.index % 3 == 2, ["parity_half_band", "parity_dispersion"]] = (
+        1.01 * study.iv.MAX_RELATIVE_HALF_BAND * FORWARD, 0.2)
+    assert study.prepare(e, FRED)["usable"].tolist() == [i % 3 == 0 for i in e.index]
+
+
+def test_today_s_curve_is_the_stored_one():
+    e = expiries(True, sessions=2)
+    e["today"] = 1000.0 + np.arange(len(e))
+    kept = study.with_curves(e).merge(e[study.KEY + ["today"]], on=study.KEY, suffixes=("", "_stored"))
+    assert len(kept) > 5 and (kept["today"] == kept["today_stored"]).all()
+
+
+def test_noise_reads_each_curve_with_its_own_day_count():
+    """A constant rate has no noise, although the lag changes with the weekday."""
+    c = study.with_curves(expiries(True, sessions=60))
+    for name in study.CURVES:
+        c[name], c[f"{name}, paid"] = 500.0 * c["ttm"], 500.0 * c["paid_ttm"]
+    assert study.noise(c).to_numpy() == pytest.approx(0.0, abs=1e-9)
+
+
 def test_the_neighbours_target_is_the_session_s_own_when_rates_do_not_move():
     e = expiries(True, spread=0.0, own=0.0, sessions=30)
     target = study.neighbours(e)
@@ -224,6 +258,12 @@ def test_own_error_is_the_curve_s_error_as_a_rate():
     # 2,520 products of sd about 3 x 3 / T^2: 0.2 bp2 of DF, 3 bp of rate; twice that.
     assert found["own error"] == pytest.approx(30.0, abs=6.0)
     assert found["5 %"] < 30.0 < found["95 %"] and found["95 %"] - found["5 %"] < 20.0
+    # An error that lasts a month, 0 or 40 bp in turn, counts for one draw a month:
+    # 30 months give 800 bp2 with a standard error of 146, one session a draw 32.
+    lasting = pd.concat([side.assign(target=0.0, today=(np.arange(len(t)) // 84 % 2) * 40.0 * t["paid_ttm"])
+                         for side in sides], ignore_index=True)
+    month = study.own_error(lasting).loc["today"]
+    assert month["95 %"] - month["5 %"] == pytest.approx(2 * 1.645 * 146.0 / (2 * np.sqrt(800.0)), rel=0.2)
     exact = pd.concat([side.assign(target=0.0) for side in sides], ignore_index=True)
     assert study.own_error(exact).loc["today"].to_numpy() == pytest.approx(30.0)
 
