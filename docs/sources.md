@@ -507,8 +507,10 @@ points of forward.
   - `discount_ttm` (version 8, #111): the years DF discounts over. For ^SPX
     and ^XSP from payment to payment, so `implied_rate` is not a zero rate on
     a short expiry (one day to a Friday carries three days of interest):
-    −ln DF / `discount_ttm` is. For the others, `ttm`. NULL on the rows of an
-    earlier version;
+    −ln DF / `discount_ttm` is, where it is above 0. It is 0, and DF 1, when
+    both payments fall on one day (Friday 11 to Monday 14 October 2024,
+    Columbus Day): test it before dividing. For the others, `ttm`. NULL on the
+    rows of an earlier version;
   - the free parity DF and its standard error (European);
   - the parity forward near the money and its gap from the carry forward
     (American);

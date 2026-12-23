@@ -273,7 +273,8 @@ EXPIRY_COLUMNS = (
     Column("implied_rate", "DOUBLE PRECISION"),  # -ln(DF) / T
     Column("implied_yield", "DOUBLE PRECISION"),  # r - ln(F / S) / T, S the stored close
     #: The years DF discounts over: a European expiry's payment_years, an
-    #: American one's T. -ln(DF) / discount_ttm is the curve's zero rate.
+    #: American one's T. -ln(DF) / discount_ttm is the curve's zero rate where
+    #: discount_ttm > 0; it is 0, and DF 1, when both payments fall on one day.
     Column("discount_ttm", "DOUBLE PRECISION"),
     Column("spot", "DOUBLE PRECISION"),
     Column("free_discount", "DOUBLE PRECISION"),  # European: the expiry's own parity DF
@@ -576,6 +577,9 @@ class OptionsChainIV(Source):
         with db.connect() as conn:
             if not _table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
                 return
+            # The first day of a run may be this one: a column added since the
+            # tables were created is not there yet.
+            self.ensure_companions(conn)
             with conn.cursor() as cur:
                 self.after_write(cur, quotes)
 
@@ -606,8 +610,10 @@ def payment_years(session: date, expiry: date) -> float:
     business day after, the premium's after the trade, the exercise's after the
     expiry (#111). Whole days, the same for a morning and an afternoon
     settlement of one date; three for a Friday expiry bought on Thursday, one
-    for a Monday's bought on Friday. Never negative; zero when both are paid
-    the same day (a Saturday expiry of before 2015, on its Friday).
+    for a Monday's bought on Friday. Never negative, but zero when both are paid
+    the same day: a one-day expiry before a bank holiday (Friday 11 to Monday
+    14 October 2024, both paid on Tuesday), a Saturday expiry of before 2015 on
+    its Friday. DF is then 1: do not divide by it unchecked.
 
     Sources. Premium: Options Industry Council, "Understanding the T+1
     conversion", July 2024. Exercise: "delivery of cash on the business day

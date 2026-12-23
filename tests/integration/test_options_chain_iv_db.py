@@ -325,3 +325,19 @@ def test_the_day_count_of_the_curve_makes_an_etf_s_day_due_again(db, clean, monk
     assert _loads(db)[("SPY", DAY)][3] == iv.METHOD_VERSION
     with db.connect() as conn:
         assert source.days_to_compute(conn, window) == []
+
+
+def test_a_day_without_quotes_may_be_the_first_after_a_column_is_added(db, clean):
+    """#111: a day that keeps no quote is written apart, before the tables get
+    the columns of the new version."""
+    _store_snapshot(db)
+    source, window = _IV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{iv.EXPIRIES_TABLE} DROP COLUMN discount_ttm')
+    unknown = spx_chain()
+    _store_snapshot(db, chain=unknown[unknown["root"] == "SPX"].assign(root="SPXZ"))
+    with pytest.raises(RuntimeError, match=r"\^SPX"):  # unusable, as before
+        run_source(db, source, window)
+    assert _count(db, "chain_iv") == 0 and _loads(db) == {}
+    assert _count(db, iv.EXPIRIES_TABLE, "WHERE rejection_reason = 'unknown_root' AND discount_ttm IS NULL") > 0

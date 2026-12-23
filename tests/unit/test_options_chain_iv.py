@@ -46,6 +46,7 @@ def test_am_settlement_is_a_session_earlier_than_pm():
     ("2014-06-20", "2014-06-21", 0),   # its Friday: both on Monday
     ("2024-03-27", "2024-03-28", 4),   # Good Friday: paid on Thursday, received on Monday
     ("2024-10-11", "2024-10-18", 6),   # Columbus Day, 14 October: paid on Tuesday, received on Monday
+    ("2024-10-11", "2024-10-14", 0),   # the holiday's own expiry: both on Tuesday
     ("2024-10-07", "2024-10-11", 7),   # received on Tuesday the 15th
     ("2024-11-08", "2024-11-15", 6),   # Veterans Day, a Monday: paid on Tuesday, received on Monday
     ("2025-11-10", "2025-11-14", 5),   # Veterans Day, a Tuesday: paid on Wednesday
@@ -111,6 +112,19 @@ def test_an_etf_reads_the_index_s_curve_at_its_own_maturity(stored):
     assert row["discount_ttm"] == row["ttm"] == ttm_to(date(2027, 1, 15))
     assert row["implied_rate"] == pytest.approx(RATE, abs=1e-6)
     assert row["discount"] == pytest.approx(np.exp(-RATE * row["ttm"]), rel=1e-7)
+
+
+def test_an_expiry_paid_the_day_its_premium_is_has_no_discount(monkeypatch):
+    """Both payments on one day (Friday 11 to Monday 14 October 2024): DF is 1,
+    `discount_ttm` 0, and the rows are finite: nothing divides by it."""
+    monkeypatch.setattr(iv, "payment_years",
+                        lambda session, expiry, real=iv.payment_years: 0.0 if expiry == date(2026, 11, 30) else real(session, expiry))
+    expiry = date(2026, 11, 30)
+    near = quotes("^SPX", "SPXW", expiry, SPOT, 1.0, ttm_to(expiry), np.arange(6900.0, 7500.0, 25.0), noise=0.0)
+    rows, day = iv.compute(day_inputs(pd.concat([_paid_spx_chain(DAY), near], ignore_index=True)))
+    row = day.expiries[day.expiries["expiry"] == expiry].iloc[0]
+    assert row["status"] == "accepted" and row["discount"] == 1.0 and row["discount_ttm"] == 0.0 == row["implied_rate"]
+    assert np.isfinite(rows.loc[rows["expiry"] == expiry, "implied_vol"]).all()
 
 
 def test_the_fred_fallback_too_is_read_from_payment_to_payment():

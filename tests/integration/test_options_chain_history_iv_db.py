@@ -192,6 +192,21 @@ def test_the_day_count_of_the_curve_recomputes_the_index_and_the_etfs(db, clean,
     assert _count(db, hiv.EXPIRIES_TABLE, "WHERE discount_ttm IS NULL AND discount IS NOT NULL") == 0
 
 
+def test_a_day_without_quotes_may_be_the_first_after_a_column_is_added(db, clean):
+    """#111: a day that keeps no quote is written apart, before the tables get
+    the columns of the new version."""
+    _store_history(db, "thetadata")
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm')
+    unknown = spx_chain()
+    _store_history(db, "thetadata", chain=unknown[unknown["root"] == "SPX"].assign(root="SPXZ"))
+    assert run_source(db, source, window) == 0
+    assert _count(db, "chain_history_iv") == 0 == _count(db, hiv.LOADS_TABLE)
+    assert _count(db, hiv.EXPIRIES_TABLE, "WHERE rejection_reason = 'unknown_root' AND discount_ttm IS NULL") > 0
+
+
 def test_a_session_whose_index_moved_after_the_close_is_kept(db, clean, monkeypatch):
     """#113: the quotes, the expiries and the gap of a spot_mismatch session."""
     monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT * 1.02})

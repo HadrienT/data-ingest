@@ -14,7 +14,8 @@ rests on, as it was read to decide: there, "today" is the method up to version 7
 
 Premium and exercise are both paid in cash one business day later, so the curve's nodes
 and the index expiries' DF count the whole days between those two payments
-(`payment_years`, stored as `discount_ttm`). The vols keep their T. An ETF's DF is read
+(`payment_years`, stored as `discount_ttm`; 0, with DF 1, when both fall on one day, as from
+Friday 11 to Monday 14 October 2024, so never divide by it unchecked). The vols keep their T. An ETF's DF is read
 on the new curve at its own T.
 
 What is assumed:
@@ -28,8 +29,9 @@ What is assumed:
   That is about securities; the quotes agree for ^SPX: r times the days these holidays add
   has a coefficient of 1.55 (0.36), where 1 is expected and 0 would be a day like another
   (33 to 208 sessions by sample). *
-- Every other day the exchange closes is no payment day either, Good Friday and the days
-  of mourning included. Not tested.
+- Every other day the exchange closes is no payment day either. The quotes agree for Good
+  Friday (−0.08 (0.12), where −1 would mean that it pays); they do not settle the days of
+  mourning (0.30 (0.53)). Both measured by the reviewer. *
 - ^XSP: 0.96 (0.28) on the 15 sessions stored, so consistent, but known loosely. *
 
 ### What moves
@@ -72,7 +74,11 @@ on expiries accepted by both; standard error of the change by session. *
 | ThetaData 2023-2026 | 1,100 | 16.1 | 16.8 | **+0.72 (0.19)** |
 
 It is small next to the gap itself (dividends, the time between the close and the
-quotes), and it has a cause. **The ETFs too are financed from payment to payment, on the
+quotes), and it has a cause. The reviewer's
+own measure, on the 886 ThetaData sessions with the stored forwards held fixed and no trees
+recomputed, is smaller and says the same: +0.47 (0.03) bp with version 8, +0.15 (0.02) if the
+ETFs' days are counted too; +1.03 and +0.55 on the sessions of T+2, +0.26 and 0.00 on those of
+T+1, and no gain on those of T+3. Ours recomputes everything, on 24 of these sessions. **The ETFs too are financed from payment to payment, on the
 stocks' cycle.** On the stored expiries under 60 days with rates above 2 %, their parity
 forward follows r times the extra days, session by session, with a coefficient of *
 
@@ -115,19 +121,26 @@ Recommended: yes, before the recompute. Later, the ETFs' five hours are run twic
   true. Its option backtest reads `forward` and `discount` of ^SPX from
   `chain_history_iv_expiries` without looking at the version: during the recompute, a
   backtest over several years mixes both counts and its fingerprint changes. The site's
-  rate at a horizon is −ln DF / T, so for a product on ^SPX itself it now shows the extra days: at
-  4.5 %, up to 60 bp at 15 days and 30 at a month, by the weekday. The DF, hence the price, is
+  rate at a horizon is −ln DF / T, so for a product on ^SPX itself it now shows the extra days, by
+  the weekday: at 4.5 %, 30 bp more at a month, 60 at 15 days, and from a Thursday to its
+  Friday, three days of interest over one, 13.5 % (0 % from the Friday before Columbus Day to
+  the Monday). ETFs and stocks do not have this. Asked there: quant-modeling#853. The DF, hence the price, is
   the quotes' own.
 
 ### The recompute
 
-Not launched. After the deploy, from `~/data-ingest`, outside the evening run, and with no
-merge during it: a deploy does not wait for a manual run.
+Not launched. After the deploy, from `~/data-ingest`, and with no merge during it: a deploy
+does not wait for a manual run. Nothing locks a day, and two runs that write the same one
+end in a duplicate key and a rollback: the daily DAG is paused first, and only one of these
+commands runs at a time. The server had 12 to 14 GB free on 23 December: look before
+starting, and between years.
 
 ```bash
-# 0. What is to do: the first line counts the (source, day) pairs.
+# 0. Disk first: 10 GB free at least, or stop here. Then no other writer, then what is to do
+#    (the first line counts the (source, day) pairs).
+df -h /var/lib/docker
+docker compose exec airflow-scheduler airflow dags pause ingest_options_chain_iv
 docker compose run --rm --no-deps ingest run options-chain-history-iv --since 2008-01-01 --until 2026-12-31 --dry-run | head -1
-df -h /var/lib/docker                           # 10 GB free at least
 
 # 1. The snapshot, what the site reads: about 1.5 hours, one process.
 docker compose run --rm -T --no-deps ingest run options-chain-iv --since 2026-09-01 </dev/null
@@ -138,13 +151,28 @@ for y in $(seq 2026 -1 2008); do
   docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "VACUUM (ANALYZE) options.chain_history_iv"' || break
 done
 
-# 3. Both must say 0: rows of an older version, and expiries without the new column.
+# 3. Nothing left to compute: the dry runs also see the days never computed, which the query
+#    below does not. Expected: for the snapshot 2026-11-26, 11-30, 12-01 and 12-02, for the
+#    history thetadata 2025-12-24; anything else is still to do.
+docker compose run --rm --no-deps ingest run options-chain-iv --since 2026-09-01 --dry-run
+docker compose run --rm --no-deps ingest run options-chain-history-iv --since 2008-01-01 --until 2026-12-31 --dry-run
+
+# 4. Both must say 0: rows of an older version, and expiries without the new column.
 docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "
   SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 8)
        + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 8) AS old_loads,
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL)
        + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS old_expiries"'
+
+# 5. The daily run again, and once now for the days it missed.
+docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_iv
+docker compose run --rm -T --no-deps ingest run options-chain-iv </dev/null
 ```
+
+- **What always remains.** Four snapshot days, whose ^SPX chain was unusable or withheld. And
+  2025-12-24 in the history: every ^SPX expiry of that early close is rejected (#129), so
+  the ticker is never registered and each run computes that day again. A chain loaded during
+  the recompute is listed too: run its year again.
 
 - **To resume**: the same commands. Without `--full`, a run skips what is at version 8.
 - **Duration**: the last runs took 4 h 44 for 21,823 ETF days with 12 workers and 1 h 21 for
