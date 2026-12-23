@@ -96,11 +96,11 @@ def test_settlement_days(session, expiry, extra):
     assert list(got) == [extra]
 
 
-def expiries(lag, spread=0.004, slope=0.0, shared=0.0, sessions=160, seed=0):
+def expiries(lag, spread=0.004, slope=0.0, shared=0.0, sessions=160, seed=0, own=1.0):
     """The rows of `prepare` for sessions whose zero rate is the overnight rate
     plus `spread` plus `slope` T, counted from payment to payment (`lag`) or
     from trade to expiry, every node of a session off by the same error (sd
-    `shared`, bp of DF) and by one of its own (1 bp)."""
+    `shared`, bp of DF) and by one of its own (sd `own`)."""
     rng = np.random.default_rng(seed)
     days = study.iv._NYSE.valid_days("2024-01-02", "2024-12-31").tz_localize(None)
     fridays = pd.date_range("2024-01-05", "2026-01-30", freq="W-FRI")
@@ -108,7 +108,7 @@ def expiries(lag, spread=0.004, slope=0.0, shared=0.0, sessions=160, seed=0):
     for session in days[:sessions]:
         off = rng.normal(0.0, shared) if shared else 0.0
         for expiry in fridays[(fridays > session) & (fridays < session + pd.Timedelta(days=380))]:
-            rows.append((session, expiry, "SPXW", off + rng.normal(0.0, 1.0)))
+            rows.append((session, expiry, "SPXW", off + rng.normal(0.0, own)))
     f = pd.DataFrame(rows, columns=["date", "expiry", "root", "off"])
     f["ttm"] = (f["expiry"] - f["date"]).dt.days / 365.0
     f["paid"] = f["ttm"] + study.settlement_days(f["date"], f["expiry"], HOLIDAYS) / 365.0
@@ -148,6 +148,12 @@ def test_the_line_is_not_pulled_towards_the_overnight_rate():
     assert got["line"] == pytest.approx(e["y"].to_numpy(), abs=1e-6)
     near = (e["days"] < 60).to_numpy()
     assert (got["strict+anchor"][near] < e["y"][near]).all()
+
+
+def test_the_neighbours_target_is_the_session_s_own_when_rates_do_not_move():
+    e = expiries(True, spread=0.0, own=0.0, sessions=30)
+    target = study.neighbours(e)
+    assert len(target) > 500 and target["target"].to_numpy() == pytest.approx(target["y"].to_numpy(), abs=1e-6)
 
 
 def test_remedies_rank_the_curves_on_quotes_they_have_not_seen():
