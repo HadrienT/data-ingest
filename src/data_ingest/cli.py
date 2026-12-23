@@ -270,6 +270,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--full and --since are mutually exclusive")
     if args.command == "run" and args.until and not args.since:
         parser.error("--until needs --since")
+    if args.command == "run" and args.until and date.fromisoformat(args.until) < date.fromisoformat(args.since):
+        parser.error(f"--until {args.until} is before --since {args.since}")
 
     return args.func(args)
 

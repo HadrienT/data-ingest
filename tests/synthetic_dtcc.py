@@ -31,8 +31,8 @@ def file_of(rows: list) -> bytes:
 
 class Bucket:
     """Stands in for `requests.get` on DTCC's bucket. `files` maps a day to
-    its rows, to an S3 error code (403) or to an HTTP status; a day it does
-    not know was never published."""
+    its rows, to an S3 error code (403), to an HTTP status, or to a (status,
+    body) sent as it is; a day it does not know was never published."""
 
     def __init__(self, files: dict):
         self.files, self.asked = files, []
@@ -43,6 +43,8 @@ class Bucket:
         found = self.files.get(day, "AccessDenied")
         if isinstance(found, int):
             return _Reply(found, b"")
+        if isinstance(found, tuple):
+            return _Reply(*found)
         if isinstance(found, str):
             return _Reply(403, f"<?xml version=\"1.0\"?>\n<Error><Code>{found}</Code></Error>".encode())
         return _Reply(200, file_of(found))

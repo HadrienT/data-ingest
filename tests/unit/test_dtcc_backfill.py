@@ -4,7 +4,7 @@ a dry run makes. On synthetic files; what is written, and that a dry run
 writes nothing, is in tests/integration/test_dtcc_swap_rates_db.py."""
 
 import logging
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 from psycopg.conninfo import conninfo_to_dict
@@ -15,6 +15,7 @@ from data_ingest.core.database import read_only
 from data_ingest.core.source import Window
 from data_ingest.registry import get_source
 from data_ingest.sources import _dtcc_common as dtcc
+from data_ingest.sources import dtcc_swap_rates
 from data_ingest.sources.dtcc_swap_rates import DaysRead, DtccSwapRates, compare
 
 FRI, SAT, SUN, MON, TUE = (date(2025, 6, d) for d in (6, 7, 8, 9, 10))
@@ -115,6 +116,87 @@ def test_each_day_is_a_frame_of_its_own_so_a_failure_keeps_the_days_before_it(bu
     with pytest.raises(RuntimeError, match="500"):
         next(frames)
     assert bucket.asked == [FRI, SAT, SUN]  # one request a day, in order
+
+
+# ── a run that cannot have worked fails ──────────────────────────────────────
+
+
+PROXY_PAGE = (403, b"<html><body>Access to this site is blocked</body></html>")
+
+
+@pytest.fixture
+def wednesday(monkeypatch):
+    """The clock of the scheduled run of Wednesday 11 June 2025: the file of
+    that day is not written yet."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2025, 6, 11, 5, 35, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(dtcc, "datetime", Clock)
+    monkeypatch.setattr(dtcc_swap_rates, "datetime", Clock)
+
+
+def test_a_403_that_is_not_s3s_is_refused_not_unpublished(bucket):
+    """A proxy or a blocked address: the file may well be there."""
+    bucket.files[FRI], bucket.files[SAT] = PROXY_PAGE, "RequestTimeTooSkewed"
+    read = DaysRead((USD,))
+    list(DtccSwapRates().only([USD])._read(WINDOW, read))
+    assert read.no_file[FRI] == "refused (HTTP 403)" and read.no_file[SAT] == "refused (RequestTimeTooSkewed)"
+    assert read.no_file[SUN] == "not published (AccessDenied)"
+
+
+@pytest.mark.parametrize("why, said", [(PROXY_PAGE, "refused (HTTP 403)"), ("InvalidObjectState", "in cold storage")])
+def test_a_range_without_a_single_file_fails(bucket, monkeypatch, caplog, why, said):
+    """The documentation's loop over quarters stops on it (`|| break`)."""
+    bucket.files = dict.fromkeys((FRI, SAT, SUN, MON, TUE), why)
+    monkeypatch.setattr(cli, "Database", lambda dsn: None)
+    assert cli.main(["run", "dtcc-swap-rates", "--since", str(FRI), "--until", str(TUE)]) == 1
+    assert f"no file for any of the 3 past weekday(s) from {FRI} to {TUE}; the last one: {said}" in caplog.text
+
+
+@pytest.mark.parametrize("start, end, files, fails", [
+    # The scheduled run, before the day's file is there; and with a holiday,
+    # whose file has next to nothing.
+    (date(2025, 6, 4), date(2025, 6, 11), {MON: full_day(MON)}, False),
+    (date(2025, 6, 4), date(2025, 6, 11), {MON: []}, False),
+    (date(2025, 6, 4), date(2025, 6, 11), {}, True),
+    # Yesterday's file is written today: it may not be there yet.
+    (TUE, date(2025, 6, 11), {}, False),
+    (MON, date(2025, 6, 11), {}, True),
+    # A weekend says nothing of the weekdays, one way or the other.
+    (SAT, SUN, {}, False),
+    (FRI, SUN, {SAT: []}, True),
+])
+def test_only_a_run_that_should_have_found_a_file_fails(bucket, wednesday, start, end, files, fails):
+    bucket.files = files
+    frames = DtccSwapRates().frames(None, Window(start=start, end=end))
+    if fails:
+        with pytest.raises(RuntimeError, match="no file for any of the"):
+            list(frames)
+    else:
+        list(frames)
+
+
+def test_a_file_that_cannot_be_read_is_named_by_its_day(bucket):
+    bucket.files[SUN] = (200, b"half of a zip")
+    frames = DtccSwapRates().frames(None, WINDOW)
+    assert [set(next(frames)["date"]) for _ in range(2)] == [{FRI}, set()]
+    with pytest.raises(RuntimeError, match="RATES file of 2025-06-08 cannot be read: BadZipFile"):
+        next(frames)
+
+
+def test_a_range_that_ends_before_it_starts_is_refused(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["run", "dtcc-swap-rates", "--since", "2025-06-13", "--until", "2025-06-02"])
+    assert stopped.value.code == 2 and "--until 2025-06-02 is before --since 2025-06-13" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+def test_a_range_in_the_future_fails_rather_than_reading_no_day(bucket, wednesday, monkeypatch, caplog, dry_run):
+    monkeypatch.setattr(cli, "Database", lambda dsn: None)
+    assert cli.main(["run", "dtcc-swap-rates", "--since", "2025-06-12", "--until", "2025-06-30", *dry_run]) == 1
+    assert "no day to read from 2025-06-12 to 2025-06-30" in caplog.text and bucket.asked == []
 
 
 # ── the comparison ───────────────────────────────────────────────────────────

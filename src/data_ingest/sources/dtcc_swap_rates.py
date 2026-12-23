@@ -39,7 +39,7 @@ import logging
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
@@ -149,6 +149,20 @@ class DaysRead:
             lines.append(line)
         return lines
 
+    def check(self) -> None:
+        """Fails when not one past weekday of the run had a file: that is an
+        upstream which refuses everything, or a range wholly in cold storage,
+        not a run with nothing to write. The scheduled run always looks at
+        four past weekdays or more, and holidays have a file too, so it does
+        not fail here while DTCC answers."""
+        # A file is written during the day after its own: yesterday's may not
+        # be there yet.
+        written_by = datetime.now(timezone.utc).date() - timedelta(days=2)
+        missing = [day for day in self.no_file if day.weekday() < 5 and day <= written_by]
+        if missing and not any(day.weekday() < 5 for day in self.tenors):
+            raise RuntimeError(f"no file for any of the {len(missing)} past weekday(s) from {missing[0]} to "
+                               f"{missing[-1]}; the last one: {self.no_file[missing[-1]]}")
+
 
 #: (date, product, tenor) -> (currency, median, lower quartile, upper
 #: quartile, trades): the key of the table, and the rest of its row.
@@ -231,6 +245,7 @@ class DtccSwapRates(Source):
             yield self._frame(rows)
         for line in read.lines():
             logger.info("[%s] %s", self.name, line)
+        read.check()
 
     def plan(self, db: "Database", window: Window) -> str:
         """Downloads and parses the window like a run, and compares the rows
@@ -245,7 +260,11 @@ class DtccSwapRates(Source):
         """The rows of each day of the window that has a file. Every day is
         noted in `read` and in the log, whatever it gave."""
         products = {name: PRODUCTS[name] for name in self.products}
-        for day in dtcc.window_days(window):
+        days = list(dtcc.window_days(window))
+        if not days:
+            # Every past range has days: this one starts after today.
+            raise ValueError(f"{self.name}: no day to read from {window}, DTCC's files are of past days")
+        for day in days:
             records = dtcc.fetch_day(day)
             if records is None:
                 read.no_file[day] = dtcc.missing_reason(day)

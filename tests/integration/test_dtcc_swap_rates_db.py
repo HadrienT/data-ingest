@@ -21,7 +21,7 @@ from data_ingest.sources.dtcc_swap_rates import DtccSwapRates
 pytestmark = pytest.mark.postgres
 
 SCHEMA = "test_dtcc_swap_rates"
-MON, TUE, WED = (date(2025, 6, d) for d in (2, 3, 4))
+SUN, MON, TUE, WED, THU = (date(2025, 6, d) for d in (1, 2, 3, 4, 5))
 WINDOW = Window(start=MON, end=WED)
 RANGE = ["--since", str(MON), "--until", str(WED)]
 
@@ -72,13 +72,16 @@ def _run(*argv):
 
 
 def test_a_dry_run_compares_with_the_stored_rows_and_leaves_them(db, bucket, capsys):
-    """Stored: the dollar curve, one rate a basis point off, and a euro tenor
-    the files no longer give."""
+    """Stored: the dollar curve, one rate a basis point off, a euro tenor the
+    files no longer give, and the day before and the day after the range,
+    which are none of the dry run's business."""
     run_source(db, _SwapRates().only([USD]), WINDOW)
     with db.connect() as conn:
         conn.execute(f'UPDATE "{SCHEMA}".dtcc_swap_rates SET rate = rate + 0.0001 WHERE date = %s', (TUE,))
-        conn.execute(f'INSERT INTO "{SCHEMA}".dtcc_swap_rates VALUES (%s, %s, %s, 30, 0.03, 0.03, 0.03, 4)',
-                     (WED, EURIBOR, "EUR"))
+        for day, product, currency in ((WED, EURIBOR, "EUR"), (SUN, USD, "USD"), (THU, USD, "USD"),
+                                       (SUN, ESTR, "EUR"), (THU, ESTR, "EUR")):
+            conn.execute(f'INSERT INTO "{SCHEMA}".dtcc_swap_rates VALUES (%s, %s, %s, 30, 0.03, 0.03, 0.03, 4)',
+                         (day, product, currency))
     before = _stored(db)
 
     assert _run("--dry-run") == 0

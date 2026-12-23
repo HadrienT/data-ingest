@@ -105,13 +105,23 @@ def missing_reason(day: date, asset_class: str = RATES) -> str:
     code = _refused.get((day, asset_class), "no reason given")
     if is_archived(day, asset_class):
         return f"in cold storage, no longer downloadable ({code})"
-    return f"not published ({code})"
+    if code in ("AccessDenied", "NoSuchKey"):
+        return f"not published ({code})"
+    # Not S3 speaking of this file: a proxy, or an address it blocks.
+    return f"refused ({code})"
 
 
 def fetch_day(day: date, asset_class: str = RATES) -> Optional[List[Record]]:
-    """The rows published for `day`, or None when there is no file."""
+    """The rows published for `day`, or None when there is no file. A file
+    that cannot be read fails with its day: the zip's own error does not say
+    it, and the way round is to run again without that day."""
     payload = download_day(day, asset_class)
-    return None if payload is None else read_rates_zip(payload)
+    if payload is None:
+        return None
+    try:
+        return read_rates_zip(payload)
+    except Exception as exc:
+        raise RuntimeError(f"DTCC's {asset_class} file of {day} cannot be read: {type(exc).__name__}: {exc}") from exc
 
 
 def window_days(window: Window) -> Iterator[date]:
