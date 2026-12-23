@@ -49,7 +49,9 @@ own, and numbers its events from 1.
 
 **The sidecar** says what version 1 of the format cannot: that the stream is
 order by order, the tick and the lot, and how the day went (events, time
-range, holes, reconnections, defects, latency).
+range, holes, reconnections, time without data, defects, latency). A day
+nobody recorded has a sidecar too, written when the recording resumes, and no
+events.
 
 **How a Bitstamp message becomes an event** was read off the feed and is
 written at the top of `capture/bitstamp.py`. The one thing that is not
@@ -67,12 +69,14 @@ fresh book, as `quant-microstructure` expects:
 - the connection dropping, or going silent for 30 seconds.
 
 A crossed book and messages about orders the recorder never saw are counted
-in the sidecar. Both clocks are kept on every event; Bitstamp's is cut to the
-millisecond.
+in the sidecar, and so is the time the recording says nothing about, whatever
+the reason (below). Both clocks are kept on every event; Bitstamp's is cut to
+the millisecond.
 
 ```bash
 ingest capture                                    # record BTC/USD until stopped
 ingest capture-verify data/capture/bitstamp/btcusd/btcusd-2026-10-11.qmev.xz
+ingest capture-verify --save data/capture/bitstamp/btcusd/*.qmev.xz    # fill the count old sidecars lack
 ```
 
 `capture-verify` replays a day, compressed or not, the way
@@ -81,6 +85,58 @@ compares it at each checkpoint with what the exchange published: every order,
 its side, price and quantity. Since the exchange's times are cut to the
 millisecond, the orders touched in the millisecond of a snapshot are left out
 of that comparison.
+
+**Time without data.** `seconds_without_data`, in the sidecar and in
+`microstructure.capture_files`, is how long of the 24 hours of a UTC day the
+book is not known from its file:
+
+- from midnight to the first book, unless the book was carried over midnight;
+- from the last event before a hole to the fresh book after it, whatever made
+  the hole: a lost message, a connection that drops, a snapshot refused, the
+  service or the server being off;
+- from the last event to the end of the day, or to now while the day is open,
+  so that a silence is counted while it lasts, and in each of the days it
+  spans.
+
+There is no threshold, and an ordinary day without a hole counts a few hundredths of a
+second (its last event is not at midnight sharp). Seconds without a message do
+not count when no message was missed: the book did not move. The clock is the
+exchange's, so a recorder that runs minutes late at midnight does not hide it.
+The code and the reasons are in `capture/outage.py`.
+
+Nothing that counts can stop the recording or make it wait. After a restart the
+file of the day is gone over again in a thread, while the new events are
+written (about a second for 1.7 GB in the page cache, more from a cold disk);
+the count is NULL until then, and stays so if the file cannot be read. The days
+left open by a stop, and those nobody recorded, are closed the same way by the
+housekeeping: for the former that drops a record cut short at the end of the
+file, as resuming it would. A failure is a warning in the service's log.
+
+While the service is down nobody writes the sidecar: the catalogue adds the
+time since then once it is more than a minute old. A day recorded before the
+count existed has none: it is NULL, unknown, not zero. `ingest capture-verify`
+computes it from the file, and `--save` writes it into a sidecar that lacks it.
+
+On the 14 days that were on disk on 23 December 2026:
+
+| day | seconds without data | why |
+|---|---|---|
+| 9, 12, 13, 16, 17, 18 December | 0.02 to 0.03 | |
+| 10 | 328.3 | short of memory, the recorder was 5 min 28 s late at midnight; the events it had yet to read went to the file of the 11th, and were lost with it |
+| 11 | 377.9 | 376 s from midnight: the server stopped (last line of its journal at 00:03:22) and started again at 00:05:50; the events written since midnight were lost |
+| 14 | 3.1 | a reconnection |
+| 15 | 158.9 | 15 holes of 2 to 20 s |
+| **19** | **12,657.4** | **3 h 30 min 21 s from 07:48:50, and five restarts of 7 to 8 s** |
+| 20 | 8.9 | a restart |
+| 21 | 31.5 | a reconnection, two restarts of 14 and 15 s |
+| 22 | 55.8 | four restarts of 10 to 19 s |
+
+**19 December** (#119): the server was off. Its journal has "Power key pressed
+short", "Powering off..." at 07:48:50 UTC, and the next boot at 11:18:51. The
+30-second silence check could not see it: nothing was running. The service had
+stopped properly and resumed the file of the day, which leaves one more hole in
+`gaps` and nothing in `disconnections` (counted by a session that loses its
+connection), as a deploy does.
 
 **Compression.** The open day is a plain file: it is appended to and can be
 read at any offset. Once the day is over the service compresses it with xz,
@@ -136,13 +192,36 @@ crossed book was recorded. Messages about an order the recorder did not know,
 or with an empty quantity (`unknown_order`, `empty_order` in the sidecar),
 are about 170 a day, out of 28 million: counted, and left out of the book.
 
+**Monitoring.** The service answers on port 8080 of its container, from the
+sidecars:
+
+- `/health/feed`: 503 when a pair has had no event for 3 minutes, as long as it
+  lasts. Docker's healthcheck reads it: `docker compose ps capture`.
+- `/health/day`: 503 when today lacks more than 5 minutes, from then until
+  midnight UTC. It is what still says it after a server that was off, or a
+  silence of the night, is over. A pair added during the day lacks its first
+  hours, so it is 503 until midnight as well.
+
+quant-platform can probe both, `http://order-book-capture:8080/health/...` on
+the `dataplatform` network, with the tier `recorder` of its Deribit probes: its
+Grafana then sends the alert `qp-recorder-late` to ntfy.
+
+Without any probe, `capture-catalogue` fails while the feed is late (after
+writing its rows), and Airflow shows a red run up to about 24 minutes after the
+last event: 3 minutes to be late, up to 15 until the next run, and three
+retries 2 minutes apart. A silence that ends before the last retry never turns a
+run red; the count has it all the same. A capture stopped on purpose turns a run
+red every quarter of an hour: pause the DAG meanwhile, or take the pair out of
+`CAPTURE_PAIRS`. None of this can warn while the server itself is off.
+
 **In Postgres**, computed from the files and never the reverse. The capture
 itself does not touch the database, so it records through an outage; four
 scheduled sources read its directory:
 
 - `capture-catalogue`, every 15 minutes, keeps one row per pair and per day in
   `microstructure.capture_files`: where the events are (NULL once removed),
-  their size, the time range, the events, the holes, the checks.
+  their size, the time range, the events, the holes, the time without data,
+  the checks.
 - `microstructure-bars`, every hour, replays the day being recorded and the
   one before it into `microstructure.bars_1m`: per minute, the trades (open,
   high, low, close, volume split by the side of the aggressor, VWAP), the top

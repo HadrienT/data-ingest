@@ -240,9 +240,10 @@ ahead. Its journal says what it waits for (`journalctl --user -u
 autodeploy@data-ingest`). `scripts/deploy.sh` run by hand does not wait.
 
 It also starts the capture. A deploy that changes the image (any commit that
-touches `src/`, `pyproject.toml` or the README) recreates that container: a few seconds
-of the feed are lost, the day's files say so (a hole, then a fresh book), and
-the recording goes on in the same files. The Deribit recorder (`deribit`,
+touches `src/`, `pyproject.toml` or the README) recreates that container: 7 to 20 seconds
+of the feed are lost, the day's files say so (a hole, then a fresh book, and
+the seconds without data in the sidecar), and the recording goes on in the same
+files. The Deribit recorder (`deribit`,
 [deribit.md](deribit.md)) is recreated the same way and loses nothing when it
 is back within three minutes of a five-minute mark.
 

@@ -26,6 +26,9 @@ REFERENCE_DIR = Path(os.getenv("REFERENCE_DIR") or "data/reference")
 #: reads them from.
 CAPTURE_DIR = Path(os.getenv("CAPTURE_DIR", "data/capture"))
 
+#: The pairs it records, which `capture-catalogue` expects to find recorded.
+CAPTURE_PAIRS = tuple(pair for pair in (os.getenv("CAPTURE_PAIRS") or "btcusd").split(",") if pair)
+
 #: What the whole of it may weigh, in gigabytes, before the oldest days are
 #: removed. 0 keeps everything.
 CAPTURE_MAX_GB = float(os.getenv("CAPTURE_MAX_GB") or 0)

@@ -17,14 +17,14 @@ and `sources/deribit_files.py` describes the files there afterwards.
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 from datetime import date, datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, Tuple
 
+from ..core import health as health_page
 from .boards import BoardRecorder, BoardStore, last_board
 from .files import TRADES
 from .trades import SETTLE, Archive, TradeKeeper, TradeRecorder, TradeStore
@@ -69,30 +69,7 @@ def health(root: Path, now: datetime) -> Dict[str, Tuple[bool, str]]:
 
 
 def health_server(root: Path, port: int, host: str = "0.0.0.0") -> ThreadingHTTPServer:
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            parts = [p for p in self.path.split("?")[0].split("/") if p]
-            if parts[:1] != ["health"] or len(parts) > 2 or parts[1:] not in ([], ["boards"], ["trades"]):
-                self.send_error(404)
-                return
-            try:
-                state = health(root, datetime.now(timezone.utc))
-            except Exception as exc:
-                logger.exception("Health page")
-                state = {name: (False, f"unreadable: {type(exc).__name__}") for name in ("boards", "trades")}
-            if len(parts) == 2:
-                state = {parts[1]: state[parts[1]]}
-            body = json.dumps({name: {"ok": ok, "detail": text} for name, (ok, text) in state.items()}).encode()
-            self.send_response(200 if all(ok for ok, _ in state.values()) else 503)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args) -> None:
-            pass  # two probes a minute
-
-    return ThreadingHTTPServer((host, port), Handler)
+    return health_page.health_server(("boards", "trades"), lambda now: health(root, now), port, host)
 
 
 async def run(root: Path, boards_max_bytes: int, trades_max_bytes: int, port: int) -> None:

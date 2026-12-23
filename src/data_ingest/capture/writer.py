@@ -8,7 +8,8 @@ stream goes on with a Clear and a fresh book.
 
 The sidecar says what the file cannot say in format version 1 (which kind of
 stream, the tick and the lot) and how the day went: counts, time range, holes,
-defects. It is rewritten in place while the day is open.
+time without data (`outage.py`), defects. It is rewritten in place while the
+day is open. A day without an event has a sidecar and no event file.
 
 The checkpoints are the books the exchange published during the day, one JSON
 line each, to check a replay against (`verify.py`).
@@ -18,21 +19,74 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
+import time
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import BinaryIO, Iterable, List, Optional
 
 from .bitstamp import Instrument, Snapshot
-from .events import HEADER, RECORD, Event, write_header
-from .files import CHECKPOINTS, EVENTS, SIDECAR, day_stem, with_suffix
+from .events import HEADER, RECORD, Event, EventType, write_header
+from .files import CHECKPOINTS, EVENTS, SIDECAR, day_of, day_stem, stem_of, with_suffix
+from .outage import Outage
+
+logger = logging.getLogger("data_ingest.capture")
+
+#: A pair last recorded longer ago than this, in days, is one that was given
+#: up and is taken up again: the days in between are not an outage.
+LONGEST_OUTAGE = 31
+
+
+def settle(root: Path, instrument: Instrument, today: date) -> None:
+    """Writes the sidecars that the days before `today` lack, `today` being
+    the day the recorder is at: it has done with the others. A day that cannot
+    be settled keeps the sidecar it has."""
+    for day in unsettled_days(root, instrument, today):
+        try:
+            writer = DayWriter(root, instrument, day)
+            writer.outage.follow(writer.read_earlier())
+            writer.close(closed=True)
+        except Exception as exc:
+            logger.warning("%s: the sidecar of %s cannot be completed: %s", instrument.pair, day, exc)
+
+
+def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date]:
+    """The days before `today` whose sidecar does not say how they ended,
+    because the recording stopped in them for good, and those between two
+    recorded days that have no sidecar: nobody recorded them."""
+    folder = day_stem(root, instrument.venue, instrument.pair, today).parent
+    sidecars = {day_of(stem_of(path)): path for path in folder.glob(f"{instrument.pair}-????-??-??{SIDECAR}")}
+    found = sorted(day for day in sidecars if day < today)
+    days = [day for day in found if _left_open(sidecars[day])]
+    for day, following in zip(found, found[1:] + [today]):
+        if (following - day).days <= LONGEST_OUTAGE:
+            days += [day + timedelta(days=n) for n in range(1, (following - day).days)]
+    return sorted(days)
+
+
+def _left_open(path: Path) -> bool:
+    """Whether the day of a sidecar is still to be closed. One whose events
+    were compressed or removed is not: they cannot be resumed."""
+    sidecar = _read_json(path)
+    return not sidecar.get("closed") and (with_suffix(stem_of(path), EVENTS).exists() or sidecar.get("events") == 0)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 class DayWriter:
     """Appends to the files of one day. Reopening a day that already has a
     file resumes it: a record cut short by a crash is dropped and numbering
-    goes on from the last one."""
+    goes on from the last one. The time without data of what the file held is
+    then unknown, until `outage` is made to follow `read_earlier`. The event
+    file is created by the first event."""
 
     def __init__(self, root: Path, instrument: Instrument, day: date):
         self.instrument = instrument
@@ -49,14 +103,14 @@ class DayWriter:
         self.events = 0
         self.first_ts_recv: Optional[int] = None
         self.last_ts_recv: Optional[int] = None
+        self.outage = Outage(day)
+        self._earlier = 0  # the records the file held when it was resumed
+        self._file: Optional[BinaryIO] = None
 
-        previous = self._read_sidecar()
-        self._file = open(self.path, "ab")
-        size = self._file.tell()
-        if size < HEADER.size:
-            self._file.truncate(0)
-            write_header(self._file)
-        else:
+        self.quality.update(_read_json(self.sidecar_path).get("quality", {}))
+        size = self.path.stat().st_size if self.path.exists() else 0
+        if size >= HEADER.size:
+            self._open()
             whole = (size - HEADER.size) // RECORD.size
             self._file.truncate(HEADER.size + whole * RECORD.size)
             self.events = whole
@@ -67,17 +121,39 @@ class DayWriter:
                     self.seq, self.last_ts_recv = last[2], last[1]
                     tail.seek(HEADER.size)
                     self.first_ts_recv = RECORD.unpack(tail.read(RECORD.size))[1]
-            self.quality.update(previous.get("quality", {}))
+            self._earlier = whole
+            self.outage.complete = whole == 0
 
-    def _read_sidecar(self) -> dict:
-        try:
-            return json.loads(self.sidecar_path.read_text())
-        except (OSError, ValueError):
-            return {}
+    def read_earlier(self) -> Outage:
+        """Goes over the events the file held when it was resumed. It only
+        reads, up to where this writer started: a thread can do it while events
+        are appended. The events and not the sidecar, which is older than a
+        crash and may describe events a power cut took back. The header is not
+        checked: a damaged one did not keep the day from being resumed."""
+        earlier = Outage(self.day)
+        if not self._earlier:
+            return earlier
+        with open(self.path, "rb") as events:
+            events.seek(HEADER.size)
+            left = self._earlier
+            while left:
+                chunk = events.read(RECORD.size * min(left, 65536))
+                left -= len(chunk) // RECORD.size
+                if len(chunk) % RECORD.size or not chunk:
+                    raise ValueError(f"{self.path}: shorter than when it was resumed")
+                earlier.replay([chunk])
+        return earlier
+
+    def _open(self) -> BinaryIO:
+        self._file = open(self.path, "ab")
+        if self._file.tell() < HEADER.size:
+            self._file.truncate(0)
+            write_header(self._file)
+        return self._file
 
     def write(self, events: Iterable[Event]) -> None:
         """Appends events, numbering them (their own `seq` is ignored)."""
-        write = self._file.write
+        write = (self._file or self._open()).write
         for event in events:
             self.seq += 1
             write(RECORD.pack(event.ts, event.ts_recv, self.seq, event.order_id, event.price, event.qty,
@@ -86,6 +162,7 @@ class DayWriter:
             if self.first_ts_recv is None:
                 self.first_ts_recv = event.ts_recv
             self.last_ts_recv = event.ts_recv
+            self.outage.event(event.ts, event.type is EventType.CLEAR)
 
     def gap(self) -> None:
         """Marks a hole: the next event skips a number. Nothing to mark in a
@@ -101,11 +178,13 @@ class DayWriter:
             out.write(gzip.compress(line.encode() + b"\n"))
 
     def flush(self) -> None:
-        self._file.flush()
+        if self._file is not None:
+            self._file.flush()
 
-    def save(self, closed: bool = False) -> None:
-        """Flushes the events and rewrites the sidecar."""
-        self._file.flush()
+    def save(self, closed: bool = False, now: Optional[int] = None) -> None:
+        """Flushes the events and rewrites the sidecar, as of `now` (the
+        clock's time by default). A day that is closed is counted to its end."""
+        self.flush()
         sidecar = {
             "format": "QMEV",
             "version": 1,
@@ -121,6 +200,7 @@ class DayWriter:
             "last_seq": self.seq,
             "first_ts_recv": self.first_ts_recv,
             "last_ts_recv": self.last_ts_recv,
+            **self.outage.describe(self.outage.end if closed else time.time_ns() if now is None else now),
             "closed": closed,
             "quality": dict(sorted(self.quality.items())),
         }
@@ -128,6 +208,10 @@ class DayWriter:
         temporary.write_text(json.dumps(sidecar, indent=2) + "\n")
         os.replace(temporary, self.sidecar_path)
 
-    def close(self, closed: bool = False) -> None:
-        self.save(closed)
-        self._file.close()
+    def close(self, closed: bool = False, now: Optional[int] = None) -> None:
+        """`closed` when the day is over. The sidecar only says so if the whole
+        file was counted: `settle` comes back to it otherwise."""
+        self.save(closed and self.outage.complete, now)
+        if self._file is not None:
+            self._file.close()
+            self._file = None
