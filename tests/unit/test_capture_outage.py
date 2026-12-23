@@ -196,6 +196,18 @@ def test_a_time_that_goes_back_does_not_count_twice(size):
     assert late.last_ts == ns("00:00:03")
 
 
+def test_what_an_earlier_run_recorded_goes_before_what_this_one_did():
+    earlier, outage = Outage(date(2026, 10, 11)), Outage(date(2026, 10, 11))
+    outage.complete = False
+    for text, clear in (("00:00:02", True), ("00:00:09", False)):
+        earlier.event(ns(text), clear)
+    for text, clear in (("00:00:12", True), ("00:00:20", False)):
+        outage.event(ns(text), clear)
+    assert outage.describe(ns("00:00:21"))["seconds_without_data"] is None
+    outage.follow(earlier)
+    assert outage.describe(ns("00:00:21"))["seconds_without_data"] == 2 + 3 + 1
+
+
 def test_a_day_that_has_not_begun_lacks_nothing():
     assert Outage(date(2026, 10, 11)).describe(ns("23:59:00", day=10)) == {
         "last_ts": None, "seconds_without_data": 0, "counted_to": ns("00:00:00")}
