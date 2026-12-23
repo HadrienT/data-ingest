@@ -86,7 +86,7 @@ class DayWriter:
 
         size = self.path.stat().st_size if self.path.exists() else 0
         if size >= HEADER.size:
-            self._file = open(self.path, "ab")
+            self._open()
             whole = (size - HEADER.size) // RECORD.size
             self._file.truncate(HEADER.size + whole * RECORD.size)
             self.events = whole
@@ -105,14 +105,16 @@ class DayWriter:
                 events.seek(HEADER.size)
                 self.outage.replay(iter(lambda: events.read(RECORD.size * 65536), b""))
 
-    def _create(self) -> BinaryIO:
-        self._file = open(self.path, "wb")
-        write_header(self._file)
+    def _open(self) -> BinaryIO:
+        self._file = open(self.path, "ab")
+        if self._file.tell() < HEADER.size:
+            self._file.truncate(0)
+            write_header(self._file)
         return self._file
 
     def write(self, events: Iterable[Event]) -> None:
         """Appends events, numbering them (their own `seq` is ignored)."""
-        write = (self._file or self._create()).write
+        write = (self._file or self._open()).write
         for event in events:
             self.seq += 1
             write(RECORD.pack(event.ts, event.ts_recv, self.seq, event.order_id, event.price, event.qty,
@@ -171,3 +173,4 @@ class DayWriter:
         self.save(closed, now)
         if self._file is not None:
             self._file.close()
+            self._file = None

@@ -363,6 +363,21 @@ def test_the_days_nobody_recorded_are_settled_when_the_service_is_back(tmp_path)
     assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 14)) == []
 
 
+def test_a_new_day_that_cannot_be_opened_is_tried_again(tmp_path, monkeypatch):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("23:59:59")
+    monkeypatch.setattr(service, "unsettled_days", lambda *args: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        station.say("00:00:01", day=12)
+    monkeypatch.undo()
+    station.cut()  # what the session does of any error
+    station.book("00:00:05", day=12)
+    station.stop("00:00:05", day=12)
+    assert (counted(tmp_path), sidecar(tmp_path)["events"]) == (1, 4)
+    assert (sidecar(tmp_path, 12)["seconds_without_data"], sidecar(tmp_path, 12)["events"]) == (5, 3)
+
+
 def test_a_day_that_ended_without_an_event_is_settled_like_the_others(tmp_path):
     station = Station(tmp_path, "00:00:00")
     station.book("00:00:00")
