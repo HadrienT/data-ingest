@@ -3,7 +3,7 @@
 The schema `refdata` holds what quant-trading reads before trading and never
 builds itself (its ADR-011): the exchange calendars, the listed contracts and
 their products, and how far every dataset goes. quant-trading reads it
-through a read-only role, `refdata_reader`.
+through a read-only role ("Read-only access", below).
 
 | Table | Source | Schedule |
 |---|---|---|
@@ -240,10 +240,28 @@ docker exec -i data-ingest-postgres \
 ```
 
 creates the group `refdata_reader` (NOLOGIN, SELECT on every present and
-future table of `refdata`), once, as the role the sources write with. The
-login quant-trading uses is created out of band, so its password is never in
-a file:
+future table of `refdata`), once, as the role the sources write with.
 
-```sql
-CREATE ROLE quant_trading LOGIN PASSWORD '...' IN ROLE refdata_reader;
+quant-trading also reads the settlements its futures decisions rest on and
+the rates, dividends and vols its option book is valued with. A second script,
+run after the first,
+
+```bash
+docker exec -i data-ingest-postgres \
+  psql -U dataingest -d dataingest -v ON_ERROR_STOP=1 -1 < scripts/trading_roles.sql
+```
+
+creates the group `trading_reader`, a member of `refdata_reader` that can also
+SELECT from `prices.index_futures_daily`, `options.chain_iv`,
+`options.chain_iv_loads`, `options.chain_iv_expiries` and
+`options.chain_iv_dividends` (#65). The other tables of those two schemas,
+present and future, stay closed to it.
+
+The login quant-trading uses is created out of band, so its password is never
+in a file. `\password` asks for it without showing it, and sends it hashed:
+
+```
+$ docker exec -it data-ingest-postgres psql -U dataingest -d dataingest
+dataingest=# CREATE ROLE quant_trading LOGIN IN ROLE trading_reader;
+dataingest=# \password quant_trading
 ```

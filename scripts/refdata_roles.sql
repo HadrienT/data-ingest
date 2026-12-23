@@ -8,10 +8,8 @@
 --     psql -U dataingest -d dataingest -v ON_ERROR_STOP=1 < scripts/refdata_roles.sql
 --
 -- `refdata_reader` is a group (NOLOGIN): SELECT on every table and view of
--- `refdata`, present and future, nothing else. The role quant-trading logs in
--- with is a member, created out of band so its password never sits in a file:
---
---   CREATE ROLE quant_trading LOGIN PASSWORD '...' IN ROLE refdata_reader;
+-- `refdata`, present and future, nothing else. quant-trading reads through the
+-- group of scripts/trading_roles.sql, which is a member of this one.
 
 DO $$
 BEGIN
