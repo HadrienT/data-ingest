@@ -45,6 +45,7 @@ def conn():
         # Created after the scripts: open in refdata (default privileges), closed elsewhere.
         connection.execute("CREATE TABLE refdata.test_later (date DATE)")
         connection.execute("CREATE TABLE prices.test_later (date DATE)")
+        connection.execute("CREATE TABLE options.test_later (date DATE)")
         connection.execute(sql.SQL("CREATE ROLE {} LOGIN IN ROLE trading_reader").format(sql.Identifier(LOGIN)))
         connection.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(LOGIN)))
         yield connection
@@ -58,14 +59,23 @@ def test_the_login_reads_the_table(conn, schema, table):
     conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(sql.Identifier(schema, table)))
 
 
-@pytest.mark.parametrize("schema, table", CLOSED + [("prices", "test_later")])
+@pytest.mark.parametrize("schema, table", CLOSED + [("prices", "test_later"), ("options", "test_later")])
 def test_every_other_table_is_closed(conn, schema, table):
     with pytest.raises(errors.InsufficientPrivilege):
         conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(sql.Identifier(schema, table)))
 
 
 @pytest.mark.parametrize("schema, table", READ)
-@pytest.mark.parametrize("statement", ["DELETE FROM {}", "INSERT INTO {} (date) VALUES ('2026-01-02')", "TRUNCATE {}"])
+@pytest.mark.parametrize(
+    "statement",
+    ["DELETE FROM {}", "INSERT INTO {} (date) VALUES ('2026-01-02')", "UPDATE {} SET date = NULL", "TRUNCATE {}"],
+)
 def test_the_login_writes_nowhere(conn, schema, table, statement):
     with pytest.raises(errors.InsufficientPrivilege):
         conn.execute(sql.SQL(statement).format(sql.Identifier(schema, table)))
+
+
+@pytest.mark.parametrize("schema", ["prices", "options", "refdata"])
+def test_the_login_creates_nothing(conn, schema):
+    with pytest.raises(errors.InsufficientPrivilege):
+        conn.execute(sql.SQL("CREATE TABLE {} (date DATE)").format(sql.Identifier(schema, "test_own")))

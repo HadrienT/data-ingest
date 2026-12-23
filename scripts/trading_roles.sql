@@ -9,6 +9,7 @@
 -- can SELECT from the five tables below, nothing else in `prices` and `options`:
 -- the tables are named, and no default privilege is set, so a new table of
 -- those schemas stays closed until it is added here. A missing table is an error.
+-- The script only adds: a table taken off the list needs its own REVOKE.
 --
 -- The role quant-trading logs in with is a member, created out of band so its
 -- password never sits in a file (docs/refdata.md, "Read-only access").
