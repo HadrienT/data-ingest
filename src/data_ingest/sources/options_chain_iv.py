@@ -25,13 +25,15 @@ Per day, in this order:
    comes from its own parity: on a short expiry, the free slope's error on DF
    is tens of points of rate. The free DF stays in `chain_iv_expiries`.
    DF is the curve's at the expiry's own `payment_years`; the vols keep T.
-4. **The American chains** (ETFs and stocks): DF from the same curve at T; F from
-   carry, `(S - PV(dividends)) exp((r - q) T)`, with the discrete cash
-   dividends projected from prices.dividends for every ticker that has a
-   history, index ETFs included (a regular payer's last year, grown by its
-   growth on the year before; else the last amount, at the last observed
-   frequency: see `dividend_schedule`), and the continuous trailing yield of prices.dividend_yields as
-   the fallback (see `carry_of`). Near the money, the parity forward K + (C - P) / DF is kept as
+4. **The American chains** (ETFs and stocks): DF from the same curve, from the
+   premium's payment to the strike's; F from carry over the years between two
+   payments of shares (`share_payment_years`, #111),
+   `(S - PV(dividends)) exp((r - q) T)` with r and q per year of T, with the
+   discrete cash dividends projected from prices.dividends for every ticker
+   that has a history, index ETFs included (a regular payer's last year, grown
+   by its growth on the year before; else the last amount, at the last observed
+   frequency: see `dividend_schedule`), and the continuous trailing yield of
+   prices.dividend_yields as the fallback (see `carry_of`). Near the money, the parity forward K + (C - P) / DF is kept as
    a diagnostic: its gap from the carry forward measures the spot's
    asynchrony (SPY's options close at 16:15, its stored close is 16:00's), and
    its dispersion rejects an expiry with inconsistent quotes (SPY's
@@ -51,9 +53,11 @@ dividend is paid at the open (09:30 New York) of its ex-date, its `ttm`
 counted like the expiries' from the valuation time; the forward of an expiry
 of maturity T and implied rate r is
 
-    F(T) = (S - sum over ttm_i <= T of amount_i exp(-r ttm_i)) / DF(T),
+    F(T) = (S - sum over ttm_i <= T of amount_i exp(-r ttm_i)) / DF(T)^c,
 
-and `ttm_i <= T` holds exactly when the ex-date is on or before the expiry.
+c = carry_ttm / discount_ttm, which is 1 since 28 May 2024 (F is the
+numerator when discount_ttm is 0), and `ttm_i <= T` holds exactly when the
+ex-date is on or before the expiry.
 The parity branch (^SPX, ^XSP) and the continuous-yield fallback write none.
 
 Flags, never silent drops: a quote that fails a check is stored with a bit
@@ -126,8 +130,8 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
 #: Version 7 (#114) changed the parity outliers of the European chains.
-#: Version 8 (#111) counts the European chains' discounting from payment to
-#: payment: the curve moves, and the American chains read it.
+#: Version 8 (#111) counts the discounting from payment to payment: the
+#: European chains', so the curve moves, and the American chains'.
 METHOD_VERSION = 8
 #: The last version that changed a number of an American ticker. Their rows
 #: carry it, so a change of the European chains alone does not send the ETFs'
@@ -232,6 +236,13 @@ def _payment_calendar() -> np.busdaycalendar:
 
 _PAYMENTS = _payment_calendar()
 
+#: The business days a trade in shares takes to settle, by the first day of
+#: each rule: three, two from 5 September 2017, one from 28 May 2024. The
+#: compliance dates of SEC Rule 15c6-1(a), which OCC Rule 903 follows for the
+#: shares delivered on an exercise (82 FR 29598, 29 June 2017; 89 FR 5069,
+#: 25 January 2024).
+SHARE_SETTLEMENT = ((date.min, 3), (date(2017, 9, 5), 2), (date(2024, 5, 28), 1))
+
 
 def method_version(ticker: str) -> int:
     """The version of the method a ticker's rows are computed by."""
@@ -272,10 +283,14 @@ EXPIRY_COLUMNS = (
     Column("discount_source", "TEXT"),  # parity | parity_history | fred
     Column("implied_rate", "DOUBLE PRECISION"),  # -ln(DF) / T
     Column("implied_yield", "DOUBLE PRECISION"),  # r - ln(F / S) / T, S the stored close
-    #: The years DF discounts over: a European expiry's payment_years, an
-    #: American one's T. -ln(DF) / discount_ttm is the curve's zero rate where
+    #: The years DF discounts over, from the premium's payment to the
+    #: exercise's: payment_years, or share_payment_years for an American
+    #: expiry. -ln(DF) / discount_ttm is the curve's zero rate where
     #: discount_ttm > 0; it is 0, and DF 1, when both payments fall on one day.
     Column("discount_ttm", "DOUBLE PRECISION"),
+    #: American: the years the spot is carried over to the forward, from the
+    #: payment of shares bought at the session to that of the exercise.
+    Column("carry_ttm", "DOUBLE PRECISION"),
     Column("spot", "DOUBLE PRECISION"),
     Column("free_discount", "DOUBLE PRECISION"),  # European: the expiry's own parity DF
     Column("free_discount_se", "DOUBLE PRECISION"),
@@ -623,6 +638,40 @@ def payment_years(session: date, expiry: date) -> float:
     (docs/short-end-curve.md)."""
     paid = np.busday_offset(np.array([session, expiry], dtype="datetime64[D]"), 1, roll="backward", busdaycal=_PAYMENTS)
     return float((paid[1] - paid[0]).astype(int)) / 365.0
+
+
+def share_settlement(day: date) -> np.datetime64:
+    """The day shares traded, or exercised, on `day` are paid and delivered.
+    An expiry on a day off counts from the last session before it, and by the
+    rule in force on its own date."""
+    lag = next(n for since, n in reversed(SHARE_SETTLEMENT) if day >= since)
+    return np.busday_offset(np.datetime64(day, "D"), lag, roll="backward", busdaycal=_PAYMENTS)
+
+
+def share_payment_years(session: date, expiry: date) -> Tuple[float, float]:
+    """The years an option on shares counts, ACT/365F (#111, decided on
+    2026-12-23), as (discounting, carry):
+
+    - DF runs from the premium's payment, a business day after the trade, to
+      the strike's, when the exercised shares are delivered;
+    - the forward carries the spot from the payment of shares bought at the
+      session to that same delivery.
+
+    The first is longer by what separates the premium's payment from the
+    shares': two business days until September 2017, one until 28 May 2024,
+    none since.
+
+    Sources: `SHARE_SETTLEMENT` for the shares and for the exercise, delivered
+    so many business days after its notice is tendered; `payment_years` for the
+    premium. Derived here: that a trade or an exercise follows the rule
+    of its own day (the texts give the date of the change, no transition), that
+    an option is exercised at its expiry, and the two intervals, from the
+    replication: long call, short put, shares sold at the session and strike
+    paid against delivery. An expiry beyond a change of rule is counted by the
+    new one even at a session that could not know it: one day."""
+    premium = np.busday_offset(np.datetime64(session, "D"), 1, roll="backward", busdaycal=_PAYMENTS)
+    delivered = share_settlement(expiry)
+    return tuple(float((delivered - paid).astype(int)) / 365.0 for paid in (premium, share_settlement(session)))
 
 
 def dividend_time(valuation: pd.Timestamp, ex_date: date) -> float:
@@ -1086,7 +1135,8 @@ def dividend_source(ticker: str, inputs: DayInputs) -> str:
     return "yield" if ticker in inputs.yields else "none"
 
 
-def carry_of(ticker: str, inputs: DayInputs, spot: float, rate: float, expiry: date) -> Tuple[american.Carry, Optional[date]]:
+def carry_of(ticker: str, inputs: DayInputs, spot: float, rate: float, expiry: date,
+             lag: float = 0.0) -> Tuple[american.Carry, Optional[date]]:
     """The carry of an American underlying to one expiry, and the date of
     the dividend data it rests on.
 
@@ -1096,17 +1146,21 @@ def carry_of(ticker: str, inputs: DayInputs, spot: float, rate: float, expiry: d
     out. On SPY 2026-11-25/26 this took the median call/put IV gap within
     |ln K/F| < 0.02 from 0.8 to 0.3 vol points (docs/sources.md). The
     continuous trailing yield (prices.dividend_yields) is the fallback for a
-    ticker without history; none, for one without either."""
+    ticker without history; none, for one without either.
+
+    `lag`: the part of `rate` that the spot does not earn, because shares are
+    paid after the option's premium (`share_payment_years`): a yield, so that
+    the forward grows at `rate - lag` while the price is discounted at `rate`."""
     source = dividend_source(ticker, inputs)
     if source == "discrete":
         history = inputs.dividends[ticker]
         cash = dividend_schedule(history, inputs.session, expiry)
         dividends = tuple((dividend_time(inputs.valuation, d.ex_date), d.amount) for d in cash)
-        return american.Carry(spot=spot, rate=rate, dividends=dividends), history["ex_date"].iloc[-1]
+        return american.Carry(spot=spot, rate=rate, dividend_yield=lag, dividends=dividends), history["ex_date"].iloc[-1]
     if source == "yield":
         yield_date, q = inputs.yields[ticker]
-        return american.Carry(spot=spot, rate=rate, dividend_yield=q), yield_date
-    return american.Carry(spot=spot, rate=rate), None
+        return american.Carry(spot=spot, rate=rate, dividend_yield=q + lag), yield_date
+    return american.Carry(spot=spot, rate=rate, dividend_yield=lag), None
 
 
 def _time_to_settlement(valuation: pd.Timestamp, root: str, expiry: date) -> Optional[float]:
@@ -1254,24 +1308,26 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
                 quotes.append(rows)
             expiry_rows.append(row)
 
-    # 3. American expiries, at the curve's DF and the carry forward. Their
-    # discounting counts their own T: when their premium, shares and exercise
-    # are paid is another convention, not measured (#111).
+    # 3. American expiries, at the curve's DF and the carry forward, both
+    # counted from payment to payment (#111). The rates are per year of T, the
+    # tree's time: over T they earn what the curve does between the payments.
     dividend_dates: Dict[str, Optional[date]] = {}
     for (ticker, root, expiry), group in chain[chain["ticker"].isin(american_tickers)].groupby(["ticker", "root", "expiry"]):
         ttm = years_between(valuation, settlement_time(expiry, "pm"))
         if ttm <= 0:
             continue
-        discount = float(curve.discount(ttm))
-        rate = -np.log(discount) / ttm
+        paid, carried = share_payment_years(session, expiry)
+        zero = float(curve.rate(paid))
+        discount = float(curve.discount(paid))
+        rate, lag = -np.log(discount) / ttm, zero * (paid - carried) / ttm
         spot = closes.get(ticker)
-        base = dict(ttm=ttm, discount=discount, discount_source=curve.source, implied_rate=rate, discount_ttm=ttm,
-                    spot=spot, forward_source="carry")
+        base = dict(ttm=ttm, discount=discount, discount_source=curve.source, implied_rate=rate, discount_ttm=paid,
+                    carry_ttm=carried, spot=spot, forward_source="carry")
         if spot is None:
             expiry_rows.append(_expiry_row(day, ticker, expiry, root, "american", status="rejected",
                                            rejection_reason="no_spot", n_quotes=0, **base))
             continue
-        carry, dividend_dates[ticker] = carry_of(ticker, inputs, spot, rate, expiry)
+        carry, dividend_dates[ticker] = carry_of(ticker, inputs, spot, rate, expiry, lag)
         forward = carry.forward(ttm)
 
         outliers, violations = _american_bounds(group, carry, discount, ttm)

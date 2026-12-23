@@ -334,7 +334,7 @@ def test_a_day_without_quotes_may_be_the_first_after_a_column_is_added(db, clean
     source, window = _IV(), Window(start=DAY, end=DAY)
     run_source(db, source, window)
     with db.connect() as conn:
-        conn.execute(f'ALTER TABLE "{SCHEMA}".{iv.EXPIRIES_TABLE} DROP COLUMN discount_ttm')
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{iv.EXPIRIES_TABLE} DROP COLUMN discount_ttm, DROP COLUMN carry_ttm')
     unknown = spx_chain()
     _store_snapshot(db, chain=unknown[unknown["root"] == "SPX"].assign(root="SPXZ"))
     with pytest.raises(RuntimeError, match=r"\^SPX"):  # unusable, as before

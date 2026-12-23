@@ -183,7 +183,7 @@ def test_the_day_count_of_the_curve_recomputes_the_index_and_the_etfs(db, clean,
         before.setattr(iv, "AMERICAN_METHOD_VERSION", 6)
         run_source(db, source, window)
     with db.connect() as conn:
-        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm')
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm, DROP COLUMN carry_ttm')
         assert source.days_to_compute(conn, window) == [("optionsdx", DAY, hiv.SCOPE["optionsdx"])]
     run_source(db, source, window)
     assert {load[3] for load in _loads(db).values()} == {iv.METHOD_VERSION}
@@ -199,7 +199,7 @@ def test_a_day_without_quotes_may_be_the_first_after_a_column_is_added(db, clean
     source, window = _HistoryIV(), Window(start=DAY, end=DAY)
     run_source(db, source, window)
     with db.connect() as conn:
-        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm')
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm, DROP COLUMN carry_ttm')
     unknown = spx_chain()
     _store_history(db, "thetadata", chain=unknown[unknown["root"] == "SPX"].assign(root="SPXZ"))
     assert run_source(db, source, window) == 0
