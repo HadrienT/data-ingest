@@ -1,7 +1,157 @@
 # The short end of the SPX parity curve (#111)
 
-23 December 2026. Nothing in the method is changed. The first two sections are enough
-to decide; the rest is the evidence.
+23 December 2026. First what was decided and done (method version 8), then the study it
+rests on, as it was read to decide: there, "today" is the method up to version 7.
+
+## Decided on 2026-12-23
+
+1. **Counted from payment to payment for ^SPX and ^XSP: yes.** The ETFs and the stocks
+   follow: they read the new curve.
+2. The first node's rule from 25 to 10 bp: not now.
+3. No overnight anchor.
+
+### What version 8 does
+
+Premium and exercise are both paid in cash one business day later, so the curve's nodes
+and the index expiries' DF count the whole days between those two payments
+(`payment_years`, stored as `discount_ttm`). The vols keep their T. An ETF's DF is read
+on the new curve at its own T.
+
+What is assumed:
+
+- **One day throughout for the index options.** The two or three days of before 28 May
+  2024 are in the rules for options delivered in shares. For cash-settled ones no text
+  read says they changed, and the quotes of 2019-2023 say one day (1.06 (0.07) below).
+- **Columbus Day and Veterans Day are not payment days.** The exchange trades, the banks
+  are closed, and FINRA says neither is a settlement date
+  ([notice of 1 December 2020](https://www.finra.org/rules-guidance/notices/information-notice-120120)).
+  That is about securities; the quotes agree for ^SPX: r times the days these holidays add
+  has a coefficient of 1.55 (0.36), where 1 is expected and 0 would be a day like another
+  (33 to 208 sessions by sample). *
+- Every other day the exchange closes is no payment day either, Good Friday and the days
+  of mourning included. Not tested.
+- ^XSP: 0.96 (0.28) on the 15 sessions stored, so consistent, but known loosely. *
+
+### What moves
+
+58 sessions spread over the samples, computed by both versions from the same quotes;
+the ETFs are SPY, QQQ and IWM, strikes within 5.5 % of the money. Median of the
+absolute change, 95th percentile in brackets. *
+
+| Expiry | Curve's zero rate, bp | ^SPX DF, bp | ^SPX vol, points | ETF forward, bp | ETF vol, points |
+|---|---|---|---|---|---|
+| **ThetaData 2023-2026** (24 sessions) | | | | | |
+| 7 to 14 days | 22 (76) | 1.2 (4.4) | 0.001 (0.006) | 0.6 (2.7) | 0.02 (0.14) |
+| 14 to 30 days | 28 (76) | 0.7 (5.6) | 0.001 (0.006) | 1.7 (5.3) | 0.07 (0.18) |
+| 30 to 60 days | 18 (47) | 0.0 (4.3) | 0.000 (0.005) | 2.3 (4.8) | 0.06 (0.15) |
+| 60 to 120 days | 9 (18) | 0.1 (0.4) | 0.000 (0.001) | 2.2 (3.9) | 0.04 (0.08) |
+| 120 days to 1 year | 4 (9) | 0.0 (0.2) | 0.000 (0.000) | 2.3 (4.7) | 0.03 (0.06) |
+| over 1 year | 1 (3) | 0.0 (4.5) | 0.000 (0.000) | 2.5 (4.2) | 0.02 (0.04) |
+| **OptionsDX 2019-2023** (20) | | | | | |
+| 14 to 30 days | 4 (47) | 0.7 (3.7) | 0.001 (0.006) | 0.2 (2.9) | 0.01 (0.11) |
+| 30 to 60 days | 4 (37) | 0.1 (4.8) | 0.000 (0.006) | 0.4 (4.1) | 0.01 (0.12) |
+| over 1 year | 1 (3) | 0.0 (0.2) | 0.000 (0.000) | 0.9 (2.9) | 0.01 (0.03) |
+| **OptionsDX 2012-2018** (14) | | | | | |
+| 14 to 30 days | 2 (34) | 0.4 (1.9) | 0.000 (0.002) | 0.1 (1.6) | 0.01 (0.13) |
+| 30 to 60 days | 2 (9) | 0.0 (2.0) | 0.000 (0.002) | 0.3 (2.8) | 0.01 (0.09) |
+| over 1 year | 0 (1) | 0.0 (0.0) | 0.000 (0.000) | 0.7 (2.0) | 0.01 (0.02) |
+
+Vols within 2 % of the money. ^SPX's parity residuals do not move (their dispersion over
+the band is the same to 0.01 in every row), nor does which of its expiries are accepted;
+seven of SPY's change side, six of them accepted now (4,943 expiries in all).
+
+### The ETFs' own prices: not better served, slightly worse
+
+The gap between an ETF's own parity forward and the forward we carry, bp of the forward,
+on expiries accepted by both; standard error of the change by session. *
+
+| | Expiries | Mean absolute gap, before | after | Change |
+|---|---|---|---|---|
+| OptionsDX 2012-2018 | 363 | 15.3 | 15.1 | −0.16 (0.06) |
+| OptionsDX 2019-2023 | 707 | 14.6 | 14.6 | −0.01 (0.10) |
+| ThetaData 2023-2026 | 1,100 | 16.1 | 16.8 | **+0.72 (0.19)** |
+
+It is small next to the gap itself (dividends, the time between the close and the
+quotes), and it has a cause. **The ETFs too are financed from payment to payment, on the
+stocks' cycle.** On the stored expiries under 60 days with rates above 2 %, their parity
+forward follows r times the extra days, session by session, with a coefficient of *
+
+| | Counted T+1 | Counted T+2 | Both together |
+|---|---|---|---|
+| ThetaData, June 2023 to 27 May 2024 (248 sessions) | 0.81 (0.01) | 0.87 (0.00) | 0.05 (0.01), **0.83 (0.01)** |
+| ThetaData, since 28 May 2024 (638) | 0.82 (0.00) | 0.56 (0.01) | **0.81 (0.01)**, 0.01 (0.00) |
+
+and the change of cycle falls on the date of the rule. Why 0.8 and not 1 is not
+explained; de-Americanizing at our own forward may pull it back. The old curve gave the
+ETFs those days by accident, having read them off index expiries of the same dates;
+version 8 takes them away.
+
+**A decision to take before the recompute**: count the ETFs' and the stocks' days from
+payment to payment too, T+3, T+2 then T+1. Not done here: it goes beyond what was decided.
+On the same 58 sessions it takes the change on ThetaData from +0.72 to +0.20 (0.20) bp, and
+the scatter of a session's expiries under 60 days about their own line, bp: *
+
+| | Before | Version 8 | ETFs' days counted too |
+|---|---|---|---|
+| Sessions of T+1 (17) | 1.80 | 1.67 | **1.40** |
+| Sessions of T+2 (30) | 1.62 | 1.48 | **1.22** |
+| Sessions of T+3, low rates (11) | 0.87 | 0.78 | 0.85 |
+
+Recommended: yes, before the recompute. Later, the ETFs' five hours are run twice.
+
+### What a deploy does, and what it does not
+
+- **By itself**: nothing at once. The next daily run of `options-chain-iv` recomputes the
+  stored days of its five-day window, index, ETFs and stocks together. Its older days and
+  the whole history stay at versions 6 and 7 until someone runs the commands below.
+  `options-chain-history-iv` has no schedule.
+- **While versions are mixed**, a day of one source is never mixed: its quotes, expiries
+  and registry row are replaced in one transaction. A series across days is: by the table
+  above, an ETF's forwards step by about 2 bp and its vols by under 0.1 point at the seam.
+  `method_version` tells the rows apart, 8 against 6 (ETFs, stocks) and 7 (index).
+- **quant-modeling pins no version** (read at its `main` of today). Its site reads the
+  latest snapshot, so it moves with the first daily run; the version is part of the
+  chain's fingerprint, so a valuation recorded before replays as `drifted_inputs`, which is
+  true. Its option backtest reads `forward` and `discount` of ^SPX from
+  `chain_history_iv_expiries` without looking at the version: during the recompute, a
+  backtest over several years mixes both counts and its fingerprint changes. The site's
+  rate at a horizon is −ln DF / T, so for a product on ^SPX itself it now shows the extra days: at
+  4.5 %, up to 60 bp at 15 days and 30 at a month, by the weekday. The DF, hence the price, is
+  the quotes' own.
+
+### The recompute
+
+Not launched. After the deploy, from `~/data-ingest`, outside the evening run, and with no
+merge during it: a deploy does not wait for a manual run.
+
+```bash
+# 0. What is to do: the first line counts the (source, day) pairs.
+docker compose run --rm --no-deps ingest run options-chain-history-iv --since 2008-01-01 --until 2026-12-31 --dry-run | head -1
+df -h /var/lib/docker                           # 10 GB free at least
+
+# 1. The snapshot, what the site reads: about 1.5 hours, one process.
+docker compose run --rm -T --no-deps ingest run options-chain-iv --since 2026-09-01 </dev/null
+
+# 2. The history, latest years first, vacuumed after each: 6 to 7 hours with 12 workers.
+for y in $(seq 2026 -1 2008); do
+  docker compose run --rm -T --no-deps -e CHAIN_HISTORY_IV_WORKERS=12 ingest run options-chain-history-iv --since $y-01-01 --until $y-12-31 </dev/null || break
+  docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "VACUUM (ANALYZE) options.chain_history_iv"' || break
+done
+
+# 3. Both must say 0: rows of an older version, and expiries without the new column.
+docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "
+  SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 8)
+       + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 8) AS old_loads,
+         (SELECT count(*) FROM options.chain_history_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL)
+       + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS old_expiries"'
+```
+
+- **To resume**: the same commands. Without `--full`, a run skips what is at version 8.
+- **Duration**: the last runs took 4 h 44 for 21,823 ETF days with 12 workers and 1 h 21 for
+  4,370 ^SPX days; the vacuums come on top. Extrapolated, not measured on this version.
+- **Disk**: a run deletes and inserts, and the space is reused once vacuumed. The fullest
+  year, 2023, is 9.8 M rows, so about 3.5 GB of growth at 0.33 KB a row with the indexes,
+  and 1 to 2 GB of WAL. In a single run it would be 28 GB: more than the disk has.
 
 ## In short
 
@@ -19,10 +169,10 @@ The rate our ^SPX curve gives for the next few weeks jumps by 39 to 54 bp a day
   and stocks, 0.4 on the worst 5 % of cases. Do not read `implied_rate` under two
   months as a rate.
 
-## What to decide
+## What there was to decide
 
 1. **Count from payment to payment for ^SPX and ^XSP: recommended.** The ETFs read
-   their rate off the same curve, so say what they do:
+   their rate off the same curve, so say what they do (decided: they follow):
    - *they follow* (my choice, its effect on their own prices not measured): one
      curve, and their history recomputed, about 5 hours with 12 workers;
    - *they keep today's curve*: no recompute for them, a second curve in the code.
@@ -71,15 +221,15 @@ payment to payment, 17 and 21 above. *
 
 **The weak points of decision 1.** Nothing supports it in 2010-2018, when rates were
 too low to see it: coefficient −0.05 (0.59), and the count alone does slightly worse.
-^XSP is assumed from its contract, not measured. Columbus Day and Veterans Day, when
-the exchange opens and banks close, are counted as business days, untested.
+The tables below count Columbus Day and Veterans Day as business days and an AM expiry 0.27
+day short. With version 8's count the *paid* rows move by 0.4 at most (*today, paid*: +0.9
+(0.4), −0.9 (0.3), −1.6 (0.5), then −4.7 (0.9) and −2.2 (0.8)). The script now uses that count.
 
 **The ETFs have another rule.** Physically settled options were delivered on the third
 business day after exercise until 5 September 2017, on the second until 28 May 2024, on
 the first since (OCC Rule 903, [2017](https://www.govinfo.gov/content/pkg/FR-2017-06-29/pdf/2017-13583.pdf) and
 [2024](https://www.govinfo.gov/content/pkg/FR-2024-01-25/pdf/2024-01385.pdf)). Their
-stock leg has a cycle of its own. Read from the texts, not measured: whether the ETFs'
-own prices are better served by the new curve is not known.
+stock leg has a cycle of its own. Measured since: "The ETFs' own prices" above.
 
 **One snapshot a day is little.** Van Binsbergen, Diamond and Grotteria ("Risk-Free
 Interest Rates", JFE 143(1), 2022) take the day's median of fits made every minute;
@@ -159,7 +309,7 @@ say so and decide with that known.
 - They reach quant-modeling's ETF and stock surfaces and the short rate of its Pricing
   page, and the marks and deltas of quant-backtest's options.
 
-## What the change costs
+## What the change was expected to cost
 
 - **Numbers that move with decision 1**, under 60 days on ThetaData: `implied_rate` by 16
   to 22 bp (medians by maturity; 42 to 83 at the 95th percentile), `discount` by 0 to 1 bp
