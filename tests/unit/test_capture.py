@@ -732,14 +732,15 @@ def test_the_command_records_every_pair_it_is_given(tmp_path, monkeypatch):
 
     seen = {}
 
-    async def fake_run(root, pairs, check_interval, max_bytes, max_days):
-        seen.update(root=root, pairs=pairs, check_interval=check_interval, max_bytes=max_bytes, max_days=max_days)
+    async def fake_run(root, pairs, check_interval, max_bytes, max_days, port):
+        seen.update(root=root, pairs=pairs, check_interval=check_interval, max_bytes=max_bytes, max_days=max_days,
+                    port=port)
 
     monkeypatch.setattr(service, "run", fake_run)
     assert cli.main(["capture", "--pair", "btcusd,nearusd", "--dir", str(tmp_path), "--max-gb", "1.5",
-                     "--max-days", "14"]) == 0
+                     "--max-days", "14", "--port", "8080"]) == 0
     assert seen == {"root": tmp_path, "pairs": ["btcusd", "nearusd"], "check_interval": 600.0,
-                    "max_bytes": 1_500_000_000, "max_days": 14}
+                    "max_bytes": 1_500_000_000, "max_days": 14, "port": 8080}
 
 
 # ── live ─────────────────────────────────────────────────────────────────────

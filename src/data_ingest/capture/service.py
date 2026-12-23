@@ -19,6 +19,11 @@ start, each leaving a hole in the numbering of the file:
 - a later snapshot does not match the book (they are compared every
   `check_interval`, and kept as checkpoints for `verify`).
 
+The time without data is counted in the sidecar of each day (`outage.py`), and
+goes on being counted while a pair is not connected. Days that nobody recorded
+get a sidecar when the recording resumes. A page says whether the pairs are
+being recorded (`health.py`), for Docker's healthcheck and the alert.
+
 Nothing here touches Postgres: the capture must go on when the database is
 down. The catalogue is filled from the files (`sources/capture_catalogue.py`).
 """
@@ -28,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 from collections import deque
 from datetime import date, datetime, timezone
@@ -36,9 +42,11 @@ from typing import Callable, Deque, List, Optional, Sequence, Tuple
 
 import requests
 
+from ..core.health import health_server
 from .bitstamp import ORDER_EVENTS, REST_URL, WS_URL, Instrument, Normaliser, Snapshot, message_time_us
+from .health import CHECKS, health
 from .housekeeping import tidy
-from .writer import DayWriter
+from .writer import DayWriter, unsettled_days
 
 logger = logging.getLogger("data_ingest.capture")
 
@@ -57,6 +65,8 @@ RECENT = 30 * SECOND
 SILENCE = 30 * SECOND
 #: Time between two rounds of housekeeping, in seconds.
 TIDY_EVERY = 600.0
+#: Time between two ticks of a pair that receives nothing, in seconds.
+TICK_EVERY = 5.0
 FLUSH_EVERY = 1 * SECOND
 SAVE_EVERY = 15 * SECOND
 
@@ -74,7 +84,7 @@ class Recorder:
         self.check_interval = int(check_interval * SECOND)
         self.normaliser = Normaliser(instrument)
         self.live = False
-        self.writer = DayWriter(root, instrument, utc_day(now))
+        self.writer = self._open(utc_day(now))
         self.normaliser.defects = self.writer.quality
         self._buffer: List[Tuple[int, dict]] = []
         self._last_event_id: Optional[str] = None
@@ -124,15 +134,18 @@ class Recorder:
         self._recent.clear()
 
     def tick(self, now: int) -> None:
+        if not self.live:
+            # No message will move to the new day before the next book.
+            self._roll(now, dump=False)
         if now - self._saved >= SAVE_EVERY:
-            self.writer.save()
+            self.writer.save(now=now)
             self._saved = self._flushed = now
         elif now - self._flushed >= FLUSH_EVERY:
             self.writer.flush()
             self._flushed = now
 
-    def close(self) -> None:
-        self.writer.close()
+    def close(self, now: Optional[int] = None) -> None:
+        self.writer.close(now=now)
 
     # ------------------------------------------------------------- internals
 
@@ -186,13 +199,19 @@ class Recorder:
             self._recent.popleft()
         self._clock(ts_recv - at * 1000)
 
+    def _open(self, day: date) -> DayWriter:
+        """The files of `day`, once the days before it are settled."""
+        for missed in unsettled_days(self.root, self.instrument, day):
+            DayWriter(self.root, self.instrument, missed).close(closed=True)
+        return DayWriter(self.root, self.instrument, day)
+
     def _roll(self, ts_recv: int, dump: bool) -> None:
         """Moves to the file of a new day, which starts with the whole book."""
         day = utc_day(ts_recv)
         if day <= self.writer.day:
             return
         self.writer.close(closed=True)
-        self.writer = DayWriter(self.root, self.instrument, day)
+        self.writer = self._open(day)
         self.normaliser.defects = self.writer.quality
         if dump:
             self.writer.write(self.normaliser.dump(ts_recv))
@@ -293,6 +312,18 @@ async def _record(recorder: Recorder, connect: Callable) -> None:
         await asyncio.sleep(wait)
 
 
+async def _keep_counting(recorders: Sequence[Recorder]) -> None:
+    """Ticks the pairs whose session does not: while a connection cannot be
+    made, the sidecars go on saying how long nothing was recorded."""
+    while True:
+        await asyncio.sleep(TICK_EVERY)
+        for recorder in recorders:
+            try:
+                recorder.tick(time.time_ns())
+            except Exception:
+                logger.exception("%s: the sidecar cannot be written", recorder.instrument.pair)
+
+
 async def _housekeep(root: Path, recorders: Sequence[Recorder], max_bytes: int, max_days: int = 0) -> None:
     """Compresses the days that are over and keeps the directory within its
     budget, in a thread: compressing a day takes minutes, the feed does not
@@ -307,12 +338,16 @@ async def _housekeep(root: Path, recorders: Sequence[Recorder], max_bytes: int, 
 
 
 async def run(root: Path, pairs: Sequence[str] = ("btcusd",), check_interval: float = 600.0,
-              max_bytes: int = 0, max_days: int = 0) -> None:
+              max_bytes: int = 0, max_days: int = 0, port: int = 0) -> None:
     """Records until cancelled. `max_days` is how many days before today are
     kept, `max_bytes` the budget of the whole directory (0: no limit; both 0:
-    nothing is ever removed)."""
+    nothing is ever removed). `port` is the health page's (0: no page)."""
     from websockets.asyncio.client import connect
 
+    server = None
+    if port:
+        server = health_server(CHECKS, lambda now: health(root, pairs, now), port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
     recorders: List[Recorder] = []
     try:
         for pair in pairs:
@@ -322,7 +357,10 @@ async def run(root: Path, pairs: Sequence[str] = ("btcusd",), check_interval: fl
             logger.info("Capturing %s %s into %s (tick %s, lot %s)", instrument.venue, pair,
                         recorder.writer.path.parent, instrument.tick_size, instrument.lot_size)
         await asyncio.gather(*(_record(recorder, connect) for recorder in recorders),
+                             _keep_counting(recorders),
                              _housekeep(root, recorders, max_bytes, max_days))
     finally:
         for recorder in recorders:
             recorder.close()
+        if server is not None:
+            server.shutdown()

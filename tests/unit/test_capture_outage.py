@@ -1,0 +1,564 @@
+"""The time a recorded day is without data (#119): what is counted, that the
+sidecar and a replay of the file agree, that a restart, a crash, midnight or a
+silence still going on do not falsify it, and what raises the alert.
+
+The feed is made up: one message moves the book, a snapshot starts it again.
+Every message is received 30 ms after the exchange's time."""
+
+import asyncio
+import json
+import threading
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from data_ingest import cli
+from data_ingest.capture import service
+from data_ingest.capture.bitstamp import Instrument, Snapshot
+from data_ingest.capture.events import RECORD, Side
+from data_ingest.capture.files import events_file, record_chunks
+from data_ingest.capture.health import CHECKS, MOST_LOST, SILENT, health
+from data_ingest.capture.outage import SECOND, Outage, day_start
+from data_ingest.capture.service import Recorder
+from data_ingest.capture.verify import verify
+from data_ingest.core.health import health_server
+from data_ingest.sources import capture_catalogue
+from data_ingest.sources.capture_catalogue import CaptureCatalogue, CaptureSilent, scan
+
+BTCUSD = Instrument("bitstamp", "btcusd", price_decimals=2, qty_decimals=8)
+LATENCY = 30_000_000
+
+
+def utc(text, day=11):
+    """A time of October 2026."""
+    return datetime.fromisoformat(f"2026-10-{day:02d}T{text}+00:00")
+
+
+def ns(text, day=11):
+    when = utc(text, day)
+    return int(when.timestamp()) * SECOND + when.microsecond * 1000
+
+
+class Station:
+    """A recorder and the feed it listens to."""
+
+    def __init__(self, root, text, day=11):
+        self.root = root
+        self.sent = 0
+        self.recorder = Recorder(root, BTCUSD, now=ns(text, day))
+
+    def say(self, text, day=11, late=0):
+        """A new order that rests, received `late` seconds later than usual."""
+        self.message(ns(text, day), late)
+
+    def message(self, at, late=0):
+        self.sent += 1
+        self.recorder.on_message(
+            {"event": "order_created", "event_id": f"e{self.sent}", "pre_event_id": f"e{self.sent - 1}",
+             "data": {"id": at // 1000, "order_type": 0, "price_str": "83000.00", "amount_str": "1.0",
+                      "amount_traded": "0", "microtimestamp": str(at // 1000)}}, at + LATENCY + late * SECOND)
+
+    def book(self, text, day=11):
+        """A message, then the snapshot the book starts from, dated `text`."""
+        at = ns(text, day)
+        self.message(at - SECOND)
+        orders = ((1, Side.BUY, 8340000, 100), (2, Side.SELL, 8341000, 100))
+        self.recorder.on_snapshot(Snapshot(at // 1000, orders), at + LATENCY)
+        assert self.recorder.live
+
+    def cut(self):
+        self.recorder.interrupt("disconnections")
+        self.sent = 0
+
+    def stop(self, text, day=11):
+        self.recorder.close(ns(text, day))
+
+
+def path_of(root, day, suffix):
+    return root / "bitstamp" / "btcusd" / f"btcusd-2026-10-{day:02d}{suffix}"
+
+
+def sidecar(root, day=11):
+    return json.loads(path_of(root, day, ".json").read_text())
+
+
+def counted(root, day=11):
+    """The count of the sidecar, which a replay of the day's file must give
+    too (the days of these tests are over)."""
+    found = sidecar(root, day)
+    if events_file(path_of(root, day, "")) and found["closed"]:
+        assert verify(path_of(root, day, ".qmev"))["outage"] == {
+            name: found[name] for name in ("last_ts", "seconds_without_data", "counted_to")}
+    return found["seconds_without_data"]
+
+
+# ── what is counted ──────────────────────────────────────────────────────────
+
+
+def test_a_day_lacks_its_start_its_holes_and_its_end(tmp_path):
+    station = Station(tmp_path, "00:00:08")
+    station.book("00:00:10")
+    # Twelve hours without a message, and none missed: the book did not move.
+    station.say("12:00:00")
+    station.cut()
+    station.book("12:00:07.250")
+    station.say("23:59:58")
+    station.say("00:00:01", day=12)  # nothing was lost over midnight
+    assert counted(tmp_path) == 10 + 7.25 + 2
+    station.stop("00:00:01.500", day=12)
+    # The next day starts with the book it inherits, known since midnight.
+    assert sidecar(tmp_path, 12)["seconds_without_data"] == 0.5
+
+
+def test_the_clock_is_the_exchange_s(tmp_path):
+    # As on 10 December 2026: a machine short of memory, a recorder five minutes behind at midnight.
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:01")
+    station.say("23:54:30")
+    station.say("23:55:00", late=360)  # received at 00:01:00
+    assert counted(tmp_path) == 1 + 330
+    station.stop("00:01:00", day=12)
+    # Those last minutes are in the file of the 12th, which lacks what came after midnight.
+    assert sidecar(tmp_path, 12)["seconds_without_data"] == 60
+
+
+@pytest.mark.parametrize("ts, clear, now, seconds", [
+    ("00:00:00", True, "00:00:00", 0),
+    ("00:00:05", True, "00:00:05", 5),
+    ("00:00:05", True, "00:00:07", 7),
+    ("00:00:05", False, "00:00:07", 2),
+    ("00:00:07", True, "00:00:05", 7),  # the machine's clock is late: never less than what is known
+])
+def test_the_count_event_by_event(ts, clear, now, seconds):
+    outage = Outage(date(2026, 10, 11))
+    outage.event(ns(ts), clear)
+    assert outage.until(ns(now)) == seconds * SECOND
+
+
+def test_only_the_time_of_the_day_counts():
+    outage = Outage(date(2026, 10, 11))
+    outage.event(ns("23:59:50", day=10), True)
+    outage.event(ns("23:59:55", day=10), False)
+    assert outage.until(ns("00:00:03")) == 3 * SECOND
+    outage.event(ns("00:00:04"), True)
+    outage.event(ns("23:59:59"), False)
+    outage.event(ns("00:00:09", day=12), True)
+    assert outage.until(ns("08:00:00", day=12)) == 5 * SECOND
+    assert Outage(date(2026, 10, 11)).until(ns("08:00:00", day=12)) == 86_400 * SECOND
+
+
+def test_blocks_of_records_count_like_single_events(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:01")
+    for hour in range(1, 5):
+        station.say(f"0{hour}:00:00")
+        station.cut()
+        station.book(f"0{hour}:00:0{hour + 2}")
+    station.stop("05:00:00")
+    records = b"".join(record_chunks(station.recorder.writer.path))
+    for size in (1, 2, 3, 7, 1000):
+        outage = Outage(date(2026, 10, 11))
+        step = size * RECORD.size
+        outage.replay(records[i:i + step] for i in range(0, len(records), step))
+        assert outage.closed == (1 + 3 + 4 + 5 + 6) * SECOND
+        assert outage.last_ts == station.recorder.writer.outage.last_ts
+
+
+# ── restarts ─────────────────────────────────────────────────────────────────
+
+
+def test_the_19th_of_december_is_seen(tmp_path):
+    # The server was switched off at 07:48:50 and came back at 11:19.
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00.500")
+    station.say("07:48:49.500")
+    station.stop("07:48:50")
+    assert sidecar(tmp_path)["seconds_without_data"] == 1
+
+    station = Station(tmp_path, "11:19:10")
+    station.book("11:19:12")
+    station.say("23:59:59.500")
+    station.say("00:00:00.500", day=12)
+    assert counted(tmp_path) == 0.5 + 3.5 * 3600 + 22.5 + 0.5
+    # What was there to see it with until now.
+    assert sidecar(tmp_path)["quality"]["gaps"] == 1 and "disconnections" not in sidecar(tmp_path)["quality"]
+
+
+def test_events_written_after_the_last_sidecar_are_counted_after_a_crash(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:01")
+    station.say("10:00:00")
+    station.recorder.writer.save(now=ns("10:00:00"))
+    saved = path_of(tmp_path, 11, ".json").read_bytes()
+    station.cut()
+    station.book("10:00:05")
+    station.say("10:00:06")
+    station.recorder.writer.close()
+    path_of(tmp_path, 11, ".json").write_bytes(saved)  # killed before the next save
+
+    station = Station(tmp_path, "10:00:20")
+    station.book("10:00:30")
+    station.say("23:59:59")
+    station.say("00:00:00", day=12)
+    assert counted(tmp_path) == 1 + 5 + 24 + 1
+
+
+@pytest.mark.parametrize("damage", ["cut", "zeros"])
+def test_events_a_power_cut_took_back_are_not_counted_as_known(tmp_path, damage):
+    # On 11 December 2026 the sidecar outlived most of the events it described.
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:01")
+    station.say("02:00:00")
+    kept = station.recorder.writer.events
+    station.cut()
+    station.book("02:00:09")
+    station.say("03:00:00")
+    station.stop("03:00:00")
+    assert sidecar(tmp_path)["seconds_without_data"] == 10
+    path = path_of(tmp_path, 11, ".qmev")
+    left = path.read_bytes()[:8 + kept * RECORD.size]
+    path.write_bytes(left + (b"\x00" * (len(path.read_bytes()) - len(left)) if damage == "zeros" else b""))
+
+    station = Station(tmp_path, "03:10:00")
+    station.book("03:10:00")
+    station.say("23:59:59")
+    station.say("00:00:00", day=12)
+    assert counted(tmp_path) == 1 + 70 * 60 + 1
+
+
+def test_a_day_begun_by_a_version_without_the_count_is_counted_from_its_file(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:03")
+    station.say("09:00:00")
+    station.stop("09:00:00")
+    old = {k: v for k, v in sidecar(tmp_path).items() if k not in ("last_ts", "seconds_without_data", "counted_to")}
+    path_of(tmp_path, 11, ".json").write_text(json.dumps(old))
+    station = Station(tmp_path, "09:00:02")
+    station.stop("09:00:04")
+    assert sidecar(tmp_path)["seconds_without_data"] == 3 + 4
+
+
+# ── a silence that lasts ─────────────────────────────────────────────────────
+
+
+def test_a_silence_still_going_on_is_counted_in_each_of_its_days(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("23:50:00")
+    station.cut()
+    station.recorder.tick(ns("23:55:00"))
+    assert (sidecar(tmp_path)["seconds_without_data"], sidecar(tmp_path)["closed"]) == (300, False)
+    station.recorder.tick(ns("00:00:00", day=12))
+    assert (counted(tmp_path), sidecar(tmp_path)["closed"]) == (600, True)
+    station.recorder.tick(ns("00:20:00", day=12))
+    # Nothing recorded yet on the 12th: a sidecar, no events.
+    assert sidecar(tmp_path, 12)["seconds_without_data"] == 1200
+    assert (sidecar(tmp_path, 12)["events"], events_file(path_of(tmp_path, 12, ""))) == (0, None)
+    row = dict(zip(CaptureCatalogue.table.column_names, scan(tmp_path, utc("00:20:00", day=12))[1]))
+    assert (row["path"], row["closed"], row["seconds_without_data"]) == (None, False, 1200)
+
+    station.book("00:30:00", day=12)
+    station.say("23:59:59", day=12)
+    station.say("00:00:00", day=13)
+    assert counted(tmp_path, 12) == 1800 + 1
+    assert "gaps" not in sidecar(tmp_path, 12)["quality"]
+
+
+def test_the_sidecar_goes_on_counting_while_no_connection_can_be_made(tmp_path, monkeypatch):
+    station = Station(tmp_path, "10:00:00")
+    station.book("10:00:00")
+    clock = [ns("10:00:00")]
+
+    def now():
+        clock[0] += SECOND
+        return clock[0]
+
+    def refused(*args, **kwargs):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(service.time, "time_ns", now)
+    monkeypatch.setattr(service, "TICK_EVERY", 0.001)
+
+    async def record():
+        tasks = [asyncio.create_task(service._record(station.recorder, refused)),
+                 asyncio.create_task(service._keep_counting([station.recorder]))]
+        for _ in range(1000):
+            await asyncio.sleep(0.005)
+            if clock[0] > ns("10:02:00"):
+                break
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    station.recorder._saved = station.recorder._flushed = clock[0]
+    asyncio.run(record())
+    # Ten hours before the service started, then two minutes, less the 15 s between two saves.
+    assert 10 * 3600 + 100 < sidecar(tmp_path)["seconds_without_data"] <= 10 * 3600 + (clock[0] - ns("10:00:00")) / SECOND
+
+
+def test_a_tick_that_fails_does_not_stop_the_others(monkeypatch):
+    ticks = []
+
+    class Pair:
+        instrument = BTCUSD
+
+        def __init__(self, broken):
+            self.broken = broken
+
+        def tick(self, now):
+            ticks.append(self.broken)
+            if self.broken:
+                raise OSError("disk full")
+
+    monkeypatch.setattr(service, "TICK_EVERY", 0.001)
+
+    async def count():
+        task = asyncio.create_task(service._keep_counting([Pair(True), Pair(False)]))
+        while len(ticks) < 4 and not task.done():
+            await asyncio.sleep(0.001)
+        task.cancel()
+
+    asyncio.run(asyncio.wait_for(count(), 10))
+    assert ticks[:4] == [True, False, True, False]
+
+
+def test_the_days_nobody_recorded_are_settled_when_the_service_is_back(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("22:00:00")
+    station.stop("22:00:01")
+    Station(tmp_path, "06:00:00", day=14).stop("06:00:10", day=14)
+    assert [sidecar(tmp_path, day)["seconds_without_data"] for day in (11, 12, 13, 14)] == [
+        2 * 3600, 86_400, 86_400, 6 * 3600 + 10]
+    assert [sidecar(tmp_path, day)["closed"] for day in (11, 12, 13, 14)] == [True, True, True, False]
+    assert counted(tmp_path) == 2 * 3600 and sidecar(tmp_path)["events"] == 4
+    assert [path.name for path in tmp_path.rglob("*.qmev")] == ["btcusd-2026-10-11.qmev"]
+    # Settled once: nothing is touched by the next start.
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file() and "-14" not in path.name}
+    Station(tmp_path, "07:00:00", day=14).stop("07:00:00", day=14)
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_a_pair_taken_up_again_after_a_month_was_not_silent_meanwhile(tmp_path):
+    station = Station(tmp_path, "10:00:00", day=1)
+    station.book("10:00:00", day=1)
+    station.stop("10:00:00", day=1)
+    Recorder(tmp_path, BTCUSD, now=day_start(date(2026, 11, 2))).close(day_start(date(2026, 11, 2)))
+    assert len(list(tmp_path.rglob("*.json"))) == 2
+    Recorder(tmp_path, BTCUSD, now=day_start(date(2026, 12, 3))).close(day_start(date(2026, 12, 3)))
+    assert len(list(tmp_path.rglob("*.json"))) == 2 + 31
+
+
+def test_the_events_of_a_day_compressed_after_a_crash_are_left_alone(tmp_path):
+    station = Station(tmp_path, "10:00:00")
+    station.book("10:00:00")
+    station.stop("10:00:00")
+    path_of(tmp_path, 11, ".qmev").rename(path_of(tmp_path, 11, ".qmev.xz"))
+    before = path_of(tmp_path, 11, ".json").read_bytes()
+    Station(tmp_path, "00:00:01", day=12)
+    assert path_of(tmp_path, 11, ".json").read_bytes() == before
+    assert not path_of(tmp_path, 11, ".qmev").exists()
+
+
+# ── the catalogue ────────────────────────────────────────────────────────────
+
+
+def in_catalogue(root, now):
+    return [row[-1] for row in scan(root, now)]
+
+
+def test_the_catalogue_counts_the_time_since_a_sidecar_nobody_writes_any_more(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:05")
+    station.say("20:00:00")
+    station.stop("20:00:01")
+    assert CaptureCatalogue.table.column_names[-1] == "seconds_without_data"
+    # A sidecar is up to a save old: that alone is no silence.
+    assert in_catalogue(tmp_path, utc("20:01:01")) == [6]
+    assert in_catalogue(tmp_path, utc("20:01:02")) == [6 + 61]
+    assert in_catalogue(tmp_path, utc("23:00:00")) == [5 + 3 * 3600]
+    # The day ends at midnight, whenever it is read.
+    assert in_catalogue(tmp_path, utc("09:00:00", day=13)) == [5 + 4 * 3600]
+
+
+def test_a_day_without_a_count_is_unknown_not_whole(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:05")
+    station.stop("20:00:01")
+    old = {k: v for k, v in sidecar(tmp_path).items() if k not in ("last_ts", "seconds_without_data", "counted_to")}
+    path_of(tmp_path, 11, ".json").write_text(json.dumps(old))
+    assert in_catalogue(tmp_path, utc("09:00:00", day=13)) == [None]
+
+
+def test_the_catalogue_run_fails_while_a_pair_is_silent_after_writing(tmp_path, monkeypatch):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:05")
+    station.stop("00:00:05")
+    monkeypatch.setattr(capture_catalogue, "CAPTURE_DIR", tmp_path)
+    monkeypatch.setattr(capture_catalogue, "CAPTURE_PAIRS", ("btcusd",))
+    frames = CaptureCatalogue().frames(None, None)
+    assert len(next(frames)) == 1
+    with pytest.raises(CaptureSilent, match="btcusd: last event 2026-10-11 00:00:05 UTC"):
+        next(frames)
+
+    monkeypatch.setattr(capture_catalogue, "feed_health", lambda root, pair, now: (True, ""))
+    assert len(list(CaptureCatalogue().frames(None, None))) == 1
+    monkeypatch.setattr(capture_catalogue, "feed_health", lambda root, pair, now: (False, "silent"))
+    # Nothing was ever recorded on this machine: nothing to say.
+    monkeypatch.setattr(capture_catalogue, "CAPTURE_DIR", tmp_path / "nothing-here")
+    assert [len(frame) for frame in CaptureCatalogue().frames(None, None)] == [0]
+
+
+def test_verify_writes_the_count_an_old_sidecar_lacks(tmp_path, capsys):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:05")
+    station.say("20:00:00")
+    station.say("00:00:00", day=12)
+    events = str(path_of(tmp_path, 11, ".qmev"))
+    whole = sidecar(tmp_path)
+    old = {k: v for k, v in whole.items() if k not in ("last_ts", "seconds_without_data", "counted_to")}
+    path_of(tmp_path, 11, ".json").write_text(json.dumps(old))
+
+    assert cli.main(["capture-verify", events]) == 0
+    assert "without data: 14405.000 s of the day" in capsys.readouterr().out
+    assert sidecar(tmp_path) == old
+    assert cli.main(["capture-verify", "--save", events]) == 0
+    assert "written to the sidecar" in capsys.readouterr().out
+    assert sidecar(tmp_path) == whole
+    # A count the recorder made is not touched.
+    path_of(tmp_path, 11, ".json").write_text(json.dumps(whole | {"seconds_without_data": 1.0}))
+    assert cli.main(["capture-verify", "--save", events]) == 0
+    assert sidecar(tmp_path)["seconds_without_data"] == 1.0
+
+
+def test_verify_does_not_settle_a_day_that_is_not_over(tmp_path, monkeypatch):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:05")
+    station.stop("00:00:05")
+    old = {k: v for k, v in sidecar(tmp_path).items() if k != "seconds_without_data"}
+    path_of(tmp_path, 11, ".json").write_text(json.dumps(old))
+    monkeypatch.setattr("data_ingest.capture.verify.time.time_ns", lambda: ns("23:59:59"))
+    assert cli.main(["capture-verify", "--save", str(path_of(tmp_path, 11, ".qmev"))]) == 0
+    assert "seconds_without_data" not in sidecar(tmp_path)
+
+
+# ── the alert ────────────────────────────────────────────────────────────────
+
+
+def ok(root, now, pairs=("btcusd",)):
+    return tuple(health(root, pairs, now)[name][0] for name in CHECKS)
+
+
+def test_the_feed_is_late_after_three_minutes_and_the_day_after_five(tmp_path):
+    assert ok(tmp_path, utc("00:04:00")) == (False, True)
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("12:00:00")
+    station.cut()
+    for minutes, state in ((2, (True, True)), (4, (False, True)), (6, (False, False))):
+        station.recorder.tick(ns(f"12:0{minutes}:00"))
+        assert ok(tmp_path, utc(f"12:0{minutes}:00")) == state
+    assert (SILENT, MOST_LOST) == (timedelta(minutes=3), timedelta(minutes=5))
+    assert ok(tmp_path, utc("12:03:00"))[0] and not ok(tmp_path, utc("12:03:00.001"))[0]
+
+    # Recording again: the day still says what it lacks, until midnight.
+    station.book("12:07:00")
+    station.stop("12:07:00")
+    assert ok(tmp_path, utc("12:07:10")) == (True, False)
+    assert "420 s without data today" in health(tmp_path, ["btcusd"], utc("12:07:10"))["day"][1]
+
+
+def test_midnight_does_not_make_a_silence_look_over(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("23:50:00")
+    station.cut()
+    station.recorder.tick(ns("23:59:59"))
+    assert ok(tmp_path, utc("00:00:01", day=12)) == (False, True)  # the service has not moved to the new day
+    station.recorder.tick(ns("00:00:16", day=12))
+    assert sidecar(tmp_path, 12)["last_ts"] is None
+    assert ok(tmp_path, utc("00:00:16", day=12)) == (False, True)
+    station.recorder.tick(ns("00:06:00", day=12))
+    assert ok(tmp_path, utc("00:06:00", day=12)) == (False, False)
+
+
+def test_a_service_that_stopped_is_late_too(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.stop("12:00:00")
+    assert ok(tmp_path, utc("12:10:00")) == (False, False)
+    # No sidecar for today: nobody recorded since midnight.
+    assert ok(tmp_path, utc("00:05:00", day=12)) == (False, True)
+    assert ok(tmp_path, utc("00:05:01", day=12)) == (False, False)
+
+
+def test_every_pair_must_be_recorded(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.stop("00:00:00")
+    assert ok(tmp_path, utc("00:01:00")) == (True, True)
+    assert ok(tmp_path, utc("00:01:00"), ("btcusd", "nearusd")) == (False, True)
+
+
+def test_a_sidecar_of_the_version_before_is_read(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.stop("00:00:00")
+    old = {k: v for k, v in sidecar(tmp_path).items() if k not in ("last_ts", "seconds_without_data", "counted_to")}
+    path_of(tmp_path, 11, ".json").write_text(json.dumps(old))
+    assert ok(tmp_path, utc("00:02:00")) == (True, True)
+    assert ok(tmp_path, utc("00:10:00")) == (False, True)
+    assert "unknown" in health(tmp_path, ["btcusd"], utc("00:02:00"))["day"][1]
+
+
+def test_the_page_answers_503_while_the_feed_is_late():
+    state = {"feed": (False, "btcusd: last event long ago"), "day": (True, "btcusd: 0 s without data today")}
+    server = health_server(CHECKS, lambda now: dict(state) or 1 / 0, 0, "127.0.0.1")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def status(path):
+        try:
+            return urllib.request.urlopen(f"{base}{path}", timeout=5).status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    try:
+        assert [status(p) for p in ("/health/feed", "/health/day", "/health", "/health/other", "/")] == [
+            503, 200, 503, 404, 404]
+        state["feed"] = (True, "")
+        assert [status(p) for p in ("/health/feed", "/health")] == [200, 200]
+        state.clear()  # a check that raises is a failed one
+        assert [status(p) for p in ("/health/feed", "/health/day", "/health")] == [503, 503, 503]
+    finally:
+        server.shutdown()
+
+
+def test_the_service_serves_the_page_of_its_pairs(tmp_path, monkeypatch):
+    seen = {}
+
+    class Page:
+        def __init__(self, names, check, port):
+            seen.update(names=names, state=check(datetime.now(timezone.utc)), port=port)
+
+        def serve_forever(self):
+            seen["served"] = True
+
+        def shutdown(self):
+            seen["stopped"] = True
+
+    def unlisted(pair):
+        raise KeyError(pair)
+
+    monkeypatch.setattr(service, "health_server", Page)
+    monkeypatch.setattr(service, "fetch_instrument", unlisted)
+    with pytest.raises(KeyError):
+        asyncio.run(service.run(tmp_path, ["btcusd"], port=8080))
+    assert (seen["names"], seen["port"], seen["served"], seen["stopped"]) == (CHECKS, 8080, True, True)
+    assert seen["state"]["feed"] == (False, "btcusd: no event recorded")
+    seen.clear()
+    with pytest.raises(KeyError):
+        asyncio.run(service.run(tmp_path, ["btcusd"]))
+    assert seen == {}

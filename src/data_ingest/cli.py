@@ -160,7 +160,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         # `docker stop` sends SIGTERM: end like Ctrl-C does, closing the files.
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
         pairs = [pair for pair in args.pair.split(",") if pair]
-        await run(Path(args.dir), pairs, args.check_interval, int(args.max_gb * 1e9), args.max_days)
+        await run(Path(args.dir), pairs, args.check_interval, int(args.max_gb * 1e9), args.max_days, args.port)
 
     try:
         asyncio.run(until_stopped())
@@ -170,12 +170,14 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
 
 def cmd_capture_verify(args: argparse.Namespace) -> int:
-    from .capture.verify import format_report, verify
+    from .capture.verify import format_report, save_count, verify
 
     failed = False
     for name in args.file:
         report = verify(Path(name))
         print(format_report(Path(name), report))
+        if args.save and save_count(Path(name), report):
+            print("  time without data written to the sidecar")
         failed = failed or not report["ok"]
     return 1 if failed else 0
 
@@ -227,10 +229,14 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--max-days", type=int, default=CAPTURE_MAX_DAYS, metavar="DAYS",
                          help="days before today whose files are kept, older ones are removed; "
                               "0 keeps them all (default: CAPTURE_MAX_DAYS)")
+    capture.add_argument("--port", type=int, default=0, help="port of the health page (default: 0, no page)")
     capture.set_defaults(func=cmd_capture)
 
     check = sub.add_parser("capture-verify", help="replay recorded day files and report their quality")
     check.add_argument("file", nargs="+", help="event files (.qmev or .qmev.xz)")
+    check.add_argument("--save", action="store_true",
+                       help="write the time without data into the sidecar of a day that is over and has none "
+                            "(recorded before it was counted)")
     check.set_defaults(func=cmd_capture_verify)
 
     deribit = sub.add_parser("deribit-record", help="record Deribit's bitcoin option boards and trades until stopped")

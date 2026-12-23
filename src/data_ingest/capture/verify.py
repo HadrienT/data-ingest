@@ -8,6 +8,8 @@ applied to a strict order-by-order book. The report says
 - whether every event was valid for that book (an Add of an id already
   resting, or a reduction of more than what rests, makes the C++ reader throw);
 - how many holes the numbering has, and how many times the book was crossed;
+- how long the day was without data (`outage.py`), which the recorder counts
+  the same way in the sidecar: `--save` writes it into a sidecar that lacks it;
 - at each checkpoint, whether the replayed book is the one the exchange
   published. Event times are cut to the millisecond and a snapshot falls
   inside one, so the orders touched during that millisecond are left out of
@@ -19,13 +21,16 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from .book import Book
 from .events import RECORD, EventType, Side
-from .files import CHECKPOINTS, record_chunks, stem_of, with_suffix
+from .files import CHECKPOINTS, SIDECAR, day_of, record_chunks, stem_of, with_suffix
+from .outage import Outage
 
 MILLISECOND = 1_000_000
 
@@ -47,6 +52,7 @@ def verify(path: Path) -> dict:
     """The report of one day file. Raises ValueError if it is not one."""
     checkpoints = read_checkpoints(with_suffix(stem_of(path), CHECKPOINTS))
     book = Book()
+    outage = Outage(day_of(stem_of(path)))
     types: Counter = Counter()
     report = {"events": 0, "invalid_events": 0, "gaps": 0, "missing": 0, "out_of_order": 0, "crossed": 0,
               "time_regressions": 0, "first_ts": None, "last_ts": None}
@@ -102,6 +108,7 @@ def verify(path: Path) -> dict:
                 touched.add(order_id)
 
             types[kind] += 1
+            outage.event(ts, kind == clear)
             try:
                 if kind == add:
                     book.add(order_id, Side(side), price, qty)
@@ -124,6 +131,7 @@ def verify(path: Path) -> dict:
 
     report["events"] = sum(types.values())
     report["last_ts"] = last_ts
+    report["outage"] = outage.describe(time.time_ns())
     report["by_type"] = {EventType(kind).name.lower(): count for kind, count in sorted(types.items())}
     report["final_orders"] = len(book.orders)
     report["checkpoints"] = compared
@@ -140,9 +148,25 @@ def format_report(path: Path, report: dict) -> str:
         f"{path.name}: {events} events ({by_type})",
         f"  valid for a strict book: {'yes' if not report['invalid_events'] else str(report['invalid_events']) + ' invalid events'}",
         f"  holes: {report['gaps']} ({report['missing']} numbers skipped, {rate:.2e} per event)",
+        f"  without data: {report['outage']['seconds_without_data']:.3f} s of the day",
         f"  crossed book after an Add: {report['crossed']}",
         f"  time going backwards: {report['time_regressions']}",
         f"  checkpoints: {compared['matched']} matched, {compared['failed']} failed"
         f" ({compared['wrong_orders']} wrong orders), {compared['outside_file']} outside the file",
         f"  => {'OK' if report['ok'] else 'FAILED'}",
     ])
+
+
+def save_count(path: Path, report: dict) -> bool:
+    """Writes the time without data of a report into the sidecar of its day,
+    if that day is over and the sidecar has no count. Says whether it did."""
+    sidecar_path = with_suffix(stem_of(path), SIDECAR)
+    sidecar = json.loads(sidecar_path.read_text())
+    over = report["outage"]["counted_to"] == Outage(day_of(stem_of(path))).end
+    if not over or "seconds_without_data" in sidecar:
+        return False
+    sidecar.update(report["outage"])
+    temporary = sidecar_path.with_name(sidecar_path.name + ".tmp")
+    temporary.write_text(json.dumps(sidecar, indent=2) + "\n")
+    os.replace(temporary, sidecar_path)
+    return True

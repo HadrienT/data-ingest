@@ -64,9 +64,10 @@ def open_events(path: Path) -> BinaryIO:
     return lzma.open(path, "rb") if path.name.endswith(PACKED) else open(path, "rb")
 
 
-def record_chunks(path: Path, strict: bool = True) -> Iterator[bytes]:
+def record_chunks(path: Path, strict: bool = True, skip: int = 0) -> Iterator[bytes]:
     """The records of an event file, open or compressed, in blocks of whole
-    records. Raises ValueError if it is not a version-1 event file.
+    records, without the first `skip`. Raises ValueError if it is not a
+    version-1 event file.
 
     The file of the open day is being appended to, and may end in the middle
     of a record: `strict=False` stops before it instead of raising.
@@ -75,6 +76,7 @@ def record_chunks(path: Path, strict: bool = True) -> Iterator[bytes]:
         header = stream.read(HEADER.size)
         if len(header) != HEADER.size or HEADER.unpack(header) != (MAGIC, VERSION):
             raise ValueError(f"{path}: not a version {VERSION} event file")
+        stream.seek(HEADER.size + skip * RECORD.size)
         while True:
             chunk = stream.read(_CHUNK)
             cut = len(chunk) % RECORD.size
