@@ -490,7 +490,8 @@ points of forward.
   the following columns:
   - F and DF, and their sources;
   - `implied_rate` (−ln DF / T) and `implied_yield` (r − ln(F/S) / T, S the
-    stored close, so contaminated by any asynchrony);
+    stored close, so contaminated by any asynchrony). Under two months
+    `implied_rate` is mostly noise: [`short-end-curve.md`](short-end-curve.md);
   - the free parity DF and its standard error (European);
   - the parity forward near the money and its gap from the carry forward
     (American);
