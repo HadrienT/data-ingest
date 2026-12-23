@@ -330,8 +330,6 @@ async def _count_earlier(recorder: Recorder) -> None:
     writer = recorder.writer
     try:
         writer.outage.follow(await asyncio.to_thread(writer.read_earlier))
-        if writer is not recorder.writer:  # the day ended meanwhile
-            writer.save(closed=True)
     except Exception as exc:
         logger.warning("The time without data of %s is unknown: %s", writer.path.name, exc)
 

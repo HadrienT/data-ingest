@@ -104,12 +104,18 @@ not count when no message was missed: the book did not move. The clock is the
 exchange's, so a recorder that runs minutes late at midnight does not hide it.
 The code and the reasons are in `capture/outage.py`.
 
-After a restart the count is made again from the events of the day (under a
-second for 1.7 GB in the page cache). While the service is down nobody writes
-the sidecar: the catalogue adds the time since then once it is more than a
-minute old. A day recorded before the count existed has none: it is NULL,
-unknown, not zero. `ingest capture-verify` computes it from the file, and
-`--save` writes it into a sidecar that lacks it.
+Nothing that counts can stop the recording or make it wait. After a restart the
+file of the day is gone over again in a thread, while the new events are
+written (about a second for 1.7 GB in the page cache, more from a cold disk);
+the count is NULL until then, and stays so if the file cannot be read. The days
+left open by a stop, and those nobody recorded, are closed the same way by the
+housekeeping: for the former that drops a record cut short at the end of the
+file, as resuming it would. A failure is a warning in the service's log.
+
+While the service is down nobody writes the sidecar: the catalogue adds the
+time since then once it is more than a minute old. A day recorded before the
+count existed has none: it is NULL, unknown, not zero. `ingest capture-verify`
+computes it from the file, and `--save` writes it into a sidecar that lacks it.
 
 On the 14 days that were on disk on 23 December 2026:
 
@@ -193,13 +199,20 @@ sidecars:
   lasts. Docker's healthcheck reads it: `docker compose ps capture`.
 - `/health/day`: 503 when today lacks more than 5 minutes, from then until
   midnight UTC. It is what still says it after a server that was off, or a
-  silence of the night, is over.
+  silence of the night, is over. A pair added during the day lacks its first
+  hours, so it is 503 until midnight as well.
 
 quant-platform can probe both, `http://order-book-capture:8080/health/...` on
 the `dataplatform` network, with the tier `recorder` of its Deribit probes: its
-Grafana then sends the alert `qp-recorder-late` to ntfy. `capture-catalogue`
-fails while the feed is late, so Airflow shows it within 15 minutes without
-any probe. None of this can warn while the server itself is off.
+Grafana then sends the alert `qp-recorder-late` to ntfy.
+
+Without any probe, `capture-catalogue` fails while the feed is late (after
+writing its rows), and Airflow shows a red run up to about 24 minutes after the
+last event: 3 minutes to be late, up to 15 until the next run, and three
+retries 2 minutes apart. A silence that ends before the last retry never turns a
+run red; the count has it all the same. A capture stopped on purpose turns a run
+red every quarter of an hour: pause the DAG meanwhile, or take the pair out of
+`CAPTURE_PAIRS`. None of this can warn while the server itself is off.
 
 **In Postgres**, computed from the files and never the reverse. The capture
 itself does not touch the database, so it records through an outage; four

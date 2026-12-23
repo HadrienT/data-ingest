@@ -412,6 +412,20 @@ def test_a_closed_day_is_counted_to_its_end_whatever_the_clock_says(tmp_path, mo
     assert (sidecar(tmp_path)["seconds_without_data"], sidecar(tmp_path)["counted_to"]) == (86_400, ns("00:00:00", day=12))
 
 
+def test_a_day_that_could_not_be_settled_at_the_time_is_later(tmp_path):
+    stopped(tmp_path, "10:00:00")
+    before = path_of(tmp_path, 11, ".json").read_bytes()
+    stopped(tmp_path, "10:00:00", day=13)
+    settle(tmp_path, BTCUSD, date(2026, 10, 14))
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 14)) == []
+    # As if the disk had been full for the first two days, and not for the third.
+    path_of(tmp_path, 11, ".json").write_bytes(before)
+    path_of(tmp_path, 12, ".json").unlink()
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 14)) == [date(2026, 10, 11), date(2026, 10, 12)]
+    # The day being recorded is the recorder's.
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 11)) == []
+
+
 def test_a_pair_taken_up_again_after_a_month_was_not_silent_meanwhile(tmp_path):
     station = Station(tmp_path, "10:00:00", day=1)
     station.book("10:00:00", day=1)
@@ -670,7 +684,7 @@ class Feed:
         pass
 
     async def recv(self):
-        await asyncio.sleep(0.0001)
+        await asyncio.sleep(0)
         self.sent += 1
         return json.dumps({
             "event": "order_created", "event_id": f"e{self.sent}", "pre_event_id": f"e{self.sent - 1}",
@@ -809,23 +823,14 @@ def test_the_recording_does_not_wait_for_what_measures(tmp_path, monkeypatch):
 
 
 def test_a_day_that_ends_before_its_file_was_gone_over_gets_its_count(tmp_path):
-    station = Station(tmp_path, "00:00:00")
-    station.book("00:00:02")
-    station.stop("00:00:02")
-    station.recorder = recorder = Recorder(tmp_path, BTCUSD, now=ns("23:59:50"))
-    station.sent = 0
-    writer = recorder.writer
-    earlier = writer.read_earlier
-
-    def midnight():
-        station.book("23:59:55")
-        station.say("00:00:00", day=12)
-        assert (sidecar(tmp_path)["closed"], sidecar(tmp_path)["seconds_without_data"]) == (True, None)
-        return earlier()
-
-    writer.read_earlier = midnight
-    asyncio.run(service._count_earlier(recorder))
-    assert recorder.writer.day == date(2026, 10, 12)
+    stopped(tmp_path, "00:00:02")
+    station = Station(tmp_path, "23:59:50")
+    station.recorder = Recorder(tmp_path, BTCUSD, now=ns("23:59:50"))
+    station.book("23:59:55")
+    station.say("00:00:00", day=12)
+    assert (sidecar(tmp_path)["closed"], sidecar(tmp_path)["seconds_without_data"]) == (False, None)
+    station.say("00:00:00", day=13)
+    settle(tmp_path, BTCUSD, station.recorder.writer.day)  # the next housekeeping
     assert counted(tmp_path) == 2 + (86_395 - 2) + 5 and sidecar(tmp_path)["closed"]
 
 

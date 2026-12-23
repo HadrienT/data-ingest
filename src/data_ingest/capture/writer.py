@@ -53,21 +53,24 @@ def settle(root: Path, instrument: Instrument, today: date) -> None:
 
 
 def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date]:
-    """The days before `today` whose sidecar does not say how they ended: the
-    last one recorded, when the recording stopped in it for good, and those
-    after it, which nobody recorded."""
+    """The days before `today` whose sidecar does not say how they ended,
+    because the recording stopped in them for good, and those between two
+    recorded days that have no sidecar: nobody recorded them."""
     folder = day_stem(root, instrument.venue, instrument.pair, today).parent
-    stems = [stem_of(path) for path in folder.glob(f"{instrument.pair}-????-??-??{SIDECAR}")]
-    stem = max((stem for stem in stems if day_of(stem) < today), key=day_of, default=None)
-    if stem is None:
-        return []
-    sidecar = _read_json(with_suffix(stem, SIDECAR))
-    first = day_of(stem)
-    # Compressed or removed: whoever did it closed the day, its events cannot be resumed.
-    if sidecar.get("closed") or not (with_suffix(stem, EVENTS).exists() or sidecar.get("events") == 0):
-        first += timedelta(days=1)
-    days = (today - first).days
-    return [first + timedelta(days=n) for n in range(days)] if days <= LONGEST_OUTAGE else []
+    sidecars = {day_of(stem_of(path)): path for path in folder.glob(f"{instrument.pair}-????-??-??{SIDECAR}")}
+    found = sorted(day for day in sidecars if day < today)
+    days = [day for day in found if _left_open(sidecars[day])]
+    for day, following in zip(found, found[1:] + [today]):
+        if (following - day).days <= LONGEST_OUTAGE:
+            days += [day + timedelta(days=n) for n in range(1, (following - day).days)]
+    return sorted(days)
+
+
+def _left_open(path: Path) -> bool:
+    """Whether the day of a sidecar is still to be closed. One whose events
+    were compressed or removed is not: they cannot be resumed."""
+    sidecar = _read_json(path)
+    return not sidecar.get("closed") and (with_suffix(stem_of(path), EVENTS).exists() or sidecar.get("events") == 0)
 
 
 def _read_json(path: Path) -> dict:
@@ -206,7 +209,9 @@ class DayWriter:
         os.replace(temporary, self.sidecar_path)
 
     def close(self, closed: bool = False, now: Optional[int] = None) -> None:
-        self.save(closed, now)
+        """`closed` when the day is over. The sidecar only says so if the whole
+        file was counted: `settle` comes back to it otherwise."""
+        self.save(closed and self.outage.complete, now)
         if self._file is not None:
             self._file.close()
             self._file = None
