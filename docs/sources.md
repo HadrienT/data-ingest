@@ -270,12 +270,14 @@ being waited for: SOFR for a day is published the next morning.
    The vols keep `ttm`. On a short expiry the free slope's error on DF is tens of points
    of rate; the free DF stays in `free_discount`.
 4. **American expiries:**
-   - DF from the same curve (WP 31, D3), read at their own `ttm`: their
-     premium, shares and exercise are paid by other rules (T+3 until
-     5 September 2017, T+2 until 28 May 2024, T+1 since), which nothing here
-     corrects for;
+   - DF from the same curve (WP 31, D3), over the years from the premium's
+     payment to the strike's (`discount_ttm`, version 8, #111): a premium is
+     paid the next business day, a strike with the shares it buys, T+3 until
+     5 September 2017, T+2 until 28 May 2024, T+1 since
+     ([`short-end-curve.md`](short-end-curve.md));
    - F from carry, `(S − PV(D)) e^{(r − q)T}`, with S the stored close of
-     the session;
+     the session, which earns the rate from the payment of shares bought that
+     day to the same delivery (`carry_ttm`). The vols keep `ttm`;
    - the dividends are discrete, projected from `prices.dividends`, **for
      every ticker with a history, the index ETFs included** (see "How
      dividends are projected" below). The trailing yield of
@@ -504,13 +506,18 @@ points of forward.
   - `implied_rate` (−ln DF / T) and `implied_yield` (r − ln(F/S) / T, S the
     stored close, so contaminated by any asynchrony). Under two months
     `implied_rate` is mostly noise: [`short-end-curve.md`](short-end-curve.md);
-  - `discount_ttm` (version 8, #111): the years DF discounts over. For ^SPX
-    and ^XSP from payment to payment, so `implied_rate` is not a zero rate on
-    a short expiry (one day to a Friday carries three days of interest):
-    −ln DF / `discount_ttm` is, where it is above 0. It is 0, and DF 1, when
-    both payments fall on one day (Friday 11 to Monday 14 October 2024,
-    Columbus Day): test it before dividing. For the others, `ttm`. NULL on the
-    rows of an earlier version;
+  - `discount_ttm` (version 8, #111): the years DF discounts over, from the
+    premium's payment to the exercise's, for every ticker. So `implied_rate`
+    is not a zero rate on a short expiry (one day to a Friday carries three
+    days of interest): −ln DF / `discount_ttm` is, where it is above 0. It is
+    0, and DF 1, when both payments fall on one day (Friday 11 to Monday
+    14 October 2024, Columbus Day): test it before dividing. NULL on the rows
+    of an earlier version;
+  - `carry_ttm` (version 8, #111): for an ETF or a stock, the years the spot
+    is carried over to the forward, between two payments of shares. It is
+    `discount_ttm` since 28 May 2024, one business day less since 5 September
+    2017, two before. NULL for ^SPX and ^XSP, whose forward is read from
+    parity;
   - the free parity DF and its standard error (European);
   - the parity forward near the money and its gap from the carry forward
     (American);
@@ -540,8 +547,10 @@ points of forward.
   - `method_version`.
 
   An expiry's forward is reproduced from it to rounding:
-  `F(T) = (S − Σ_{ttm_i ≤ T} amount_i e^{−r ttm_i}) / DF(T)`, with S, r
-  (`implied_rate`) and DF from `chain_iv_expiries`. SPX, XSP and the
+  `F(T) = (S − Σ_{ttm_i ≤ T} amount_i e^{−r ttm_i}) / DF(T)^c`, with S, r
+  (`implied_rate`), DF and `c = carry_ttm / discount_ttm` from
+  `chain_iv_expiries`: 1 since 28 May 2024, and on the rows of an earlier
+  version (F is the numerator when `discount_ttm` is 0). SPX, XSP and the
   tickers on a yield have no rows.
 - A ticker whose recomputation keeps no quote loses its earlier rows and its
   registry row, so the four tables always describe one computation.
