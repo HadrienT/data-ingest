@@ -264,6 +264,10 @@ def test_own_error_is_the_curve_s_error_as_a_rate():
                          for side in sides], ignore_index=True)
     month = study.own_error(lasting).loc["today"]
     assert month["95 %"] - month["5 %"] == pytest.approx(2 * 1.645 * 146.0 / (2 * np.sqrt(800.0)), rel=0.2)
+    # A curve missing on half of the rows is measured on the others.
+    missing = pd.concat([side.assign(target=0.0, today=t["today"].where(np.arange(len(t)) % 2 == 0)) for side in sides],
+                        ignore_index=True)
+    assert study.own_error(missing).loc["today"].to_numpy() == pytest.approx(30.0)
     exact = pd.concat([side.assign(target=0.0) for side in sides], ignore_index=True)
     assert study.own_error(exact).loc["today"].to_numpy() == pytest.approx(30.0)
 
@@ -296,7 +300,9 @@ def test_a_rule_that_leaves_a_session_without_a_curve_says_so():
     table = study.remedies(study.neighbours(c))
     assert 30.0 < table.loc["10 bp", "covered"] < 70.0 and table.loc["today", "covered"] == 100.0
     assert np.isfinite(table.loc["10 bp", "less today's"])
-    assert table.loc["line, paid", "less line, paid's"] == 0.0
+    assert table.loc["line, paid", "less line, paid's"] == 0.0 == table.loc["today, paid", "less today, paid's"]
+    assert table.loc["line, paid", "less today, paid's"] == pytest.approx(
+        table.loc["line, paid", "less today's"] - table.loc["today, paid", "less today's"])
 
 
 def test_remedies_rank_the_curves_on_quotes_they_have_not_seen():
@@ -324,6 +330,24 @@ def test_the_other_vendor_s_target_is_its_parity_of_the_same_expiry():
     assert (found["target"] == found["y_other"]).all()
     table = study.remedies(target)
     assert table.loc["line, paid", "less today's"] < -4 * table.loc["line, paid", "(se)"]
+
+
+def test_the_report_against_another_vendor_reads_that_vendor(capsys):
+    """The other vendor's discount factors are 20 bp off and its errors its own:
+    every curve is 20 bp low against it, and the two do not move together."""
+    own, other = expiries(True, sessions=60), expiries(True, sessions=60, seed=1)
+    other["free_discount"] *= np.exp(-20.0 / 1e4)
+
+    def read(query):
+        if "fred_series" in query:
+            return FRED.copy()
+        return (own if "source = 'optionsdx'" in query else other).copy()
+    study.report(read, "optionsdx", against="thetadata")
+    printed = capsys.readouterr().out.split("remedies against thetadata's quotes")[1]
+    row = next(row for row in printed.splitlines() if row.startswith("line, paid"))
+    bias = float(row.split()[-3])  # then its standard error and the share covered
+    assert bias == pytest.approx(-20.0, abs=1.0)
+    assert abs(float(printed.split("errors on one expiry: ")[1].split()[0])) < 0.3
 
 
 def test_two_expiries_of_a_session_share_the_session_s_error():

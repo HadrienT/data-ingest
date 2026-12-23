@@ -317,19 +317,20 @@ NAMES = [n + s for s in ("", ", paid") for n in CURVES]
 
 
 def remedies(c: pd.DataFrame, bound: float = 30.0) -> pd.DataFrame:
-    """Each curve's mean squared error against `target` less today's, and less
-    that of the line counted from payment to payment, and its mean error, with
-    standard errors by session (bp of DF, errors cut at `bound`). The target's
+    """Each curve's mean squared error against `target` less today's, less that
+    of today's and of the line counted from payment to payment, and its mean
+    error, with standard errors by session (bp of DF, errors cut at `bound`). The target's
     own noise is in every line alike. `covered`: the share of the targets for
     which the curve exists, in %; the rest of its line is about them."""
     error = {n: (c[n] - c["target"]).clip(-bound, bound) for n in NAMES}
     rows = []
     for n in NAMES:
         gain, gain_se = clustered_mean(error[n] ** 2 - error["today"] ** 2, c["date"])
+        paid, paid_se = clustered_mean(error[n] ** 2 - error["today, paid"] ** 2, c["date"])
         more, more_se = clustered_mean(error[n] ** 2 - error["line, paid"] ** 2, c["date"])
         bias, bias_se = clustered_mean(error[n], c["date"])
         rows.append({"curve": n, "squared error": (error[n] ** 2).mean(), "less today's": gain, "(se)": gain_se,
-                     "less line, paid's": more, " (se)": more_se, "bias": bias, "(se) ": bias_se,
+                     "less today, paid's": paid, "  (se)": paid_se, "less line, paid's": more, " (se)": more_se, "bias": bias, "(se) ": bias_se,
                      "covered": 100.0 * error[n].notna().mean()})
     return pd.DataFrame(rows).set_index("curve")
 
