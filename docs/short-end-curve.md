@@ -15,9 +15,9 @@ The rate our ^SPX curve gives for the next few weeks jumps by 39 to 54 bp a day
 - **One part is a miscount.** Cash moves a business day after the trade and after
   the expiry, and the curve counts from trade to expiry. On a Monday, for the Friday
   11 days later, two days of interest are missing: 82 bp when rates are at 4.5 %.
-- **What it costs today.** Nothing visible on the ^SPX vols, a few tenths of a vol
-  point at worst on ETFs and stocks. Do not read `implied_rate` under two months as
-  a rate.
+- **What it costs today.** Nothing visible on the ^SPX vols; 0.1 vol point on ETFs
+  and stocks, 0.4 on the worst 5 % of cases. Do not read `implied_rate` under two
+  months as a rate.
 
 ## What to decide
 
