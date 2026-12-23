@@ -283,6 +283,11 @@ def test_the_simpler_rules_are_today_s_code_with_one_constant_changed(monkeypatc
     # One rate for every expiry, that of the nodes when they agree.
     flat = expiries(True, sessions=1, own=0.0)
     assert study.curves(flat, "paid_ttm")["mean"] == pytest.approx(0.054 * flat["paid_ttm"].to_numpy() * 1e4)
+    # An error of 10 bp of DF on the first node, 1 / T on its rate, 1 / T^2 less weight.
+    flat.loc[0, "y"] += 10.0
+    t = flat.loc[flat["paid_ttm"] < 0.5, "paid_ttm"].to_numpy()
+    assert (study.curves(flat, "paid_ttm")["mean"] / flat["paid_ttm"] / 1e4 - 0.054).to_numpy() == pytest.approx(
+        1e-3 * t[0] / (t ** 2).sum())
 
 
 def test_a_rule_that_leaves_a_session_without_a_curve_says_so():
@@ -327,6 +332,12 @@ def test_two_expiries_of_a_session_share_the_session_s_error():
     assert study.shared_in_session(errors) == pytest.approx(36.0 / 37.0, abs=0.05)
     table = study.precision(errors)
     assert (table["realised / stated"] > 3.0).all()
+
+
+def test_exact_quotes_have_no_realised_error():
+    """Whatever the lag: the reference is counted from payment to payment."""
+    errors = study.realised_errors(expiries(True, spread=0.004, own=0.0, sessions=60))
+    assert len(errors) > 300 and errors["error"].to_numpy() == pytest.approx(0.0, abs=1e-6)
 
 
 def test_precision_gives_the_error_as_a_rate():
