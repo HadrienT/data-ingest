@@ -4,6 +4,8 @@
     ingest run sp500-prices           routine run over the source's lookback
     ingest run sp500-prices --full    backfill the whole history
     ingest run --all                  every source, routine window
+    ingest run dtcc-swap-rates --since 2025-06-02 --until 2025-06-13 --dry-run
+                                      what a run would change, writing nothing
     ingest status                     what is stored, per source
     ingest capture                    record Bitstamp order books until stopped
     ingest capture-verify FILE        replay a recorded day against the exchange's snapshots
@@ -23,7 +25,7 @@ from typing import List, Optional
 
 from .config import (CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, DERIBIT_BOARDS_MAX_GB, DERIBIT_DIR,
                      DERIBIT_TRADES_MAX_GB, LOG_LEVEL, dsn)
-from .core.database import Database
+from .core.database import Database, read_only
 from .core.runner import routine_window, run_order, run_source
 from .core.source import Window
 from .registry import all_sources, get_source
@@ -59,11 +61,18 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    db = Database(dsn())
+    # A dry run cannot write: Postgres refuses it.
+    db = Database(read_only(dsn()) if args.dry_run else dsn())
     # --all is every scheduled source: a manual one (a loader of files on the
     # host, hours long) runs only when it is named.
     scheduled = [s for s in all_sources() if s.schedule is not None or s.inputs]
     sources = run_order(scheduled if args.all else [get_source(name) for name in args.source])
+    if args.product:
+        try:
+            sources = [source.only(args.product) for source in sources]
+        except ValueError as exc:
+            logger.error("%s", exc)
+            return 2
 
     failures: List[str] = []
     for source in sources:
@@ -209,8 +218,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--full", action="store_true", help="fetch the entire history")
     run.add_argument("--since", metavar="YYYY-MM-DD", help="fetch from this date to today, or to --until")
     run.add_argument("--until", metavar="YYYY-MM-DD", help="with --since, the last date to fetch (included)")
+    run.add_argument("--product", action="append", metavar="NAME",
+                     help="only this product of a source that has several (repeat for more), e.g. 'NA/Swap OIS EUR' "
+                          "of dtcc-swap-rates; the rows of the others are left alone")
     run.add_argument("--dry-run", action="store_true",
-                     help="say what a computed source would recompute, and write nothing")
+                     help="say what a computed source would recompute, or how what dtcc-swap-rates would write "
+                          "compares with what is stored, and write nothing (the connection is read-only)")
     run.set_defaults(func=cmd_run)
 
     sub.add_parser("status", help="show what is stored").set_defaults(func=cmd_status)
@@ -257,6 +270,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--full and --since are mutually exclusive")
     if args.command == "run" and args.until and not args.since:
         parser.error("--until needs --since")
+    if args.command == "run" and args.until and date.fromisoformat(args.until) < date.fromisoformat(args.since):
+        parser.error(f"--until {args.until} is before --since {args.since}")
 
     return args.func(args)
 

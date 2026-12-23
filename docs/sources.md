@@ -624,7 +624,10 @@ FRED does not have. The rows are raw; the rules a consumer needs (new trades
 only, capped notionals, platform straddles that carry the premium of both
 legs) are in the swaption source's docstring. **The files stay downloadable
 about two years**, then move to cold storage: `--full` backfills that much,
-and a day not ingested in time is gone.
+and a day not ingested in time is gone. The three swap curves come out of one
+file per day; `--product` limits a run to some of them, and `--dry-run` compares
+what a run would write with what is stored, writing nothing: see
+[operations.md](operations.md#backfilling-the-swap-curves).
 
 `dtcc-fx-options` reads the foreign-exchange file of the same repository:
 the vanilla options of every currency pair, about 5,000 messages a day, a

@@ -46,6 +46,8 @@ schedule, and what a consumer must know about each one.
 ingest list                  # what exists
 ingest run sp500-prices      # routine run over the source's lookback window
 ingest run fred-macro --full # backfill the whole history
+ingest run dtcc-swap-rates --since 2025-06-02 --until 2025-06-13 --dry-run
+                             # what a run would change, writing nothing
 ingest run --all             # every source; one failure does not stop the rest
 ingest status                # rows and date range per source
 ```

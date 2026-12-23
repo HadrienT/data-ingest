@@ -88,6 +88,103 @@ at 06:30 New York, Tuesday to Saturday, for every session since the last one
 stored; a session the terminal does not serve yet fails the run (and its
 retries), loudly, and the next run asks for it again.
 
+## Backfilling the swap curves
+
+`rates.dtcc_swap_rates` holds the dollar curve from 2024-09-30 and the two euro
+ones only from 2026-07-01 (#123). DTCC's files leave the free archive after
+about two years, one more day every day. **Run the 2025 blocks before 1 January
+2027.** On 23 December 2026 the file of 20 December 2024 was in cold storage
+and the one of 21 December 2024 could still be read. That fits a rule of 730
+days after the file is written (the night after its day), rounded up to
+midnight UTC: an inference from a few files, not something DTCC says. By it,
+the file of 1 January 2025 leaves around 3 January 2027 and the one of 30
+January 2025 around 1 February 2027.
+
+From `~/data-ingest`, once this version is deployed (`docker compose run --rm
+--no-deps ingest run --help` then lists `--product`). `--no-deps` leaves the
+database's container alone.
+
+First the dry run, over every curve, the dollar one included. It writes
+nothing:
+
+```bash
+cd ~/data-ingest
+swaps() { docker compose run --rm --no-deps ingest run dtcc-swap-rates "$@"; }
+swaps --since 2025-01-30 --until 2025-01-30 --dry-run
+swaps --since 2025-06-02 --until 2025-06-13 --dry-run
+```
+
+**Go on only if `different` is 0 on the dollar line** (165 rows identical over
+those two commands, as on 2026-12-23) and the days read are all "with a file".
+Anything else means that the files or the parser changed since the rows were
+stored: find out which first.
+
+Then the writes, in the same shell, of the euro curves only:
+
+```bash
+euro() { swaps --product "NA/Swap OIS EUR" --product "NA/Swap Fxd Flt EUR" "$@"; }
+
+# The eleven days of #123.
+euro --since 2025-01-30 --until 2025-01-30
+euro --since 2025-06-02 --until 2025-06-13
+
+# The whole of 2025 and the first half of 2026, a quarter at a time, oldest
+# first: those are the files that leave next.
+for quarter in "2025-01-01 2025-03-31" "2025-04-01 2025-06-30" "2025-07-01 2025-09-30" \
+               "2025-10-01 2025-12-31" "2026-01-01 2026-03-31" "2026-04-01 2026-06-30"; do
+  euro --since "${quarter% *}" --until "${quarter#* }" || break
+done
+```
+
+Each block ends with a summary, `N day(s) read: N with a file, 0 without`. Read
+it: a block fails, and the loop stops, when no weekday of it had a file, but
+not when only some are missing. To check what was written, run the dry run
+again over the same days: every euro row is then identical.
+
+**The dry run** downloads and parses the files as a run does, then compares the
+rows with the stored ones: per product, how many are new, identical and
+different, how many are stored but no longer given by the files (a run leaves
+those as they are), and the largest difference in basis points. Its connection
+is read-only, so Postgres itself refuses a write. It prints counts and
+differences, never a rate, so it can be pasted into an issue. On 2026-12-23 the
+210 dollar rows of the eleven days above and of 17, 18 and 21 December 2026
+came out identical to the last bit, as did the 77 euro rows of those three
+December days.
+
+**`--product`** limits a run to the curves it names. Without it, a run writes
+the three of them, the dollar one included, which is what the scheduled run
+wants.
+
+**Every day of the range gets a line in the log**: how many tenors of each
+product, or why there is no file (`not published`; `in cold storage`: lost;
+`refused`: the answer did not come from the archive but from a proxy or a
+block, try again later). The files of weekends exist and almost never give a
+rate. On most US holidays there are euro rates and no dollar one; on 25
+December, none at all.
+
+**It can be stopped and run again.** Each day is written in a transaction of
+its own: a run that stops, on Ctrl-C or a network error, keeps the days it
+wrote. Run the same command again, or start from the last day in the log with
+`--since`: rows already there are written over with the same values.
+
+**A file that cannot be read** stops the run with an error that names its day.
+Run the command again once, in case the download was cut short. If it stops on
+the same day, go on from the day after with `--since`, and note the day on
+#123: it has no rows, and nothing else will say so.
+
+**Time and size**, measured on 2026-12-23: 10 MB and 15 seconds for 2 to 13
+June 2025. A file weighs 1.1 MB on average in 2025 and 1.7 MB in the first half
+of 2026 (a sample of 78 days), so about 290 MB and 7 minutes for 2025, 210 MB
+and 5 minutes for the first half of 2026.
+
+**Optional: the end of 2024.** The files of 23 to 31 December 2024 can still be
+saved for the two euro curves, which #123 does not ask for. By the rule above
+one of them is lost each day from about 25 December 2026:
+
+```bash
+euro --since 2024-12-23 --until 2024-12-31
+```
+
 ## Deployment
 
 **Updating is automatic**: merging into `main` deploys. Every two minutes a

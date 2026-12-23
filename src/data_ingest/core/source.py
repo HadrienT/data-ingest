@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -107,6 +108,23 @@ class Source(ABC):
     #: ahead, a contract's validity).
     coverage: Optional[Sequence[Dataset]] = None
 
+    #: The products `ingest run --product` can limit a run to, for a source
+    #: whose upstream gives several at once: the rows of the others are then
+    #: neither computed nor written. Empty: there is no such choice.
+    products: Sequence[str] = ()
+
+    def only(self, products: Sequence[str]) -> "Source":
+        """This source limited to some of its `products`."""
+        if not self.products:
+            raise ValueError(f"{self.name} has no products to choose from")
+        unknown = [p for p in products if p not in self.products]
+        if unknown:
+            raise ValueError(f"{self.name} has no product {', '.join(map(repr, unknown))}. "
+                             f"Available: {', '.join(map(repr, self.products))}")
+        limited = copy.copy(self)
+        limited.products = tuple(p for p in self.products if p in products)
+        return limited
+
     @abstractmethod
     def fetch(self, window: Window) -> pd.DataFrame:
         """Return rows for the window, with columns matching the table spec.
@@ -127,8 +145,10 @@ class Source(ABC):
 
     def plan(self, db: "Database", window: Window) -> str:
         """What a run over `window` would compute, read without writing:
-        `ingest run --dry-run`. Only a source that computes stored days can
-        say it (`days_to_compute`); a fetch from upstream cannot."""
+        `ingest run --dry-run`, which passes a read-only `db`. By default
+        only a source that computes stored days can say it
+        (`days_to_compute`); one that fetches from upstream overrides this to
+        fetch and compare with what is stored (`dtcc-swap-rates`)."""
         days_to_compute = getattr(self, "days_to_compute", None)
         if days_to_compute is None:
             raise ValueError(f"{self.name} fetches from upstream: it has no dry run")

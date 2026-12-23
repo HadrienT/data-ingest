@@ -33,10 +33,11 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import re
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import requests
 
@@ -57,6 +58,10 @@ _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; data-ingest; +https://github
 _TIMEOUT_S = 120
 
 Record = Dict[str, str]
+
+#: S3's error code for the files `download_day` could not get (see
+#: `missing_reason`).
+_refused: Dict[Tuple[date, str], str] = {}
 
 
 def read_rates_zip(payload: bytes) -> List[Record]:
@@ -82,15 +87,41 @@ def download_day(day: date, asset_class: str = RATES) -> Optional[bytes]:
     """
     response = requests.get(DTCC_URL.format(asset_class, day), headers=_HEADERS, timeout=_TIMEOUT_S)
     if response.status_code in (403, 404):
+        code = re.search(rb"<Code>(\w+)</Code>", response.content)
+        _refused[(day, asset_class)] = code.group(1).decode() if code else f"HTTP {response.status_code}"
         return None
     response.raise_for_status()
     return response.content
 
 
+def is_archived(day: date, asset_class: str = RATES) -> bool:
+    """Whether the file `fetch_day` did not find is in cold storage: it
+    exists, and nobody can download it any more."""
+    return _refused.get((day, asset_class)) == "InvalidObjectState"
+
+
+def missing_reason(day: date, asset_class: str = RATES) -> str:
+    """Why `fetch_day` returned None for this day, in words."""
+    code = _refused.get((day, asset_class), "no reason given")
+    if is_archived(day, asset_class):
+        return f"in cold storage, no longer downloadable ({code})"
+    if code in ("AccessDenied", "NoSuchKey"):
+        return f"not published ({code})"
+    # Not S3 speaking of this file: a proxy, or an address it blocks.
+    return f"refused ({code})"
+
+
 def fetch_day(day: date, asset_class: str = RATES) -> Optional[List[Record]]:
-    """The rows published for `day`, or None when there is no file."""
+    """The rows published for `day`, or None when there is no file. A file
+    that cannot be read fails with its day: the zip's own error does not say
+    it, and the way round is to run again without that day."""
     payload = download_day(day, asset_class)
-    return None if payload is None else read_rates_zip(payload)
+    if payload is None:
+        return None
+    try:
+        return read_rates_zip(payload)
+    except Exception as exc:
+        raise RuntimeError(f"DTCC's {asset_class} file of {day} cannot be read: {type(exc).__name__}: {exc}") from exc
 
 
 def window_days(window: Window) -> Iterator[date]:

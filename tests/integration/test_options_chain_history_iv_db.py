@@ -12,7 +12,7 @@ from psycopg import sql
 from synthetic_options import DAY, SPOT, SPY_SPOT, quotes, spx_chain, ttm_to
 
 from data_ingest.config import dsn
-from data_ingest.core.database import Database
+from data_ingest.core.database import Database, read_only
 from data_ingest.core.runner import run_source
 from data_ingest.core.source import Window
 from data_ingest.sources import _chain_history as history
@@ -199,7 +199,7 @@ def test_the_gap_column_is_added_to_the_table_of_an_earlier_version(db, clean):
 
 def test_a_dry_run_says_the_days_and_writes_nothing(db, clean):
     _store_history(db, "thetadata")
-    said = _HistoryIV().plan(db, Window(start=DAY, end=DAY))
+    said = _HistoryIV().plan(Database(read_only(db.dsn)), Window(start=DAY, end=DAY))
     assert "1 day(s) to compute" in said and f"thetadata {DAY}" in said
     with db.connect() as conn:
         assert conn.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.chain_history_iv",)).fetchone()[0] is None
