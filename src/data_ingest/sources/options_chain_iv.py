@@ -211,8 +211,15 @@ _NYSE = market_calendars.get_calendar("NYSE")
 _SECONDS_PER_YEAR = 365.0 * 86400.0
 
 
+#: Weekdays the exchanges closed at short notice while payments were made:
+#: 29 and 30 October 2012 (Hurricane Sandy), 5 December 2018 and 9 January
+#: 2025 (days of mourning). Sources: docs/short-end-curve.md (#111).
+SETTLED_CLOSURES = (date(2012, 10, 29), date(2012, 10, 30), date(2018, 12, 5), date(2025, 1, 9))
+
+
 def _payment_calendar() -> np.busdaycalendar:
-    """The days a cash payment can be made: the NYSE's sessions less the two
+    """The days a cash payment can be made: the NYSE's sessions, plus
+    `SETTLED_CLOSURES`, less the two
     bank holidays it trades on, Columbus Day (the second Monday of October) and
     Veterans Day (11 November, or the Monday after a Sunday; on a Saturday, the
     banks open that Friday: the Federal Reserve's release K.8).
@@ -224,13 +231,14 @@ def _payment_calendar() -> np.busdaycalendar:
     (0.36), sessions of 2010-2026 with r above 2 %, where 1 is a holiday that
     delays the payment and 0 one that does not (#111, docs/short-end-curve.md).
     Any other day the exchange closes is assumed to move no cash, Good Friday
-    and the days of mourning included."""
+    included. A next unscheduled closure must be added by hand."""
     years = np.arange("1990", "2101", dtype="datetime64[Y]")
     october, november = years + np.timedelta64(9, "M"), years + np.timedelta64(10, "M")
     columbus = np.busday_offset(october.astype("datetime64[D]"), 1, roll="forward", weekmask="Mon")
     veterans = november.astype("datetime64[D]") + np.timedelta64(10, "D")
     veterans = np.where(np.is_busday(veterans, weekmask="Sun"), veterans + np.timedelta64(1, "D"), veterans)
     closed = np.array(_NYSE.holidays().holidays, dtype="datetime64[D]")
+    closed = np.setdiff1d(closed, np.array(SETTLED_CLOSURES, dtype="datetime64[D]"))
     return np.busdaycalendar(holidays=np.concatenate([closed, columbus, veterans]))
 
 

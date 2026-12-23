@@ -68,9 +68,27 @@ What is assumed:
   That is about securities; the quotes agree for ^SPX: r times the days these holidays add
   has a coefficient of 1.55 (0.36), where 1 is expected and 0 would be a day like another
   (33 to 208 sessions by sample). *
-- Every other day the exchange closes is no payment day either. The quotes agree for Good
-  Friday (−0.08 (0.12), where −1 would mean that it pays); they do not settle the days of
-  mourning (0.30 (0.53)). Both measured by the reviewer. *
+- **Four weekdays without trading are payment days**, for the index and the shares: the
+  exchanges closed at short notice, the clearing did not.
+  - *5 December 2018 and 9 January 2025*, days of mourning. Nasdaq calls each "a valid
+    settlement date", on which the trades of the usual earlier day settle
+    ([alert 2018-99](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2018-99),
+    [alert 2025-1](https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2025-1)). SIFMA's
+    [matrix](https://www.sifma.org/resources/unscheduled-close-market-matrix/) shows OCC's
+    settlement open in 2025. OCC's own memo 55826, seen only in a search extract as its
+    site refuses automated reading, calls that day a business day for money settlement. For
+    the index options of 2018 the reading is by analogy.
+  - *29 and 30 October 2012*, Hurricane Sandy. The clearing agency was open on the 29th, a
+    settlement day ([SEC staff](https://www.sec.gov/files/divisions/marketreg/regulation-sho-faq-regarding-hurricane-sandy.htm));
+    SIFMA called the 30th "a good settlement day" in its
+    [release of the 29th](https://s201.q4cdn.com/767283836/files/doc_news/2012/10/a03fe3b5-859d-421b-96cb-b4aa8166d101.pdf).
+    The New York Fed moved its own Treasury settlements from the 30th to the 31st; nothing
+    read says that for options.
+
+  The quotes alone did not settle the days of mourning: 0.30 (0.53), by the reviewer. A next
+  closure of this kind must be added by hand (`SETTLED_CLOSURES`). *
+- Every other day the exchange closes is no payment day. The quotes agree for Good Friday:
+  −0.08 (0.12), where −1 would mean that it pays, by the reviewer. *
 - ^XSP: 0.96 (0.28) on the 15 sessions stored, so consistent, but known loosely. *
 
 ### What moves
@@ -117,8 +135,24 @@ only*: the ETFs read the new curve at their own T. *Version 8*: their days count
 | OptionsDX, T+2 | 1,559 | +0.02 (0.03) | +0.04 (0.02) | +0.02 (0.02) |
 | OptionsDX, T+3 | 1,906 | −0.13 (0.01) | −0.09 (0.01) | **+0.04 (0.01)** |
 
+These figures precede the four payment days above, which move only the few sessions and
+expiries that pay on or across them.
+
 The reviewer found the same apart, on ThetaData: +0.47 (0.03) for the index only and +0.15
 (0.02) with the ETFs' days; +1.03 and +0.55 at T+2, +0.26 and 0.00 at T+1; no gain at T+3.
+
+A second review measured version 8 less production again, then with each session's own level
+removed, bp: *
+
+| | Gap | Session's level removed |
+|---|---|---|
+| ThetaData, T+1 | −0.01 (0.02) | −0.13 (0.02) |
+| ThetaData, T+2 | +0.68 (0.08) | **−0.45 (0.03)** |
+| OptionsDX, T+2 | +0.07 (0.04) | −0.13 (0.03) |
+| OptionsDX, T+3 | −0.08 (0.02) | −0.05 (0.02) |
+
+So what ThetaData's T+2 sessions lose is a level common to the session, not the count of days,
+which fits better in every period.
 
 **On the 58 sessions, everything recomputed**, trees and rejections included (standard
 errors by session): *
@@ -225,12 +259,15 @@ done
 docker compose run --rm --no-deps ingest run options-chain-iv --since 2026-09-01 --dry-run
 docker compose run --rm --no-deps ingest run options-chain-history-iv --since 2008-01-01 --until 2026-12-31 --dry-run
 
-# 4. Both must say 0: rows of an older version, and expiries without the new column.
+# 4. All three must say 0: rows of an older version, expiries without DF's days, and ETF or
+#    stock expiries without the forward's.
 docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "
   SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 8)
        + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 8) AS old_loads,
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL)
-       + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS old_expiries"'
+       + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS no_discount_ttm,
+         (SELECT count(*) FROM options.chain_history_iv_expiries WHERE exercise = '\''american'\'' AND discount IS NOT NULL AND carry_ttm IS NULL)
+       + (SELECT count(*) FROM options.chain_iv_expiries WHERE exercise = '\''american'\'' AND discount IS NOT NULL AND carry_ttm IS NULL) AS no_carry_ttm"'
 
 # 5. The days the daily run missed, then only the DAG again: not both at once.
 docker compose run --rm -T --no-deps ingest run options-chain-iv </dev/null

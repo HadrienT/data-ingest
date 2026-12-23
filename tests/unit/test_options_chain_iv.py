@@ -52,6 +52,12 @@ def test_am_settlement_is_a_session_earlier_than_pm():
     ("2025-11-10", "2025-11-14", 5),   # Veterans Day, a Tuesday: paid on Wednesday
     ("2018-11-09", "2018-11-16", 6),   # 11 November a Sunday: the banks close on Monday the 12th
     ("2023-11-09", "2023-11-17", 10),  # a Saturday: they open on Friday the 10th
+    # Closed exchanges, open payments: each day pays the premium of the day before, and its expiry.
+    ("2012-10-26", "2012-11-02", 7),   # Sandy: paid on Monday 29 October, received on Monday
+    ("2018-12-04", "2018-12-07", 5),   # mourning: paid on Wednesday the 5th, received on Monday
+    ("2018-11-30", "2018-12-04", 2),   # paid on Monday the 3rd, received on the 5th
+    ("2025-01-08", "2025-01-10", 4),   # mourning: paid on Thursday the 9th, received on Monday
+    ("2025-01-03", "2025-01-08", 3),   # paid on Monday the 6th, received on the 9th
 ])
 def test_an_index_option_is_financed_from_payment_to_payment(session, expiry, days):
     """Calendar days between the business day after the trade and the one after
@@ -132,6 +138,12 @@ SHARE_DAYS = [
     ("2024-10-11", "2024-10-18", 6, 6),   # paid on Tuesday, delivered on Monday
     ("2022-10-10", "2022-10-14", 7, 6),   # a session on Columbus Day: premium Tue 11, shares Wed 12, delivered Tue 18
     ("2022-11-09", "2022-11-18", 12, 8),  # premium Thu 10, shares Mon 14, delivered Tue 22
+    # Closed exchanges, open payments: 29 and 30 October 2012, 5 December 2018, 9 January 2025.
+    ("2012-10-24", "2012-11-02", 13, 9),  # premium Thu 25, shares Mon 29 October (T+3), delivered Wed 7 November
+    ("2012-10-25", "2012-11-02", 12, 8),  # premium Fri 26, shares Tue 30
+    ("2018-12-03", "2018-12-07", 7, 6),   # premium Tue 4, shares Wed 5 (T+2), delivered Tue 11
+    ("2018-12-04", "2018-12-07", 6, 5),   # premium Wed 5, shares Thu 6
+    ("2025-01-08", "2025-01-10", 4, 4),   # premium and shares Thu 9 (T+1), delivered Mon 13
     # A Saturday expiry of before 2015: from its Friday, three days, Wednesday.
     ("2014-06-19", "2014-06-21", 5, 1),   # premium Fri 20, shares Tue 24, delivered Wed 25
 ]
@@ -325,11 +337,11 @@ def test_the_stored_dividends_reproduce_the_american_forwards(american_day):
 
 @pytest.mark.parametrize("branch", ["discrete", "yield"])
 def test_the_forward_is_carried_over_the_shares_years_with_dividends_too(branch):
-    """#111, Thursday 23 May 2024: DF over 60 days, from Friday 24 May to
-    Tuesday 23 July, the spot over 56, from Tuesday 28 May. The formula of
+    """#111, Thursday 23 May 2024: DF over 59 days, from Friday 24 May to
+    Monday 22 July, the spot over 55, from Tuesday 28 May. The formula of
     docs/sources.md gives F from the stored rows, with cash dividends and
     with a yield."""
-    day, expiry = date(2024, 5, 23), date(2024, 7, 22)
+    day, expiry = date(2024, 5, 23), date(2024, 7, 19)
     valuation = iv.valuation_time(day)
     ttm = iv.years_between(valuation, iv.settlement_time(expiry, "pm"))
     history = SPY_DIVIDENDS.assign(ex_date=[d - timedelta(days=917) for d in SPY_DIVIDENDS["ex_date"]])
@@ -337,14 +349,20 @@ def test_the_forward_is_carried_over_the_shares_years_with_dividends_too(branch)
     chain = quotes("SPY", "SPY", expiry, SPY_SPOT + 3.0, 0.993, ttm, np.arange(650.0, 790.0, 5.0), spread=0.05, noise=0.0).assign(date=day)
     _, got = iv.compute(day_inputs(chain, day=day, valuation=valuation, **source))
     row = got.expiries.iloc[0]
-    assert (row["discount_ttm"] * 365.0, row["carry_ttm"] * 365.0) == pytest.approx((60, 56), abs=1e-9)
+    assert (row["discount_ttm"] * 365.0, row["carry_ttm"] * 365.0) == pytest.approx((59, 55), abs=1e-9)
     if branch == "discrete":
         paid = got.dividends
         assert len(paid) == 1
         numerator = row["spot"] - float((paid["amount"] * np.exp(-row["implied_rate"] * paid["ttm"])).sum())
     else:
         numerator = row["spot"] * np.exp(-0.011 * ttm)
-    assert row["forward"] == pytest.approx(numerator / row["discount"] ** (56 / 60), rel=1e-12)
+    assert row["forward"] == pytest.approx(numerator / row["discount"] ** (55 / 59), rel=1e-12)
+    # The yield implied over T holds, beside the dividends, the interest DF counts and F does not.
+    # The curve slopes, and its rate is read at 59 days where T is 57.
+    assert row["ttm"] * 365.0 == pytest.approx(57, abs=1e-9)
+    interest = -np.log(row["discount"]) * 4 / 59
+    held = 0.011 * ttm if branch == "yield" else np.log(row["spot"] / numerator)
+    assert row["implied_yield"] * ttm == pytest.approx(held + interest, rel=1e-9)
     # Four days of interest at some 4.5 %: 5 bp of forward, were it carried over DF's years.
     assert row["forward"] < numerator / row["discount"] * (1 - 4e-4)
 
