@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from synthetic_options import (
-    DAY, SPOT, SPY_DIVIDENDS, SPY_SIGMA, RATE, day_inputs, quotes, smile, spx_chain, spy_chain, ttm_to,
+    DAY, SPOT, SPY_DIVIDENDS, SPY_SIGMA, SPY_SPOT, RATE, day_inputs, quotes, smile, spx_chain, spy_chain, ttm_to,
 )
 
 from data_ingest.core.spec import WriteMode
@@ -36,7 +36,182 @@ def test_am_settlement_is_a_session_earlier_than_pm():
     assert (pm - am) == pd.Timedelta(hours=6, minutes=30)
 
 
+@pytest.mark.parametrize("session, expiry, days", [
+    ("2024-06-03", "2024-06-21", 20),  # Monday to Friday: paid on Tuesday, received on Monday
+    ("2024-06-06", "2024-06-07", 3),   # one day to the expiry, three of interest
+    ("2024-06-07", "2024-06-21", 14),  # Friday to Friday: both wait for Monday
+    ("2024-06-07", "2024-06-10", 1),   # paid on Monday, received on Tuesday
+    ("2024-08-30", "2024-09-20", 20),  # paid on Tuesday, after Labor Day
+    ("2014-06-19", "2014-06-21", 3),   # a Saturday expiry, received on Monday
+    ("2014-06-20", "2014-06-21", 0),   # its Friday: both on Monday
+    ("2024-03-27", "2024-03-28", 4),   # Good Friday: paid on Thursday, received on Monday
+    ("2024-10-11", "2024-10-18", 6),   # Columbus Day, 14 October: paid on Tuesday, received on Monday
+    ("2024-10-11", "2024-10-14", 0),   # the holiday's own expiry: both on Tuesday
+    ("2024-10-07", "2024-10-11", 7),   # received on Tuesday the 15th
+    ("2024-11-08", "2024-11-15", 6),   # Veterans Day, a Monday: paid on Tuesday, received on Monday
+    ("2025-11-10", "2025-11-14", 5),   # Veterans Day, a Tuesday: paid on Wednesday
+    ("2018-11-09", "2018-11-16", 6),   # 11 November a Sunday: the banks close on Monday the 12th
+    ("2023-11-09", "2023-11-17", 10),  # a Saturday: they open on Friday the 10th
+    # Closed exchanges, open payments: each day pays the premium of the day before, and its expiry.
+    ("2012-10-26", "2012-11-02", 7),   # Sandy: paid on Monday 29 October, received on Monday
+    ("2018-12-04", "2018-12-07", 5),   # mourning: paid on Wednesday the 5th, received on Monday
+    ("2018-11-30", "2018-12-04", 2),   # paid on Monday the 3rd, received on the 5th
+    ("2025-01-08", "2025-01-10", 4),   # mourning: paid on Thursday the 9th, received on Monday
+    ("2025-01-03", "2025-01-08", 3),   # paid on Monday the 6th, received on the 9th
+])
+def test_an_index_option_is_financed_from_payment_to_payment(session, expiry, days):
+    """Calendar days between the business day after the trade and the one after
+    the expiry, read off a calendar by hand."""
+    got = iv.payment_years(date.fromisoformat(session), date.fromisoformat(expiry))
+    assert got * 365.0 == pytest.approx(days, abs=1e-9)
+
+
 # -------------------------------------------------------------- European
+
+
+def _paid_spx_chain(day):
+    """Noise-free SPXW chains whose premium and exercise are paid a business
+    day late, at RATE between the two: Friday, Monday and Wednesday expiries,
+    and the AM-settled SPX root of one of the Fridays."""
+    frames = []
+    for expiry, root, paid in ((date(2027, 1, 15), "SPX", 53), (date(2027, 1, 15), "SPXW", 53),
+                               (date(2027, 1, 25), "SPXW", 60), (date(2027, 2, 10), "SPXW", 76),
+                               (date(2027, 3, 19), "SPXW", 115), (date(2027, 6, 17), "SPXW", 206)):
+        ttm = ttm_to(expiry, iv.SETTLEMENT[root])
+        forward, discount = SPOT * np.exp((RATE - 0.011) * ttm), np.exp(-RATE * paid / 365.0)
+        frames.append(quotes("^SPX", root, expiry, forward, discount, ttm, np.arange(6400.0, 8000.0, 25.0), noise=0.0))
+    return pd.concat(frames, ignore_index=True).assign(date=day)
+
+
+def test_the_index_discounts_from_payment_to_payment_and_its_vols_keep_their_maturity():
+    """#111. DAY is the Wednesday before Thanksgiving: the premium is paid on
+    Friday 27 November, a Friday's exercise on the Monday after (15 January's
+    on Tuesday the 19th, after Martin Luther King's day). Counted from trade
+    to expiry, 15 January would discount over 51 days for 53: 2.6 bp of DF.
+
+    The tolerances are the rounding of the fits: the quotes are exact."""
+    rows, day = iv.compute(day_inputs(_paid_spx_chain(DAY)))
+    e = day.expiries.set_index(["expiry", "root"])
+    paid = {(date(2027, 1, 15), "SPX"): 53, (date(2027, 1, 15), "SPXW"): 53, (date(2027, 1, 25), "SPXW"): 60,
+            (date(2027, 2, 10), "SPXW"): 76, (date(2027, 3, 19), "SPXW"): 115, (date(2027, 6, 17), "SPXW"): 206}
+    assert set(e.index) == set(paid) and (e["status"] == "accepted").all()
+    for key, days in paid.items():
+        row = e.loc[key]
+        assert row["discount_ttm"] * 365.0 == pytest.approx(days, abs=1e-9)
+        assert row["discount"] == pytest.approx(np.exp(-RATE * days / 365.0), rel=1e-7)
+        assert row["ttm"] == ttm_to(key[0], iv.SETTLEMENT[key[1]])
+        assert row["implied_rate"] == pytest.approx(-np.log(row["discount"]) / row["ttm"], rel=1e-12)
+        assert row["forward"] == pytest.approx(SPOT * np.exp((RATE - 0.011) * row["ttm"]), rel=1e-7)
+    assert (rows["implied_vol"] - smile(rows["log_moneyness"])).abs().max() < 1e-5
+    assert set(rows.groupby(["expiry", "root"])["ttm"].first()) == set(e["ttm"])
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_an_etf_reads_the_index_s_curve_between_its_own_payments(stored):
+    """#111: 53 days from Friday 27 November 2026 to Tuesday 19 January 2027,
+    for DF and for the carry, whether the index chain is the day's or the
+    stored one. Its rates are per year of T, 51 days."""
+    index, etf = _paid_spx_chain(DAY), spy_chain(expiries=(date(2027, 1, 15),))
+    inputs = day_inputs(etf, index_history=index) if stored else day_inputs(pd.concat([index, etf], ignore_index=True))
+    _, day = iv.compute(inputs)
+    row = day.expiries[day.expiries["ticker"] == "SPY"].iloc[0]
+    assert row["discount_source"] == ("parity_history" if stored else "parity")
+    assert row["discount_ttm"] == row["carry_ttm"] == 53 / 365.0 and row["ttm"] == ttm_to(date(2027, 1, 15))
+    assert row["discount"] == pytest.approx(np.exp(-RATE * 53 / 365.0), rel=1e-7)
+    assert row["implied_rate"] == pytest.approx(RATE * 53 / 365.0 / row["ttm"], rel=1e-6)
+
+
+#: (session, expiry, days discounted, days carried), around each change of the
+#: shares' settlement, read off a calendar by hand. Premiums: one business day.
+SHARE_DAYS = [
+    # Three business days, then two from Tuesday 5 September 2017 (the 4th is Labor Day).
+    ("2017-08-24", "2017-09-01", 13, 9),  # premium Fri 25, shares Tue 29 August; delivered Thu 7 September
+    ("2017-09-01", "2017-09-05", 2, 0),   # premium Tue 5, shares Thu 7; exercised by the new rule, Thu 7
+    ("2017-08-24", "2017-09-08", 18, 14),  # delivered Tue 12
+    ("2017-09-05", "2017-09-08", 6, 5),   # premium Wed 6, shares Thu 7, delivered Tue 12
+    # Two business days, then one from Tuesday 28 May 2024 (the 27th is Memorial Day).
+    ("2024-05-16", "2024-05-24", 12, 9),  # premium Fri 17, shares Mon 20; delivered Wed 29
+    ("2024-05-24", "2024-05-28", 1, 0),   # premium Tue 28, shares Wed 29; exercised by the new rule, Wed 29
+    ("2024-05-16", "2024-05-31", 17, 14),  # delivered Mon 3 June
+    ("2024-05-28", "2024-05-31", 5, 5),   # premium and shares Wed 29, delivered Mon 3 June
+    # The banks' holidays: Columbus Day, Monday 14 October 2024; Veterans Day, Friday 11 November 2022.
+    ("2024-10-11", "2024-10-18", 6, 6),   # paid on Tuesday, delivered on Monday
+    ("2022-10-10", "2022-10-14", 7, 6),   # a session on Columbus Day: premium Tue 11, shares Wed 12, delivered Tue 18
+    ("2022-11-09", "2022-11-18", 12, 8),  # premium Thu 10, shares Mon 14, delivered Tue 22
+    # Closed exchanges, open payments: 29 and 30 October 2012, 5 December 2018, 9 January 2025.
+    ("2012-10-24", "2012-11-02", 13, 9),  # premium Thu 25, shares Mon 29 October (T+3), delivered Wed 7 November
+    ("2012-10-25", "2012-11-02", 12, 8),  # premium Fri 26, shares Tue 30
+    ("2018-12-03", "2018-12-07", 7, 6),   # premium Tue 4, shares Wed 5 (T+2), delivered Tue 11
+    ("2018-12-04", "2018-12-07", 6, 5),   # premium Wed 5, shares Thu 6
+    ("2025-01-08", "2025-01-10", 4, 4),   # premium and shares Thu 9 (T+1), delivered Mon 13
+    # A Saturday expiry of before 2015: from its Friday, three days, Wednesday.
+    ("2014-06-19", "2014-06-21", 5, 1),   # premium Fri 20, shares Tue 24, delivered Wed 25
+]
+
+
+@pytest.mark.parametrize("session, expiry, discounted, carried", SHARE_DAYS)
+def test_an_option_on_shares_is_financed_from_payment_to_payment(session, expiry, discounted, carried):
+    got = iv.share_payment_years(date.fromisoformat(session), date.fromisoformat(expiry))
+    assert np.array(got) * 365.0 == pytest.approx([discounted, carried], abs=1e-9)
+
+
+@pytest.mark.parametrize("day, expiry, lag", [
+    (date(2017, 8, 24), date(2017, 10, 20), 4),   # three days: premium Fri 25, shares Tue 29 August
+    (date(2017, 9, 5), date(2017, 10, 20), 1),    # two
+    (date(2024, 5, 23), date(2024, 7, 19), 4),    # two, across Memorial Day: Fri 24, Tue 28
+    (date(2024, 5, 28), date(2024, 7, 19), 0),    # one
+])
+def test_an_etf_s_quotes_come_back_under_each_settlement_rule(day, expiry, lag):
+    """Quotes of the replication itself, on each side of each change: calls and
+    puts on F = S exp(RATE x carried), discounted over the longer interval, no
+    dividend. F, the vols and the parity diagnostic come back; the spot
+    carried over DF's interval would miss F by up to 5 bp.
+
+    No put is worth exercising early at a zero dividend but for the interest on
+    K: the strikes stay under F, and only the calls, which are never exercised
+    early, are checked to rounding. The curve is FRED's one flat node."""
+    valuation = iv.valuation_time(day)
+    ttm = iv.years_between(valuation, iv.settlement_time(expiry, "pm"))
+    premium = np.busday_offset(np.datetime64(day), 1, busdaycal=iv._PAYMENTS)
+    shares = premium + np.timedelta64(lag, "D")
+    delivered = np.busday_offset(np.datetime64(expiry), 2 if day.year == 2017 else 1, busdaycal=iv._PAYMENTS)
+    forward = SPY_SPOT * np.exp(RATE * (delivered - shares).astype(int) / 365.0)
+    discount = np.exp(-RATE * (delivered - premium).astype(int) / 365.0)
+    chain = quotes("SPY", "SPY", expiry, forward, discount, ttm, np.arange(650.0, 790.0, 5.0), noise=0.0).assign(date=day)
+    rows, got = iv.compute(day_inputs(chain, day=day, valuation=valuation, dividends={},
+                                      fred={"DGS1": (day, 200.0 * np.expm1(RATE / 2.0))}))
+    row = got.expiries.iloc[0]
+    assert (row["discount_ttm"] - row["carry_ttm"]) * 365.0 == pytest.approx(lag, abs=1e-9)
+    assert row["forward"] == pytest.approx(forward, rel=1e-12) and row["discount"] == pytest.approx(discount, rel=1e-12)
+    assert row["n_bound_violations"] == 0
+    calls = rows[rows["option_type"] == "call"]
+    assert len(calls) > 10 and (calls["implied_vol"] - smile(np.log(calls["strike"] / forward))).abs().max() < 1e-6
+    # The formula of docs/sources.md, without dividends.
+    assert row["forward"] == pytest.approx(row["spot"] / row["discount"] ** (row["carry_ttm"] / row["discount_ttm"]), rel=1e-12)
+
+
+def test_an_expiry_paid_the_day_its_premium_is_has_no_discount(monkeypatch):
+    """Both payments on one day (Friday 11 to Monday 14 October 2024): DF is 1,
+    `discount_ttm` 0, and the rows are finite: nothing divides by it."""
+    monkeypatch.setattr(iv, "payment_years",
+                        lambda session, expiry, real=iv.payment_years: 0.0 if expiry == date(2026, 11, 30) else real(session, expiry))
+    expiry = date(2026, 11, 30)
+    near = quotes("^SPX", "SPXW", expiry, SPOT, 1.0, ttm_to(expiry), np.arange(6900.0, 7500.0, 25.0), noise=0.0)
+    rows, day = iv.compute(day_inputs(pd.concat([_paid_spx_chain(DAY), near], ignore_index=True)))
+    row = day.expiries[day.expiries["expiry"] == expiry].iloc[0]
+    assert row["status"] == "accepted" and row["discount"] == 1.0 and row["discount_ttm"] == 0.0 == row["implied_rate"]
+    assert np.isfinite(rows.loc[rows["expiry"] == expiry, "implied_vol"]).all()
+
+
+def test_the_fred_fallback_too_is_read_from_payment_to_payment():
+    """Two expiries give no parity curve: the index's DF is FRED's rate over
+    the years between its payments."""
+    chain = _paid_spx_chain(DAY)
+    _, day = iv.compute(day_inputs(chain[chain["expiry"].isin([date(2027, 1, 25), date(2027, 2, 10)])],
+                                   fred={"DGS1": (DAY, 4.0)}))
+    assert set(day.expiries["discount_source"]) == {"fred"}
+    expected = np.exp(-2.0 * np.log1p(0.02) * np.array([60, 76]) / 365.0)
+    assert day.expiries.sort_values("expiry")["discount"].to_numpy() == pytest.approx(expected, rel=1e-12)
 
 
 def test_the_curve_comes_from_the_days_european_parity(european_day):
@@ -102,9 +277,11 @@ def test_a_very_wide_spread_expiry_is_rejected_and_gives_no_node():
     assert ((rows["flags"] & int(Flag.EXPIRY_REJECTED)) != 0).all()
     others = day.expiries[(day.expiries["expiry"] != expiry) & (day.expiries["root"] == "SPX")]
     assert (others["status"] == "accepted").all()
-    # Beyond the last node the curve is flat: the wide expiry is not a node.
+    # Beyond the last node the curve is flat in the years it discounts over:
+    # the wide expiry is not a node.
     last = others.sort_values("ttm").iloc[-1]
-    assert row["implied_rate"] == pytest.approx(last["implied_rate"], abs=1e-6)
+    zero, last_zero = (-np.log(x["discount"]) / x["discount_ttm"] for x in (row, last))
+    assert zero == pytest.approx(last_zero, abs=1e-6)
     # At 1 % of the forward it is kept.
     assert day_of(0.01 * forward * discount)[1]["status"] == "accepted"
 
@@ -141,7 +318,8 @@ def test_american_vols_are_deamericanized_back_to_sigma(american_day):
 
 def test_the_stored_dividends_reproduce_the_american_forwards(american_day):
     """#41: F(T) = (S - PV(dividends <= T)) / DF(T), the PV at the expiry's
-    own rate, from the stored schedule alone."""
+    own rate, from the stored schedule alone. Shares and premiums are paid on
+    the same day in 2026, so DF's exponent is 1."""
     _, day = american_day
     spy = day.expiries[day.expiries["ticker"] == "SPY"]
     schedule = day.dividends[day.dividends["ticker"] == "SPY"]
@@ -155,6 +333,38 @@ def test_the_stored_dividends_reproduce_the_american_forwards(american_day):
         assert row.forward == pytest.approx((row.spot - pv) / row.discount, rel=1e-12)
     load = next(load for load in day.loads if load["ticker"] == "SPY")
     assert load["dividend_source"] == "discrete" and load["dividend_count"] == len(schedule)
+
+
+@pytest.mark.parametrize("branch", ["discrete", "yield"])
+def test_the_forward_is_carried_over_the_shares_years_with_dividends_too(branch):
+    """#111, Thursday 23 May 2024: DF over 59 days, from Friday 24 May to
+    Monday 22 July, the spot over 55, from Tuesday 28 May. The formula of
+    docs/sources.md gives F from the stored rows, with cash dividends and
+    with a yield."""
+    day, expiry = date(2024, 5, 23), date(2024, 7, 19)
+    valuation = iv.valuation_time(day)
+    ttm = iv.years_between(valuation, iv.settlement_time(expiry, "pm"))
+    history = SPY_DIVIDENDS.assign(ex_date=[d - timedelta(days=917) for d in SPY_DIVIDENDS["ex_date"]])
+    source = dict(dividends={"SPY": history}) if branch == "discrete" else dict(dividends={}, yields={"SPY": (day, 0.011)})
+    chain = quotes("SPY", "SPY", expiry, SPY_SPOT + 3.0, 0.993, ttm, np.arange(650.0, 790.0, 5.0), spread=0.05, noise=0.0).assign(date=day)
+    _, got = iv.compute(day_inputs(chain, day=day, valuation=valuation, **source))
+    row = got.expiries.iloc[0]
+    assert (row["discount_ttm"] * 365.0, row["carry_ttm"] * 365.0) == pytest.approx((59, 55), abs=1e-9)
+    if branch == "discrete":
+        paid = got.dividends
+        assert len(paid) == 1
+        numerator = row["spot"] - float((paid["amount"] * np.exp(-row["implied_rate"] * paid["ttm"])).sum())
+    else:
+        numerator = row["spot"] * np.exp(-0.011 * ttm)
+    assert row["forward"] == pytest.approx(numerator / row["discount"] ** (55 / 59), rel=1e-12)
+    # The yield implied over T holds, beside the dividends, the interest DF counts and F does not.
+    # The curve slopes, and its rate is read at 59 days where T is 57.
+    assert row["ttm"] * 365.0 == pytest.approx(57, abs=1e-9)
+    interest = -np.log(row["discount"]) * 4 / 59
+    held = 0.011 * ttm if branch == "yield" else np.log(row["spot"] / numerator)
+    assert row["implied_yield"] * ttm == pytest.approx(held + interest, rel=1e-9)
+    # Four days of interest at some 4.5 %: 5 bp of forward, were it carried over DF's years.
+    assert row["forward"] < numerator / row["discount"] * (1 - 4e-4)
 
 
 def test_parity_and_yield_forwards_store_no_dividends(american_day):

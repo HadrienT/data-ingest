@@ -170,6 +170,43 @@ def test_a_change_of_the_european_method_recomputes_the_index_alone(db, clean, m
         assert source.days_to_compute(conn, window) == [("optionsdx", DAY, hiv.SCOPE["optionsdx"])]
 
 
+def test_the_day_count_of_the_curve_recomputes_the_index_and_the_etfs(db, clean, monkeypatch):
+    """#111: the ETFs read the index's curve. A day of versions 7 (index) and 6
+    (ETFs), those before the change, is due for both, and no row keeps an old
+    version; the column the change adds is added to the table that lacks it."""
+    monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT})
+    monkeypatch.setattr(hiv, "raw_closes", lambda *_: {"SPY": SPY_SPOT})
+    _store_history(db, "optionsdx", chain=_spx_and_spy())
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    with monkeypatch.context() as before:
+        before.setattr(iv, "METHOD_VERSION", 7)
+        before.setattr(iv, "AMERICAN_METHOD_VERSION", 6)
+        run_source(db, source, window)
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm, DROP COLUMN carry_ttm')
+        assert source.days_to_compute(conn, window) == [("optionsdx", DAY, hiv.SCOPE["optionsdx"])]
+    run_source(db, source, window)
+    assert {load[3] for load in _loads(db).values()} == {iv.METHOD_VERSION}
+    for table in ("chain_history_iv", hiv.EXPIRIES_TABLE):
+        assert _count(db, table, "WHERE method_version < 8") == 0 < _count(db, table)
+    assert _count(db, hiv.EXPIRIES_TABLE, "WHERE discount_ttm IS NULL AND discount IS NOT NULL") == 0
+
+
+def test_a_day_without_quotes_may_be_the_first_after_a_column_is_added(db, clean):
+    """#111: a day that keeps no quote is written apart, before the tables get
+    the columns of the new version."""
+    _store_history(db, "thetadata")
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.EXPIRIES_TABLE} DROP COLUMN discount_ttm, DROP COLUMN carry_ttm')
+    unknown = spx_chain()
+    _store_history(db, "thetadata", chain=unknown[unknown["root"] == "SPX"].assign(root="SPXZ"))
+    assert run_source(db, source, window) == 0
+    assert _count(db, "chain_history_iv") == 0 == _count(db, hiv.LOADS_TABLE)
+    assert _count(db, hiv.EXPIRIES_TABLE, "WHERE rejection_reason = 'unknown_root' AND discount_ttm IS NULL") > 0
+
+
 def test_a_session_whose_index_moved_after_the_close_is_kept(db, clean, monkeypatch):
     """#113: the quotes, the expiries and the gap of a spot_mismatch session."""
     monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT * 1.02})

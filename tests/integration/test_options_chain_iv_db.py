@@ -305,3 +305,39 @@ def test_a_day_on_fred_is_redone_once_its_index_chains_are_stored(db, clean, mon
     assert _count(db, "chain_iv", f"WHERE flags & {int(iv.Flag.RATE_FALLBACK)} <> 0") == 0
     with db.connect() as conn:
         assert source.days_to_compute(conn, window) == []
+
+
+def test_the_day_count_of_the_curve_makes_an_etf_s_day_due_again(db, clean, monkeypatch):
+    """#111: the ETFs read the index's curve, so a day of an ETF alone, stored
+    by the version before the change (6), is recomputed too, by a routine run."""
+    monkeypatch.setattr(iv, "_closes", lambda conn, tickers, session: {"SPY": SPY_SPOT})
+    monkeypatch.setattr(iv, "_dividend_history", lambda conn, tickers, day: {"SPY": SPY_DIVIDENDS})
+    monkeypatch.setattr(iv, "_index_history", lambda *_: spx_chain())
+    _store_snapshot(db, chain=spy_chain(expiries=(datetime.date(2027, 1, 15),)))
+    source, window = _IV(), Window(start=DAY, end=DAY)
+    with monkeypatch.context() as before:
+        before.setattr(iv, "METHOD_VERSION", 7)
+        before.setattr(iv, "AMERICAN_METHOD_VERSION", 6)
+        run_source(db, source, window)
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == [DAY]
+    run_source(db, source, window)
+    assert _loads(db)[("SPY", DAY)][3] == iv.METHOD_VERSION
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == []
+
+
+def test_a_day_without_quotes_may_be_the_first_after_a_column_is_added(db, clean):
+    """#111: a day that keeps no quote is written apart, before the tables get
+    the columns of the new version."""
+    _store_snapshot(db)
+    source, window = _IV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{iv.EXPIRIES_TABLE} DROP COLUMN discount_ttm, DROP COLUMN carry_ttm')
+    unknown = spx_chain()
+    _store_snapshot(db, chain=unknown[unknown["root"] == "SPX"].assign(root="SPXZ"))
+    with pytest.raises(RuntimeError, match=r"\^SPX"):  # unusable, as before
+        run_source(db, source, window)
+    assert _count(db, "chain_iv") == 0 and _loads(db) == {}
+    assert _count(db, iv.EXPIRIES_TABLE, "WHERE rejection_reason = 'unknown_root' AND discount_ttm IS NULL") > 0

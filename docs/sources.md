@@ -250,20 +250,34 @@ being waited for: SOFR for a day is published the next morning.
    half the parity band, and within 50 bp of their neighbours. Nodes less
    than half a day apart (SPX's 09:30 and SPXW's or XSP's 16:00 settlement of
    one date) are merged by inverse variance: apart, an American expiry of the
-   date read the noisier one, 21 bp off on SPY 2027-12-17 (#86). The zero
-   rate is interpolated linearly in T. With fewer than three such nodes,
+   date read the noisier one, 21 bp off on SPY 2027-12-17 (#86). A node's
+   maturity runs **from the premium's payment to the exercise's**, not from
+   the trade to the expiry (version 8, #111; decided on 2026-12-23): each is
+   paid in cash a business day later, so a Friday expiry bought on a Monday to
+   Thursday discounts two days more than its calendar maturity, a Monday's
+   bought on a Friday two less. A business day is a session of the NYSE other
+   than Columbus Day and Veterans Day, when the exchange trades and the banks
+   are closed. Sources, assumptions and measurements:
+   [`short-end-curve.md`](short-end-curve.md). The zero rate is interpolated
+   linearly in that maturity. With fewer than three such nodes,
    the curve is built by the same fits and rules from the index chains of the
    **same session** in `options.chain_history` (ThetaData's end-of-day
    report; source `parity_history`, see below). Without them either, it falls
    back to FRED (SOFR, then the Treasury CMT yields `DGS1MO` to `DGS30`), and
    every quote of the day is flagged `rate_fallback`.
-3. **European expiries refitted at the curve's DF**, F alone from their own
-   parity. On a short expiry the free slope's error on DF is tens of points
+3. **European expiries refitted at the curve's DF**, read at the same years
+   from payment to payment (`discount_ttm`), F alone from their own parity.
+   The vols keep `ttm`. On a short expiry the free slope's error on DF is tens of points
    of rate; the free DF stays in `free_discount`.
 4. **American expiries:**
-   - DF from the same curve (WP 31, D3);
+   - DF from the same curve (WP 31, D3), over the years from the premium's
+     payment to the strike's (`discount_ttm`, version 8, #111): a premium is
+     paid the next business day, a strike with the shares it buys, T+3 until
+     5 September 2017, T+2 until 28 May 2024, T+1 since
+     ([`short-end-curve.md`](short-end-curve.md));
    - F from carry, `(S − PV(D)) e^{(r − q)T}`, with S the stored close of
-     the session;
+     the session, which earns the rate from the payment of shares bought that
+     day to the same delivery (`carry_ttm`). The vols keep `ttm`;
    - the dividends are discrete, projected from `prices.dividends`, **for
      every ticker with a history, the index ETFs included** (see "How
      dividends are projected" below). The trailing yield of
@@ -490,7 +504,20 @@ points of forward.
   the following columns:
   - F and DF, and their sources;
   - `implied_rate` (−ln DF / T) and `implied_yield` (r − ln(F/S) / T, S the
-    stored close, so contaminated by any asynchrony);
+    stored close, so contaminated by any asynchrony). Under two months
+    `implied_rate` is mostly noise: [`short-end-curve.md`](short-end-curve.md);
+  - `discount_ttm` (version 8, #111): the years DF discounts over, from the
+    premium's payment to the exercise's, for every ticker. So `implied_rate`
+    is not a zero rate on a short expiry (one day to a Friday carries three
+    days of interest): −ln DF / `discount_ttm` is, where it is above 0. It is
+    0, and DF 1, when both payments fall on one day (Friday 11 to Monday
+    14 October 2024, Columbus Day): test it before dividing. NULL on the rows
+    of an earlier version;
+  - `carry_ttm` (version 8, #111): for an ETF or a stock, the years the spot
+    is carried over to the forward, between two payments of shares. It is
+    `discount_ttm` since 28 May 2024, one business day less since 5 September
+    2017, two before. NULL for ^SPX and ^XSP, whose forward is read from
+    parity;
   - the free parity DF and its standard error (European);
   - the parity forward near the money and its gap from the carry forward
     (American);
@@ -502,8 +529,8 @@ points of forward.
   - `row_count` and `checksum`, the md5 of the rows as text, ordered like
     the chain's, with the settings of `chain_snapshot_loads`;
   - `method_version`: that of the last change to the ticker's kind of chain,
-    European or American (an ETF's rows stay at 6 while version 7 changed
-    only the European chains);
+    European or American (an ETF's rows stayed at 6 while version 7 changed
+    only the European chains; version 8 changes the curve, so both);
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates;
@@ -520,8 +547,10 @@ points of forward.
   - `method_version`.
 
   An expiry's forward is reproduced from it to rounding:
-  `F(T) = (S − Σ_{ttm_i ≤ T} amount_i e^{−r ttm_i}) / DF(T)`, with S, r
-  (`implied_rate`) and DF from `chain_iv_expiries`. SPX, XSP and the
+  `F(T) = (S − Σ_{ttm_i ≤ T} amount_i e^{−r ttm_i}) / DF(T)^c`, with S, r
+  (`implied_rate`), DF and `c = carry_ttm / discount_ttm` from
+  `chain_iv_expiries`: 1 since 28 May 2024, and on the rows of an earlier
+  version (F is the numerator when `discount_ttm` is 0). SPX, XSP and the
   tickers on a yield have no rows.
 - A ticker whose recomputation keeps no quote loses its earlier rows and its
   registry row, so the four tables always describe one computation.
@@ -939,7 +968,8 @@ version, so a stopped backfill resumes; `--full` recomputes everything and
 `--dry-run` lists the days without computing them. When only the European
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
 its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
-after each, and the table reuses the space instead of growing by its size. On
+after each, and the table reuses the space instead of growing by its size (the commands of the
+recompute of version 8: [`short-end-curve.md`](short-end-curve.md)). On
 the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
 55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
 computes n days at once in worker processes (one by default), with the same

@@ -301,6 +301,7 @@ class OptionsChainHistoryIV(Source):
                 # earlier computation stored, in a transaction of its own.
                 with db.connect() as conn:
                     if iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
+                        self.ensure_companions(conn)
                         with conn.cursor() as cur:
                             self.after_write(cur, quotes)
                 continue
