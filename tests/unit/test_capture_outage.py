@@ -21,6 +21,7 @@ from data_ingest.capture.bitstamp import Instrument, Snapshot
 from data_ingest.capture.events import RECORD, EventType, Side
 from data_ingest.capture.files import events_file, record_chunks
 from data_ingest.capture.health import CHECKS, MOST_LOST, SILENT, health
+from data_ingest.capture.housekeeping import tidy
 from data_ingest.capture.outage import SECOND, Outage, day_start
 from data_ingest.capture.service import Recorder
 from data_ingest.capture.verify import verify
@@ -461,6 +462,76 @@ def test_a_day_that_could_not_be_settled_at_the_time_is_later(tmp_path):
     assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 14)) == [date(2026, 10, 11), date(2026, 10, 12)]
     # The day being recorded is the recorder's.
     assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 11)) == []
+
+
+def housekeep(root, recorder, monkeypatch, text, day):
+    """One round of the service's housekeeping, at that time."""
+    done = threading.Event()
+
+    def tidy_once(*args):
+        try:
+            return tidy(*args)
+        finally:
+            done.set()
+
+    async def one_round():
+        task = asyncio.create_task(service._housekeep(root, [recorder], 0))
+        while not done.is_set() and not task.done():
+            await asyncio.sleep(0.001)
+        task.cancel()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "tidy", tidy_once)
+        patch.setattr(service.time, "time_ns", lambda: ns(text, day))
+        asyncio.run(asyncio.wait_for(one_round(), 20))
+    assert done.is_set()
+
+
+def test_the_housekeeping_leaves_the_day_being_recorded_alone(tmp_path, monkeypatch):
+    # Midnight has gone by, but no message has come to say so: the file of the 11th is still being written.
+    station = Station(tmp_path, "23:50:00")
+    station.book("23:50:00")
+    for second in range(300):
+        station.say(f"23:{51 + second // 60}:{second % 60:02d}")
+    path = path_of(tmp_path, 11, ".qmev")
+    # A write that was cut short, which a second writer would take for the end of a crash and drop.
+    station.recorder.tick(ns("23:56:00"))
+    with open(path, "ab") as events:
+        events.write(b"\x01" * 20)
+    before, said = path.read_bytes(), sidecar(tmp_path)
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 12)) == [date(2026, 10, 11)]  # but the recorder is still there
+    housekeep(tmp_path, station.recorder, monkeypatch, "00:00:03", day=12)
+    assert path.read_bytes() == before and sidecar(tmp_path) == said
+    with open(path, "r+b") as events:
+        events.truncate(len(before) - 20)
+
+    station.say("23:59:59")
+    station.say("00:00:04", day=12)
+    report = verify(path)
+    assert (report["ok"], report["events"]) == (True, 3 + 300 + 1)
+    assert counted(tmp_path) == 23 * 3600 + 50 * 60 + 1
+    housekeep(tmp_path, station.recorder, monkeypatch, "00:10:03", day=12)
+    assert not path.exists() and path_of(tmp_path, 11, ".qmev.xz").exists()
+
+
+def test_a_day_that_ends_during_a_round_of_housekeeping_is_settled_by_the_next(tmp_path, monkeypatch):
+    # A start seconds before midnight: the file of the 11th was not gone over when the day changed.
+    stopped(tmp_path, "10:00:00")
+    recorder = Recorder(tmp_path, BTCUSD, now=ns("23:59:58"))
+
+    def midnight(*args):
+        settle(*args)
+        recorder.tick_idle(ns("00:00:03", day=12))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "settle", midnight)
+        housekeep(tmp_path, recorder, monkeypatch, "00:00:03", day=12)
+    assert recorder.writer.day == date(2026, 10, 12)
+    assert (sidecar(tmp_path)["seconds_without_data"], sidecar(tmp_path)["closed"]) == (None, False)
+    assert path_of(tmp_path, 11, ".qmev").exists()
+    housekeep(tmp_path, recorder, monkeypatch, "00:10:03", day=12)
+    assert (sidecar(tmp_path)["seconds_without_data"], sidecar(tmp_path)["closed"]) == (86_400, True)
+    assert path_of(tmp_path, 11, ".qmev.xz").exists()
 
 
 def test_a_pair_taken_up_again_after_a_month_was_not_silent_meanwhile(tmp_path):

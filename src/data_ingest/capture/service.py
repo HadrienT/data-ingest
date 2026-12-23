@@ -339,12 +339,14 @@ async def _housekeep(root: Path, recorders: Sequence[Recorder], max_bytes: int, 
     keeps the directory within its budget, in a thread: compressing a day takes
     minutes, the feed does not wait."""
     while True:
+        # A day that ends while the others are settled waits for the next round:
+        # compressed before it was settled, it could not be any more.
+        busy = {recorder.writer.path for recorder in recorders}
         for recorder in recorders:
             try:
                 await asyncio.to_thread(settle, root, recorder.instrument, recorder.writer.day)
             except Exception:
                 logger.exception("Settling the days before %s failed, the recording goes on", recorder.writer.day)
-        busy = {recorder.writer.path for recorder in recorders}
         try:
             await asyncio.to_thread(tidy, root, utc_day(time.time_ns()), busy, max_bytes, max_days)
         except Exception:
