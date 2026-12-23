@@ -141,9 +141,12 @@ class DaysRead:
         for product in self.products:
             empty = [day for day, tenors in self.tenors.items() if not tenors[product]]
             weekdays = [str(day) for day in empty if day.weekday() < 5]
-            lines.append(f"  {product}: rates on {len(self.tenors) - len(empty)} day(s); a file but no rate on "
-                         f"{len(empty) - len(weekdays)} weekend day(s) and {len(weekdays)} weekday(s)"
-                         + (f": {', '.join(weekdays)}" if weekdays else ""))
+            line = f"  {product}: rates on {len(self.tenors) - len(empty)} day(s)"
+            if len(empty) > len(weekdays):
+                line += f"; a file but no rate on {len(empty) - len(weekdays)} weekend day(s)"
+            if weekdays:
+                line += f"; a file but no rate on {len(weekdays)} weekday(s): {', '.join(weekdays)}"
+            lines.append(line)
         return lines
 
 

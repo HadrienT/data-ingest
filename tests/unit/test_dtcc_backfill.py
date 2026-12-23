@@ -83,8 +83,10 @@ def test_a_day_without_a_file_is_told_from_a_file_without_a_rate(bucket, caplog)
         "5 day(s) read: 3 with a file, 2 without",
         "  no file: 2025-06-08 (Sun), not published (AccessDenied)",
         "  no file: 2025-06-09 (Mon), in cold storage, no longer downloadable (InvalidObjectState)",
-        f"  {ESTR}: rates on 1 day(s); a file but no rate on 1 weekend day(s) and 1 weekday(s): 2025-06-10",
-        f"  {EURIBOR}: rates on 1 day(s); a file but no rate on 1 weekend day(s) and 1 weekday(s): 2025-06-10",
+        f"  {ESTR}: rates on 1 day(s); a file but no rate on 1 weekend day(s); "
+        "a file but no rate on 1 weekday(s): 2025-06-10",
+        f"  {EURIBOR}: rates on 1 day(s); a file but no rate on 1 weekend day(s); "
+        "a file but no rate on 1 weekday(s): 2025-06-10",
     ]
     # And in the log as it goes, one line a day: a run of hours that stops
     # leaves what it knew.
