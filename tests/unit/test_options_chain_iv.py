@@ -334,7 +334,7 @@ def test_the_forward_is_carried_over_the_shares_years_with_dividends_too(branch)
     ttm = iv.years_between(valuation, iv.settlement_time(expiry, "pm"))
     history = SPY_DIVIDENDS.assign(ex_date=[d - timedelta(days=917) for d in SPY_DIVIDENDS["ex_date"]])
     source = dict(dividends={"SPY": history}) if branch == "discrete" else dict(dividends={}, yields={"SPY": (day, 0.011)})
-    chain = quotes("SPY", "SPY", expiry, SPY_SPOT + 3.0, 0.993, ttm, np.arange(650.0, 790.0, 5.0), noise=0.0).assign(date=day)
+    chain = quotes("SPY", "SPY", expiry, SPY_SPOT + 3.0, 0.993, ttm, np.arange(650.0, 790.0, 5.0), spread=0.05, noise=0.0).assign(date=day)
     _, got = iv.compute(day_inputs(chain, day=day, valuation=valuation, **source))
     row = got.expiries.iloc[0]
     assert (row["discount_ttm"] * 365.0, row["carry_ttm"] * 365.0) == pytest.approx((60, 56), abs=1e-9)
