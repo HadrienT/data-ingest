@@ -128,6 +128,7 @@ services:
       SEC_USER_AGENT: ${SEC_USER_AGENT:-}
       SEC_TICKERS: ${SEC_TICKERS:-}
       CAPTURE_DIR: /data/capture
+      CAPTURE_PAIRS: ${CAPTURE_PAIRS:-btcusd}
       DERIBIT_DIR: /data/deribit
       REFERENCE_DIR: /data/reference
       THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}

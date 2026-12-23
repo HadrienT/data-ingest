@@ -163,7 +163,7 @@ def save_count(path: Path, report: dict) -> bool:
     sidecar_path = with_suffix(stem_of(path), SIDECAR)
     sidecar = json.loads(sidecar_path.read_text())
     over = report["outage"]["counted_to"] == Outage(day_of(stem_of(path))).end
-    if not over or "seconds_without_data" in sidecar:
+    if not over or sidecar.get("seconds_without_data") is not None:
         return False
     sidecar.update(report["outage"])
     temporary = sidecar_path.with_name(sidecar_path.name + ".tmp")

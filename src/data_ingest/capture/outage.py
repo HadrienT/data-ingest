@@ -28,15 +28,19 @@ added here.
 A sidecar holds the count up to a time, `counted_to`: its end for a day that is
 over, the last save for the day being recorded. The recorder saves every 15
 seconds, so a sidecar older than `STALE` is one nobody writes any more, and the
-time since then is without data too: `seconds_without_data` adds it. A sidecar
-written before the count existed has none, which is unknown (None), not zero.
-`ingest capture-verify` computes it from the events.
+time since then is without data too: `seconds_without_data` adds it.
+
+The count never stands in the way of the recording: what an earlier run left in
+the file is gone over beside it (`service.py`). Until that is done, or if the
+file cannot be read, the count is unknown (None), not zero, like that of a
+sidecar written before the count existed. `ingest capture-verify` computes it
+from the events.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Iterable, Optional
+from typing import Iterable, List, Optional
 
 import numpy as np
 
@@ -63,21 +67,25 @@ class Outage:
     def __init__(self, day: date):
         self.start = day_start(day)
         self.end = self.start + DAY
-        #: What the Clears of the day closed, in nanoseconds.
-        self.closed = 0
-        #: Exchange time of the latest event, None before the first one. It
-        #: can be the day before's: a file starts with the book it inherits.
-        self.last_ts: Optional[int] = None
+        #: Every book of the day, in the order of the file: the time it starts
+        #: at and the latest time it is known at. They can be the day before's:
+        #: a file starts with the book it inherits.
+        self.books: List[List[int]] = []
+        #: False while events that are in the file were not gone over: the
+        #: count is then unknown.
+        self.complete = True
 
     def event(self, ts: int, clear: bool) -> None:
         if clear:
-            self.closed += max(0, min(ts, self.end) - self._known_to())
-        if self.last_ts is None or ts > self.last_ts:
-            self.last_ts = ts
+            self.books.append([ts, ts])
+        elif not self.books:
+            self.books.append([self.start, ts])
+        elif ts > self.books[-1][1]:
+            self.books[-1][1] = ts
 
     def replay(self, chunks: Iterable[bytes]) -> None:
         """The same over blocks of whole records (`files.record_chunks`),
-        fast enough to go over the whole day when the recording resumes: under
+        fast enough to go over the whole day when the recording resumes: about
         a second for 1.7 GB in the page cache."""
         for chunk in chunks:
             records = np.frombuffer(chunk, _RECORDS)
@@ -91,22 +99,32 @@ class Outage:
             if done < len(records):
                 self.event(int(records["ts"][done:].max()), False)
 
+    def follow(self, earlier: "Outage") -> None:
+        """Puts before the events of this one those of `earlier`, which the
+        same file holds before them."""
+        self.books[:0] = earlier.books
+        self.complete = True
+
+    @property
+    def last_ts(self) -> Optional[int]:
+        """Exchange time of the latest event, None before the first one."""
+        return max((last for _, last in self.books), default=None)
+
     def until(self, now: int) -> int:
         """Nanoseconds without data from the start of the day to `now`, or to
         its end when it is over."""
-        return self.closed + max(0, min(now, self.end) - self._known_to())
-
-    def _known_to(self) -> int:
-        if self.last_ts is None:
-            return self.start
-        return max(self.last_ts, self.start)
+        lost, known_to = 0, self.start
+        for first, last in self.books:
+            lost += max(0, min(first, self.end) - known_to)
+            known_to = max(known_to, last)
+        return lost + max(0, min(now, self.end) - known_to)
 
     def describe(self, now: int) -> dict:
         """The entries of the sidecar, at `now`."""
         counted_to = min(max(now, self.start), self.end)
         return {
             "last_ts": self.last_ts,
-            "seconds_without_data": self.until(counted_to) / SECOND,
+            "seconds_without_data": self.until(counted_to) / SECOND if self.complete else None,
             "counted_to": counted_to,
         }
 

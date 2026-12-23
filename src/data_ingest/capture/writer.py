@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import time
 from collections import Counter
@@ -31,9 +32,24 @@ from .events import HEADER, RECORD, Event, EventType, write_header
 from .files import CHECKPOINTS, EVENTS, SIDECAR, day_of, day_stem, stem_of, with_suffix
 from .outage import Outage
 
+logger = logging.getLogger("data_ingest.capture")
+
 #: A pair last recorded longer ago than this, in days, is one that was given
 #: up and is taken up again: the days in between are not an outage.
 LONGEST_OUTAGE = 31
+
+
+def settle(root: Path, instrument: Instrument, today: date) -> None:
+    """Writes the sidecars that the days before `today` lack, `today` being
+    the day the recorder is at: it has done with the others. A day that cannot
+    be settled keeps the sidecar it has."""
+    for day in unsettled_days(root, instrument, today):
+        try:
+            writer = DayWriter(root, instrument, day)
+            writer.outage.follow(writer.read_earlier())
+            writer.close(closed=True)
+        except Exception as exc:
+            logger.warning("%s: the sidecar of %s cannot be completed: %s", instrument.pair, day, exc)
 
 
 def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date]:
@@ -41,11 +57,11 @@ def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date
     last one recorded, when the recording stopped in it for good, and those
     after it, which nobody recorded."""
     folder = day_stem(root, instrument.venue, instrument.pair, today).parent
-    sidecars = sorted(folder.glob(f"{instrument.pair}-????-??-??{SIDECAR}"))
-    if not sidecars:
+    stems = [stem_of(path) for path in folder.glob(f"{instrument.pair}-????-??-??{SIDECAR}")]
+    stem = max((stem for stem in stems if day_of(stem) < today), key=day_of, default=None)
+    if stem is None:
         return []
-    stem = stem_of(sidecars[-1])
-    sidecar = _read_json(sidecars[-1])
+    sidecar = _read_json(with_suffix(stem, SIDECAR))
     first = day_of(stem)
     # Compressed or removed: whoever did it closed the day, its events cannot be resumed.
     if sidecar.get("closed") or not (with_suffix(stem, EVENTS).exists() or sidecar.get("events") == 0):
@@ -56,15 +72,18 @@ def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date
 
 def _read_json(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
+        found = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
+    return found if isinstance(found, dict) else {}
 
 
 class DayWriter:
     """Appends to the files of one day. Reopening a day that already has a
     file resumes it: a record cut short by a crash is dropped and numbering
-    goes on from the last one. The event file is created by the first event."""
+    goes on from the last one. The time without data of what the file held is
+    then unknown, until `outage` is made to follow `read_earlier`. The event
+    file is created by the first event."""
 
     def __init__(self, root: Path, instrument: Instrument, day: date):
         self.instrument = instrument
@@ -82,8 +101,10 @@ class DayWriter:
         self.first_ts_recv: Optional[int] = None
         self.last_ts_recv: Optional[int] = None
         self.outage = Outage(day)
+        self._earlier = 0  # the records the file held when it was resumed
         self._file: Optional[BinaryIO] = None
 
+        self.quality.update(_read_json(self.sidecar_path).get("quality", {}))
         size = self.path.stat().st_size if self.path.exists() else 0
         if size >= HEADER.size:
             self._open()
@@ -97,13 +118,28 @@ class DayWriter:
                     self.seq, self.last_ts_recv = last[2], last[1]
                     tail.seek(HEADER.size)
                     self.first_ts_recv = RECORD.unpack(tail.read(RECORD.size))[1]
-            self.quality.update(_read_json(self.sidecar_path).get("quality", {}))
-            # From the events themselves: a sidecar is older than a crash, and
-            # may describe events a power cut took back. The header is not
-            # checked: a damaged one must not keep the day from being resumed.
-            with open(self.path, "rb") as events:
-                events.seek(HEADER.size)
-                self.outage.replay(iter(lambda: events.read(RECORD.size * 65536), b""))
+            self._earlier = whole
+            self.outage.complete = whole == 0
+
+    def read_earlier(self) -> Outage:
+        """Goes over the events the file held when it was resumed. It only
+        reads, up to where this writer started: a thread can do it while events
+        are appended. The events and not the sidecar, which is older than a
+        crash and may describe events a power cut took back. The header is not
+        checked: a damaged one did not keep the day from being resumed."""
+        earlier = Outage(self.day)
+        if not self._earlier:
+            return earlier
+        with open(self.path, "rb") as events:
+            events.seek(HEADER.size)
+            left = self._earlier
+            while left:
+                chunk = events.read(RECORD.size * min(left, 65536))
+                left -= len(chunk) // RECORD.size
+                if len(chunk) % RECORD.size or not chunk:
+                    raise ValueError(f"{self.path}: shorter than when it was resumed")
+                earlier.replay([chunk])
+        return earlier
 
     def _open(self) -> BinaryIO:
         self._file = open(self.path, "ab")

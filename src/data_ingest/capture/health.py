@@ -38,8 +38,11 @@ def _sidecars(root: Path, pair: str) -> List[Path]:
 def feed_health(root: Path, pair: str, now: datetime) -> Tuple[bool, str]:
     for path in _sidecars(root, pair):
         sidecar = json.loads(path.read_text())
-        # Sidecars written before `last_ts` existed have the receive time only.
-        last = sidecar.get("last_ts", sidecar.get("last_ts_recv"))
+        last = sidecar.get("last_ts")
+        if last is None:
+            # Written before `last_ts` existed, or by a recorder that has not
+            # gone over what an earlier one left: the receive time is known.
+            last = sidecar.get("last_ts_recv")
         if last is not None:
             at = datetime.fromtimestamp(last / SECOND, tz=timezone.utc)
             return now - at <= SILENT, f"{pair}: last event {at:%Y-%m-%d %H:%M:%S} UTC"
