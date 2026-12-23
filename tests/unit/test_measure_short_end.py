@@ -165,6 +165,8 @@ def test_remedies_rank_the_curves_on_quotes_they_have_not_seen():
     assert line_["less today's"] < -4 * line_["(se)"]
     assert abs(line_["bias"]) < 4 * line_["(se) "]
     assert anchor["bias"] < -4 * anchor["(se) "]
+    own = study.own_error(study.neighbours(c))
+    assert own["line, paid"] < 0.7 * own["today"]
     quiet = study.noise(c)
     assert quiet["strict+anchor, paid"] < quiet["line, paid"] < quiet["today"]
     assert today["less today's"] == 0.0

@@ -45,6 +45,7 @@ FLOOR_BP = 6.5
 SE_FACTOR = 2.0
 #: Expiries the line is fitted on, in years.
 LINE_MAX_TTM = 1.0
+FITS = ("today", "own level", "3 % band", "20 % band", "equal weights")
 CURVES = ("today", "anchor", "strict", "strict+anchor", "line")
 
 
@@ -279,7 +280,7 @@ def neighbours(c: pd.DataFrame, shift_days: int = 7) -> pd.DataFrame:
         other["date"] = other["date"] - pd.Timedelta(days=shift)
         m = c.merge(other, on=KEY, suffixes=("", "_other"))
         m = m[m["extra"] == m["extra_other"]]
-        out.append(m.assign(target=m["y_other"] + 1e4 * (
+        out.append(m.assign(shift=shift, target=m["y_other"] + 1e4 * (
             m["overnight"] * m["paid_ttm"] - m["overnight_other"] * m["paid_ttm_other"])))
     return pd.concat(out, ignore_index=True)
 
@@ -299,6 +300,21 @@ def remedies(c: pd.DataFrame, bound: float = 30.0) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("curve")
 
 
+def own_error(target: pd.DataFrame, bound: float = 30.0) -> pd.Series:
+    """Root mean square error of each curve itself, bp of rate: the mean product
+    of its errors against the week before and the week after, whose own errors
+    are independent and drop out. Signed: negative when only noise is left."""
+    keys = KEY + ["days"]
+    before, after = (target[target["shift"] == s].set_index(keys) for s in sorted(target["shift"].unique()))
+    both = before.join(after[["target"]].rename(columns={"target": "target_after"}), how="inner")
+    out = {}
+    for n in [n + s for s in ("", ", paid") for n in CURVES]:
+        product = (both[n] - both["target"]).clip(-bound, bound) * (both[n] - both["target_after"]).clip(-bound, bound)
+        mean = (product / (both["paid_ttm"] ** 2)).mean() if len(both) else np.nan
+        out[n] = np.sign(mean) * np.sqrt(abs(mean))
+    return pd.Series(out)
+
+
 def noise(c: pd.DataFrame, days: float = 14.0) -> pd.Series:
     """Standard deviation of the day-to-day change of each curve's rate at the
     expiry nearest `days`, in bp."""
@@ -315,10 +331,11 @@ def wings(chain: pd.DataFrame, discount: float) -> Optional[Dict[str, float]]:
     """How far the far strikes' C - P is from a line of slope -`discount`
     through the near ones, in bp of the index: `level`, what the two wings (3
     to 7.5 % below the money, 2 to 5 % above) share, `tilt`, half of what sets
-    them apart; and the free fit's discount, today's and with a level of its
-    own for the strikes beyond 2 %. An index that moved between the quotes of
-    the near strikes and those of the far ones is a level; in-the-money mids
-    all too high, or a wrong discount, are a tilt."""
+    them apart; and the error of the free fit's discount (bp of DF), today's and
+    with a level of its own for the strikes beyond 2 %, other bands and other
+    weights. An index that moved between the quotes of the near strikes and those
+    of the far ones is a level; in-the-money mids all too high, or a wrong
+    discount, are a tilt."""
     both = parity.pairs(chain)
     if len(both) < 20:
         return None
@@ -326,21 +343,27 @@ def wings(chain: pd.DataFrame, discount: float) -> Optional[Dict[str, float]]:
     strike, value = both.index.to_numpy(dtype=float), parity._mid_diff(both)
     k = np.log(strike / forward)
     spread = np.hypot(both["ask_c"] - both["bid_c"], both["ask_p"] - both["bid_p"]).to_numpy()
-    band = np.abs(k) <= parity.PARITY_BAND
     residual = value + discount * strike
     low, high, near = (k > -0.075) & (k < -0.03), (k > 0.02) & (k < 0.05), np.abs(k) < 0.01
     if min(low.sum(), high.sum(), near.sum()) < 3:
         return None
     left, right = ((np.median(residual[side]) - np.median(residual[near])) / forward * 1e4 for side in (low, high))
-    weights = 1.0 / np.maximum(spread[band] ** 2, 0.01 ** 2)
-    design = np.column_stack([np.ones(band.sum()), strike[band] - forward, np.abs(k[band]) > 0.02])
-    today, _, _ = parity._huber(design[:, :2], value[band], weights)
-    split, _, _ = parity._huber(design, value[band], weights)
-    if -today[1] <= 0 or -split[1] <= 0:
-        return None
-    return {"level": (left + right) / 2.0, "tilt": (right - left) / 2.0,
-            "today": -np.log(-today[1] / discount) * 1e4, "own level": -np.log(-split[1] / discount) * 1e4,
-            "strike sd": float(np.sqrt(np.cov(strike[band], aweights=weights))), "forward": forward}
+    weights = 1.0 / np.maximum(spread ** 2, 0.01 ** 2)
+    band = np.abs(k) <= parity.PARITY_BAND
+    level, slope, far = np.ones(len(k)), strike - forward, (np.abs(k) > 0.02).astype(float)
+    fits = {
+        "today": (band, weights, (level, slope)),
+        "own level": (band, weights, (level, slope, far)),
+        "3 % band": (np.abs(k) <= 0.03, weights, (level, slope)),
+        "20 % band": (np.abs(k) <= 0.20, weights, (level, slope)),
+        "equal weights": (band, np.ones(len(k)), (level, slope)),
+    }
+    out = {"level": (left + right) / 2.0, "tilt": (right - left) / 2.0,
+           "strike sd": float(np.sqrt(np.cov(strike[band], aweights=weights[band])))}
+    for name, (used, weight, columns) in fits.items():
+        fitted, _, _ = parity._huber(np.column_stack(columns)[used], value[used], weight[used])
+        out[name] = -np.log(max(-fitted[1], 1e-9) / discount) * 1e4
+    return out
 
 
 def quotes(read: Reader, source: str, errors: pd.DataFrame, every: int) -> pd.DataFrame:
@@ -399,15 +422,16 @@ def report(read: Reader, source: str, every: int = 0, since: str = "2010-01-01",
     target = neighbours(c)
     for lo, hi in ((1.5, 60), (1.5, 14), (14, 30), (30, 60)):
         t = target[(target["days"] > lo) & (target["days"] < hi)]
-        print(f"\n== remedies, {lo} to {hi} days, {len(t)} targets\n{remedies(t).round(2).to_string()}")
+        table = remedies(t).assign(**{"own rms error (bp of rate)": own_error(t)})
+        print(f"\n== remedies, {lo} to {hi} days, {len(t)} targets\n{table.round(2).to_string()}")
     print(f"\n== sd of the daily change of the 14-day rate, bp\n{noise(c).round(1).to_string()}")
     if every:
         q = quotes(read, source, errors, every)
         level, tilt = robust_sd(q["level"]), robust_sd(q["tilt"])
         print(f"\n== quotes: {len(q)} expiries of {q['date'].nunique()} sessions\n"
               f"wings against the near strikes, bp of the index: level sd {level:.2f}, tilt sd {tilt:.2f}\n"
-              f"error of the free fit, bp of DF: today {robust_sd(q['today']):.2f}, "
-              f"with the far strikes' own level {robust_sd(q['own level']):.2f}\n"
+              "error of the free fit, bp of DF: "
+              + ", ".join(f"{name} {robust_sd(q[name]):.2f}" for name in FITS) + "\n"
               f"one tick (0.05) from one strike sd to the other: {(0.05 / q['strike sd']).median() * 1e4:.1f} bp of DF")
 
 
