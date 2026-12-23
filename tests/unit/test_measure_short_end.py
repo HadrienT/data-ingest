@@ -172,6 +172,17 @@ def test_remedies_rank_the_curves_on_quotes_they_have_not_seen():
     assert today["less today's"] == 0.0
 
 
+def test_the_other_vendor_s_target_is_its_parity_of_the_same_expiry():
+    c = study.with_curves(expiries(True, shared=6.0, sessions=60))
+    other = expiries(True, sessions=60, seed=1)
+    target = study.same_session(c, other)
+    assert len(target) == len(c)
+    found = target.merge(other[study.KEY + ["y"]], on=study.KEY, suffixes=("", "_other"))
+    assert (found["target"] == found["y_other"]).all()
+    table = study.remedies(target)
+    assert table.loc["line, paid", "less today's"] < -4 * table.loc["line, paid", "(se)"]
+
+
 def test_two_expiries_of_a_session_share_the_session_s_error():
     errors = study.realised_errors(expiries(True, shared=6.0))
     # 6^2 / (6^2 + 1): the reference spread's own noise moves it by a few hundredths.

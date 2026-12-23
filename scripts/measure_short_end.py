@@ -10,8 +10,9 @@ section, a sample of the stored chains. Reads only; prints aggregates only
    and exercise paid one business day later) or between the trade and the
    expiry?
 3. `precision`: the free discount factors' realised errors against their
-   standard errors, and between two vendors.
-4. `remedies`: curves compared on parity quotes they have not seen.
+   standard errors.
+4. `remedies`: curves compared on parity quotes they have not seen, those of
+   the weeks before and after, or another vendor's (`--against`).
 5. `quotes`: where in the strikes the error comes from, one session in N.
 
     python scripts/measure_short_end.py --source thetadata          # PG* variables
@@ -285,6 +286,12 @@ def neighbours(c: pd.DataFrame, shift_days: int = 7) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True)
 
 
+def same_session(c: pd.DataFrame, other: pd.DataFrame) -> pd.DataFrame:
+    """`target`: the same expiry's own parity in another vendor's chain of the
+    same session."""
+    return c.merge(other[KEY + ["y"]].rename(columns={"y": "target"}), on=KEY)
+
+
 def remedies(c: pd.DataFrame, bound: float = 30.0) -> pd.DataFrame:
     """Each curve's mean squared error against `target` less today's, and its
     mean error, with standard errors by session (bp of DF, errors cut at
@@ -411,7 +418,8 @@ def database(query: str) -> pd.DataFrame:
         return iv._read(conn, query, None)
 
 
-def report(read: Reader, source: str, every: int = 0, since: str = "2010-01-01", until: str = "2099-12-31") -> None:
+def report(read: Reader, source: str, every: int = 0, since: str = "2010-01-01", until: str = "2099-12-31",
+           against: Optional[str] = None) -> None:
     e = inputs(read, source, since, until)
     print(f"\n== {source}: size, bp\n{pd.Series(size(e)).round(2).to_string()}")
     print(f"\n== settlement\n{pd.Series(settlement(e)).round(3).to_string()}")
@@ -424,6 +432,13 @@ def report(read: Reader, source: str, every: int = 0, since: str = "2010-01-01",
         t = target[(target["days"] > lo) & (target["days"] < hi)]
         table = remedies(t).assign(**{"own rms error (bp of rate)": own_error(t)})
         print(f"\n== remedies, {lo} to {hi} days, {len(t)} targets\n{table.round(2).to_string()}")
+    if against:
+        t = same_session(c, inputs(read, against, since, until))
+        print(f"\n== remedies against {against}'s quotes of the same sessions, {t['date'].nunique()} sessions, "
+              f"{len(t)} targets\n{remedies(t).round(2).to_string()}")
+        both = realised_errors(e).merge(realised_errors(inputs(read, against, since, until)), on=KEY)
+        print(f"rank correlation of the two vendors' errors on one expiry: "
+              f"{both['error_x'].corr(both['error_y'], method='spearman'):.2f}")
     print(f"\n== sd of the daily change of the 14-day rate, bp\n{noise(c).round(1).to_string()}")
     if every:
         q = quotes(read, source, errors, every)
@@ -439,10 +454,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--source", choices=SOURCES, required=True)
     parser.add_argument("--quotes", type=int, default=0, metavar="N", help="also read the chains of one session in N")
+    parser.add_argument("--against", choices=SOURCES, help="also compare the curves on this source's quotes")
     parser.add_argument("--since", type=lambda s: str(date.fromisoformat(s)), default="2010-01-01")
     parser.add_argument("--until", type=lambda s: str(date.fromisoformat(s)), default="2099-12-31")
     args = parser.parse_args()
-    report(database, args.source, args.quotes, args.since, args.until)
+    report(database, args.source, args.quotes, args.since, args.until, args.against)
 
 
 if __name__ == "__main__":
