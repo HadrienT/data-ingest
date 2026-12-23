@@ -20,9 +20,10 @@ one before it, so none was missed, and the book did not move.
 The clock is the exchange's (`ts`), not the receiver's: a recorder that runs
 late, on a machine short of memory for instance, writes at 00:01 what the
 exchange said at 23:54, and the minutes in between are not in the file of the
-day. Between a hole and the next book this is the time `quant-microstructure`
-calls unknown (`calibration/day_reducer.hpp`) and `bars.py` leaves out of
-`quoted_seconds`; the two ends of the day are added here.
+day. In the middle of a day this is the time `quant-microstructure` calls
+unknown (`calibration/day_reducer.hpp`), but for some milliseconds a hole: it
+waits for the first event after the fresh book. The two ends of the day are
+added here.
 
 A sidecar holds the count up to a time, `counted_to`: its end for a day that is
 over, the last save for the day being recorded. The recorder saves every 15
@@ -76,7 +77,8 @@ class Outage:
 
     def replay(self, chunks: Iterable[bytes]) -> None:
         """The same over blocks of whole records (`files.record_chunks`),
-        fast enough to go over a day again when the recording resumes."""
+        fast enough to go over the whole day when the recording resumes: under
+        a second for 1.7 GB in the page cache."""
         for chunk in chunks:
             records = np.frombuffer(chunk, _RECORDS)
             done = 0
@@ -97,9 +99,7 @@ class Outage:
     def _known_to(self) -> int:
         if self.last_ts is None:
             return self.start
-        return min(max(self.last_ts, self.start), self.end)
-
-    # ------------------------------------------------------------ the sidecar
+        return max(self.last_ts, self.start)
 
     def describe(self, now: int) -> dict:
         """The entries of the sidecar, at `now`."""
@@ -109,12 +109,6 @@ class Outage:
             "seconds_without_data": self.until(counted_to) / SECOND,
             "counted_to": counted_to,
         }
-
-    def resume(self, sidecar: dict) -> None:
-        """Goes on from what `describe` said."""
-        self.last_ts = sidecar["last_ts"]
-        self.closed = 0
-        self.closed = round(sidecar["seconds_without_data"] * SECOND) - self.until(sidecar["counted_to"])
 
 
 def seconds_without_data(sidecar: dict, now: datetime) -> Optional[float]:

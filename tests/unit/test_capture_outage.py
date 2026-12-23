@@ -23,6 +23,7 @@ from data_ingest.capture.health import CHECKS, MOST_LOST, SILENT, health
 from data_ingest.capture.outage import SECOND, Outage, day_start
 from data_ingest.capture.service import Recorder
 from data_ingest.capture.verify import verify
+from data_ingest.capture.writer import unsettled_days
 from data_ingest.core.health import health_server
 from data_ingest.sources import capture_catalogue
 from data_ingest.sources.capture_catalogue import CaptureCatalogue, CaptureSilent, scan
@@ -205,7 +206,7 @@ def test_events_written_after_the_last_sidecar_are_counted_after_a_crash(tmp_pat
     assert counted(tmp_path) == 1 + 5 + 24 + 1
 
 
-@pytest.mark.parametrize("damage", ["cut", "zeros"])
+@pytest.mark.parametrize("damage", ["cut", "zeros", "header"])
 def test_events_a_power_cut_took_back_are_not_counted_as_known(tmp_path, damage):
     # On 11 December 2026 the sidecar outlived most of the events it described.
     station = Station(tmp_path, "00:00:00")
@@ -218,8 +219,14 @@ def test_events_a_power_cut_took_back_are_not_counted_as_known(tmp_path, damage)
     station.stop("03:00:00")
     assert sidecar(tmp_path)["seconds_without_data"] == 10
     path = path_of(tmp_path, 11, ".qmev")
-    left = path.read_bytes()[:8 + kept * RECORD.size]
-    path.write_bytes(left + (b"\x00" * (len(path.read_bytes()) - len(left)) if damage == "zeros" else b""))
+    whole = path.read_bytes()
+    left = whole[:8 + kept * RECORD.size]
+    if damage == "header":  # nothing can read that file any more, but the recording must go on
+        path.write_bytes(b"\x00" * 8 + left[8:])
+        station = Station(tmp_path, "03:10:00")
+        assert station.recorder.writer.outage.closed == SECOND
+        return
+    path.write_bytes(left + (b"\x00" * (len(whole) - len(left)) if damage == "zeros" else b""))
 
     station = Station(tmp_path, "03:10:00")
     station.book("03:10:00")
@@ -266,9 +273,10 @@ def test_a_silence_still_going_on_is_counted_in_each_of_its_days(tmp_path):
     assert "gaps" not in sidecar(tmp_path, 12)["quality"]
 
 
-def test_the_sidecar_goes_on_counting_while_no_connection_can_be_made(tmp_path, monkeypatch):
+def test_the_service_goes_on_counting_while_no_connection_can_be_made(tmp_path, monkeypatch):
     station = Station(tmp_path, "10:00:00")
     station.book("10:00:00")
+    station.stop("10:00:00")
     clock = [ns("10:00:00")]
 
     def now():
@@ -280,22 +288,36 @@ def test_the_sidecar_goes_on_counting_while_no_connection_can_be_made(tmp_path, 
 
     monkeypatch.setattr(service.time, "time_ns", now)
     monkeypatch.setattr(service, "TICK_EVERY", 0.001)
+    monkeypatch.setattr(service, "fetch_instrument", lambda pair: BTCUSD)
+    monkeypatch.setattr("websockets.asyncio.client.connect", refused)
+    seen = []
 
     async def record():
-        tasks = [asyncio.create_task(service._record(station.recorder, refused)),
-                 asyncio.create_task(service._keep_counting([station.recorder]))]
-        for _ in range(1000):
-            await asyncio.sleep(0.005)
-            if clock[0] > ns("10:02:00"):
-                break
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        task = asyncio.create_task(service.run(tmp_path, ["btcusd"]))
+        while clock[0] < ns("10:05:00") and not task.done():
+            await asyncio.sleep(0.001)
+        seen.append((sidecar(tmp_path), clock[0]))
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
-    station.recorder._saved = station.recorder._flushed = clock[0]
-    asyncio.run(record())
-    # Ten hours before the service started, then two minutes, less the 15 s between two saves.
-    assert 10 * 3600 + 100 < sidecar(tmp_path)["seconds_without_data"] <= 10 * 3600 + (clock[0] - ns("10:00:00")) / SECOND
+    asyncio.run(asyncio.wait_for(record(), 20))
+    # Ten hours before the first book, then the silence, up to the last save: every 15 s.
+    (found, at), = seen
+    assert at - 20 * SECOND <= found["counted_to"] <= at
+    assert found["seconds_without_data"] == 10 * 3600 + (found["counted_to"] - ns("10:00:00")) / SECOND
+
+
+def test_a_live_recording_changes_day_with_a_message_not_with_the_clock(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("23:59:59")
+    station.recorder.tick(ns("00:00:01", day=12))
+    assert station.recorder.writer.day == date(2026, 10, 11)
+    station.say("00:00:02", day=12)
+    station.stop("00:00:02", day=12)
+    # The book went over midnight with it.
+    assert (counted(tmp_path), sidecar(tmp_path, 12)["seconds_without_data"]) == (1, 0)
+    assert sidecar(tmp_path, 12)["events"] == 5
 
 
 def test_a_tick_that_fails_does_not_stop_the_others(monkeypatch):
@@ -335,10 +357,30 @@ def test_the_days_nobody_recorded_are_settled_when_the_service_is_back(tmp_path)
     assert [sidecar(tmp_path, day)["closed"] for day in (11, 12, 13, 14)] == [True, True, True, False]
     assert counted(tmp_path) == 2 * 3600 and sidecar(tmp_path)["events"] == 4
     assert [path.name for path in tmp_path.rglob("*.qmev")] == ["btcusd-2026-10-11.qmev"]
-    # Settled once: nothing is touched by the next start.
-    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file() and "-14" not in path.name}
-    Station(tmp_path, "07:00:00", day=14).stop("07:00:00", day=14)
-    assert {path: path.read_bytes() for path in before} == before
+    # Settled once: the next start has nothing to do, even if the 14th left no trace.
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 14)) == []
+    path_of(tmp_path, 14, ".json").unlink()
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 14)) == []
+
+
+def test_a_day_that_ended_without_an_event_is_settled_like_the_others(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("23:00:00")
+    station.cut()
+    station.recorder.tick(ns("00:00:00", day=12))
+    station.stop("08:00:00", day=12)  # still silent when the service stops
+    assert (sidecar(tmp_path, 12)["seconds_without_data"], sidecar(tmp_path, 12)["closed"]) == (8 * 3600, False)
+    Station(tmp_path, "00:00:00", day=13)
+    assert (sidecar(tmp_path, 12)["seconds_without_data"], sidecar(tmp_path, 12)["closed"]) == (86_400, True)
+
+
+def test_a_closed_day_is_counted_to_its_end_whatever_the_clock_says(tmp_path, monkeypatch):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    monkeypatch.setattr(service.time, "time_ns", lambda: ns("18:00:00"))
+    station.recorder.writer.close(closed=True)
+    assert (sidecar(tmp_path)["seconds_without_data"], sidecar(tmp_path)["counted_to"]) == (86_400, ns("00:00:00", day=12))
 
 
 def test_a_pair_taken_up_again_after_a_month_was_not_silent_meanwhile(tmp_path):
@@ -482,6 +524,21 @@ def test_midnight_does_not_make_a_silence_look_over(tmp_path):
     assert ok(tmp_path, utc("00:00:16", day=12)) == (False, True)
     station.recorder.tick(ns("00:06:00", day=12))
     assert ok(tmp_path, utc("00:06:00", day=12)) == (False, False)
+
+
+def test_a_short_silence_over_midnight_is_no_alert(tmp_path):
+    station = Station(tmp_path, "00:00:00")
+    station.book("00:00:00")
+    station.say("23:59:00")
+    station.cut()
+    station.recorder.tick(ns("00:00:16", day=12))
+    # The 12th has no event yet: the last one is the 11th's.
+    assert "last event 2026-10-11 23:59:00" in health(tmp_path, ["btcusd"], utc("00:00:16", day=12))["feed"][1]
+    assert ok(tmp_path, utc("00:00:16", day=12)) == (True, True)
+    station.book("00:00:20", day=12)
+    station.stop("00:00:20", day=12)
+    assert "last event 2026-10-12 00:00:20" in health(tmp_path, ["btcusd"], utc("00:00:21", day=12))["feed"][1]
+    assert ok(tmp_path, utc("00:00:21", day=12)) == (True, True)
 
 
 def test_a_service_that_stopped_is_late_too(tmp_path):

@@ -28,7 +28,7 @@ from typing import BinaryIO, Iterable, List, Optional
 
 from .bitstamp import Instrument, Snapshot
 from .events import HEADER, RECORD, Event, EventType, write_header
-from .files import CHECKPOINTS, EVENTS, SIDECAR, day_of, day_stem, record_chunks, stem_of, with_suffix
+from .files import CHECKPOINTS, EVENTS, SIDECAR, day_of, day_stem, stem_of, with_suffix
 from .outage import Outage
 
 #: A pair last recorded longer ago than this, in days, is one that was given
@@ -86,7 +86,6 @@ class DayWriter:
 
         size = self.path.stat().st_size if self.path.exists() else 0
         if size >= HEADER.size:
-            previous = _read_json(self.sidecar_path)
             self._file = open(self.path, "ab")
             whole = (size - HEADER.size) // RECORD.size
             self._file.truncate(HEADER.size + whole * RECORD.size)
@@ -98,28 +97,13 @@ class DayWriter:
                     self.seq, self.last_ts_recv = last[2], last[1]
                     tail.seek(HEADER.size)
                     self.first_ts_recv = RECORD.unpack(tail.read(RECORD.size))[1]
-            self.quality.update(previous.get("quality", {}))
-            self._resume_outage(previous)
-
-    def _resume_outage(self, previous: dict) -> None:
-        """The time without data goes on from the sidecar, plus the events
-        written after it was. A sidecar without the count, or that describes
-        other events than those of the file (a power cut took them), is of no
-        use: the whole file is read again."""
-        counted = previous.get("events", 0)
-        if "seconds_without_data" in previous and self._seq_of(counted - 1) == previous["last_seq"]:
-            self.outage.resume(previous)
-        else:
-            counted = 0
-        self.outage.replay(record_chunks(self.path, skip=counted))
-
-    def _seq_of(self, index: int) -> Optional[int]:
-        """The number of an event of the file, None when it holds no such event."""
-        if not 0 <= index < self.events:
-            return None
-        with open(self.path, "rb") as stream:
-            stream.seek(HEADER.size + index * RECORD.size)
-            return RECORD.unpack(stream.read(RECORD.size))[2]
+            self.quality.update(_read_json(self.sidecar_path).get("quality", {}))
+            # From the events themselves: a sidecar is older than a crash, and
+            # may describe events a power cut took back. The header is not
+            # checked: a damaged one must not keep the day from being resumed.
+            with open(self.path, "rb") as events:
+                events.seek(HEADER.size)
+                self.outage.replay(iter(lambda: events.read(RECORD.size * 65536), b""))
 
     def _create(self) -> BinaryIO:
         self._file = open(self.path, "wb")

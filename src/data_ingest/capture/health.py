@@ -23,8 +23,8 @@ from .outage import SECOND, seconds_without_data
 
 CHECKS = ("feed", "day")
 
-#: Reconnecting takes seconds, and a minute at most between two tries. The
-#: longest hole of an ordinary day was TODO s (docs/order-book-capture.md).
+#: Reconnecting takes seconds, and tries are a minute apart at most. From 9 to
+#: 22 December 2026 the longest hole that was not an outage lasted 20 s.
 SILENT = timedelta(minutes=3)
 #: The worst ordinary day lacked 159 s, in 15 holes (15 December 2026).
 MOST_LOST = timedelta(minutes=5)
