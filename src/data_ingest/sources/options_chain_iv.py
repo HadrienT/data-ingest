@@ -13,7 +13,8 @@ Per day, in this order:
    (root, expiry) gets a free parity fit, C - P = DF F - DF K, robust and
    weighted by the spreads (options/parity.py).
 2. **The day's discount curve**, from the free fits whose slope is reliable
-   (options/rates.py). When there are too few, as on every day stored before
+   (options/rates.py), each at the years from the premium's payment to the
+   exercise's, not from the trade to the expiry (`payment_years`, #111). When there are too few, as on every day stored before
    SPX was captured, the curve is built the same way from the end-of-day
    index chains of the same session in `options.chain_history` (ThetaData,
    `parity_history`, #93). They are loaded the next morning: until then, and
@@ -23,7 +24,8 @@ Per day, in this order:
 3. **Every European expiry is refitted with DF from the curve**, so F alone
    comes from its own parity: on a short expiry, the free slope's error on DF
    is tens of points of rate. The free DF stays in `chain_iv_expiries`.
-4. **The American chains** (ETFs and stocks): DF from the same curve; F from
+   DF is the curve's at the expiry's own `payment_years`; the vols keep T.
+4. **The American chains** (ETFs and stocks): DF from the same curve at T; F from
    carry, `(S - PV(dividends)) exp((r - q) T)`, with the discrete cash
    dividends projected from prices.dividends for every ticker that has a
    history, index ETFs included (a regular payer's last year, grown by its
@@ -124,12 +126,15 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 #: Version of the method. Bump it when a change alters any stored number:
 #: routine runs then recompute the days they touch, and `--full` the rest.
 #: Version 7 (#114) changed the parity outliers of the European chains.
-METHOD_VERSION = 7
+#: Version 8 (#111) counts the European chains' discounting from payment to
+#: payment: the curve moves, and the American chains read it.
+METHOD_VERSION = 8
 #: The last version that changed a number of an American ticker. Their rows
 #: carry it, so a change of the European chains alone does not send the ETFs'
 #: history, hours of trees, through a recomputation that gives the same rows.
-#: A change that alters an American number sets it to METHOD_VERSION.
-AMERICAN_METHOD_VERSION = 6
+#: A change that alters an American number sets it to METHOD_VERSION: the
+#: curve is one, so any change of it does. They jumped from 6 to 8 (#111).
+AMERICAN_METHOD_VERSION = 8
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -202,6 +207,32 @@ _NYSE = market_calendars.get_calendar("NYSE")
 _SECONDS_PER_YEAR = 365.0 * 86400.0
 
 
+def _payment_calendar() -> np.busdaycalendar:
+    """The days a cash payment can be made: the NYSE's sessions less the two
+    bank holidays it trades on, Columbus Day (the second Monday of October) and
+    Veterans Day (11 November, or the Monday after a Sunday; on a Saturday, the
+    banks open that Friday: the Federal Reserve's release K.8).
+
+    FINRA, Information Notice of 1 December 2020: the exchanges are open on
+    both, and neither is a settlement date. It speaks of securities; no text
+    read says it of index options, but their quotes do: regressing ^SPX's
+    parity discounts on r times the days these two holidays add gives 1.55
+    (0.36), sessions of 2010-2026 with r above 2 %, where 1 is a holiday that
+    delays the payment and 0 one that does not (#111, docs/short-end-curve.md).
+    Any other day the exchange closes is assumed to move no cash, Good Friday
+    and the days of mourning included."""
+    years = np.arange("1990", "2101", dtype="datetime64[Y]")
+    october, november = years + np.timedelta64(9, "M"), years + np.timedelta64(10, "M")
+    columbus = np.busday_offset(october.astype("datetime64[D]"), 1, roll="forward", weekmask="Mon")
+    veterans = november.astype("datetime64[D]") + np.timedelta64(10, "D")
+    veterans = np.where(np.is_busday(veterans, weekmask="Sun"), veterans + np.timedelta64(1, "D"), veterans)
+    closed = np.array(_NYSE.holidays().holidays, dtype="datetime64[D]")
+    return np.busdaycalendar(holidays=np.concatenate([closed, columbus, veterans]))
+
+
+_PAYMENTS = _payment_calendar()
+
+
 def method_version(ticker: str) -> int:
     """The version of the method a ticker's rows are computed by."""
     return METHOD_VERSION if ticker in EUROPEAN_UNDERLYING else AMERICAN_METHOD_VERSION
@@ -241,6 +272,9 @@ EXPIRY_COLUMNS = (
     Column("discount_source", "TEXT"),  # parity | parity_history | fred
     Column("implied_rate", "DOUBLE PRECISION"),  # -ln(DF) / T
     Column("implied_yield", "DOUBLE PRECISION"),  # r - ln(F / S) / T, S the stored close
+    #: The years DF discounts over: a European expiry's payment_years, an
+    #: American one's T. -ln(DF) / discount_ttm is the curve's zero rate.
+    Column("discount_ttm", "DOUBLE PRECISION"),
     Column("spot", "DOUBLE PRECISION"),
     Column("free_discount", "DOUBLE PRECISION"),  # European: the expiry's own parity DF
     Column("free_discount_se", "DOUBLE PRECISION"),
@@ -564,6 +598,25 @@ def settlement_time(expiry: date, settlement: str) -> pd.Timestamp:
 
 def years_between(start: pd.Timestamp, end: pd.Timestamp) -> float:
     return (end - start).total_seconds() / _SECONDS_PER_YEAR
+
+
+def payment_years(session: date, expiry: date) -> float:
+    """The years an index option's discounting counts, ACT/365F: from the day
+    the premium is paid to the day the exercise is, both cash and both the
+    business day after, the premium's after the trade, the exercise's after the
+    expiry (#111). Whole days, the same for a morning and an afternoon
+    settlement of one date; three for a Friday expiry bought on Thursday, one
+    for a Monday's bought on Friday. Never negative; zero when both are paid
+    the same day (a Saturday expiry of before 2015, on its Friday).
+
+    Sources. Premium: Options Industry Council, "Understanding the T+1
+    conversion", July 2024. Exercise: "delivery of cash on the business day
+    following expiration", Cboe's specification of SPXO. The three, then two,
+    business days of before 28 May 2024 (OCC Rule 903) are for options
+    delivered in shares; the quotes of 2019-2023 say one here too
+    (docs/short-end-curve.md)."""
+    paid = np.busday_offset(np.array([session, expiry], dtype="datetime64[D]"), 1, roll="backward", busdaycal=_PAYMENTS)
+    return float((paid[1] - paid[0]).astype(int)) / 365.0
 
 
 def dividend_time(valuation: pd.Timestamp, ex_date: date) -> float:
@@ -1057,12 +1110,13 @@ def _time_to_settlement(valuation: pd.Timestamp, root: str, expiry: date) -> Opt
     return None if settlement is None else years_between(valuation, settlement_time(expiry, settlement))
 
 
-def _curve_node(free: Optional[parity.ParityFit], ttm: float) -> Optional[Tuple[float, float, float, float]]:
-    """What `rates.from_parity` reads of one expiry's free fit, or None when
-    its quotes are too wide to say where the forward is."""
+def _curve_node(free: Optional[parity.ParityFit], paid: float) -> Optional[Tuple[float, float, float, float]]:
+    """What `rates.from_parity` reads of one expiry's free fit, `paid` its
+    `payment_years`, or None when its quotes are too wide to say where the
+    forward is."""
     if free is None or not np.isfinite(free.forward) or _relative_half_band(free) > MAX_RELATIVE_HALF_BAND:
         return None
-    return ttm, free.discount, free.discount_se, free.dispersion / max(free.half_band, 1e-12)
+    return paid, free.discount, free.discount_se, free.dispersion / max(free.half_band, 1e-12)
 
 
 def history_curve(chain: pd.DataFrame, valuation: pd.Timestamp, session: date) -> Optional[rates.DiscountCurve]:
@@ -1075,7 +1129,7 @@ def history_curve(chain: pd.DataFrame, valuation: pd.Timestamp, session: date) -
         ttm = _time_to_settlement(valuation, root, expiry)
         if ttm is None or ttm <= 0:
             continue
-        node = _curve_node(parity.fit(group), ttm)
+        node = _curve_node(parity.fit(group), payment_years(session, expiry))
         if node is not None:
             nodes.append(node)
     return rates.from_parity(nodes, session, source="parity_history")
@@ -1119,7 +1173,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             continue
         free = parity.fit(group)
         groups.append((ticker, root, expiry, group, ttm, free))
-        node = _curve_node(free, ttm)
+        node = _curve_node(free, payment_years(session, expiry))
         if node is not None:
             nodes.append(node)
     curve = rates.from_parity(nodes, session)
@@ -1136,13 +1190,14 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
     # 2. European expiries, refitted at the curve's DF.
     european_rows: Dict[str, List[Tuple[pd.DataFrame, dict]]] = {}
     for ticker, root, expiry, group, ttm, free in groups:
-        discount = float(curve.discount(ttm))
+        paid = payment_years(session, expiry)
+        discount = float(curve.discount(paid))
         underlying, scale = EUROPEAN_UNDERLYING[ticker]
         spot = closes.get(underlying)
         spot = spot * scale if spot is not None else None
         fitted = parity.fit(group, discount=discount)
         base = dict(ttm=ttm, discount=discount, discount_source=curve.source, implied_rate=-np.log(discount) / ttm,
-                    spot=spot, forward_source="parity",
+                    discount_ttm=paid, spot=spot, forward_source="parity",
                     free_discount=free.discount if free is not None else None,
                     free_discount_se=free.discount_se if free is not None else None)
         if fitted is None or not np.isfinite(fitted.forward):
@@ -1193,7 +1248,9 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
                 quotes.append(rows)
             expiry_rows.append(row)
 
-    # 3. American expiries, at the curve's DF and the carry forward.
+    # 3. American expiries, at the curve's DF and the carry forward. Their
+    # discounting counts their own T: when their premium, shares and exercise
+    # are paid is another convention, not measured (#111).
     dividend_dates: Dict[str, Optional[date]] = {}
     for (ticker, root, expiry), group in chain[chain["ticker"].isin(american_tickers)].groupby(["ticker", "root", "expiry"]):
         ttm = years_between(valuation, settlement_time(expiry, "pm"))
@@ -1202,8 +1259,8 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         discount = float(curve.discount(ttm))
         rate = -np.log(discount) / ttm
         spot = closes.get(ticker)
-        base = dict(ttm=ttm, discount=discount, discount_source=curve.source, implied_rate=rate, spot=spot,
-                    forward_source="carry")
+        base = dict(ttm=ttm, discount=discount, discount_source=curve.source, implied_rate=rate, discount_ttm=ttm,
+                    spot=spot, forward_source="carry")
         if spot is None:
             expiry_rows.append(_expiry_row(day, ticker, expiry, root, "american", status="rejected",
                                            rejection_reason="no_spot", n_quotes=0, **base))

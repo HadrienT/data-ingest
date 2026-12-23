@@ -18,6 +18,10 @@ section, a sample of the stored chains. Reads only; prints aggregates only
     python scripts/measure_short_end.py --source thetadata          # PG* variables
     python scripts/measure_short_end.py --source optionsdx --since 2019-01-01 --quotes 36
 
+"today" is the count from trade to expiry, the method up to version 7, and
+"today, paid" the one decided on 2026-12-23 (version 8), whatever the version
+of the rows read.
+
 Units: `y` is -ln DF in basis points, the unit in which the error does not
 depend on the maturity; a rate is y / T.
 """
@@ -53,6 +57,8 @@ CURVES = ("today", "anchor", "strict", "strict+anchor", "line", "10 bp", "90 day
 #: MEAN_MAX_TTM years. Added after the comparison, to see what the line adds to
 #: a plain smoothing.
 OTHER_MAX_RATE_SE, OTHER_MIN_TTM, MEAN_MAX_TTM = 0.0010, 90.0 / 365.0, 0.5
+#: The first method version whose stored curve counts from payment to payment.
+PAID_VERSION = 8
 #: Sessions the bootstrap of `own_error` draws together, and its draws.
 BLOCK, DRAWS = 21, 2000
 
@@ -72,11 +78,6 @@ def settlement_days(sessions: pd.Series, expiries: pd.Series, holidays: np.ndarr
                                 holidays=holidays)
     calendar = (pd.DatetimeIndex(expiries) - pd.DatetimeIndex(sessions)).days
     return (paid(expiries, exercise) - paid(sessions, premium)).astype(int) - np.asarray(calendar)
-
-
-def exchange_holidays(first, last) -> np.ndarray:
-    sessions = pd.DatetimeIndex(iv._NYSE.valid_days(first, last)).tz_localize(None)
-    return pd.bdate_range(first, last).difference(sessions).values.astype("datetime64[D]")
 
 
 # -------------------------------------------------------------------- inputs
@@ -101,14 +102,16 @@ def prepare(expiries: pd.DataFrame, fred: pd.DataFrame) -> pd.DataFrame:
                  & expiries["root"].isin(list(iv.SETTLEMENT)) & (expiries["discount_source"] == "parity")].copy()
     for column in ("date", "expiry"):
         e[column] = pd.to_datetime(e[column])
-    holidays = exchange_holidays(e["date"].min(), e["expiry"].max() + pd.Timedelta(days=10))
     e["days"] = e["ttm"] * 365.0
-    e["extra"] = settlement_days(e["date"], e["expiry"], holidays)
-    e["paid_ttm"] = e["ttm"] + e["extra"] / 365.0
+    e["extra"] = settlement_days(e["date"], e["expiry"], iv._PAYMENTS.holidays)
+    # Whole days, as `iv.payment_years` counts them.
+    e["paid_ttm"] = ((e["expiry"] - e["date"]).dt.days + e["extra"]) / 365.0
     e["overnight"] = overnight(fred, e["date"])
     e["y"] = -np.log(e["free_discount"]) * 1e4
     e["se"] = e["free_discount_se"] / e["free_discount"] * 1e4
-    e["today"] = e["implied_rate"] * e["ttm"] * 1e4
+    # The stored curve: its day count, so the curve it is, depends on the version.
+    e["stored"], e["stored_paid"] = -np.log(e["discount"]) * 1e4, e["method_version"] >= PAID_VERSION
+    e["stored_rate"] = e["stored"] / 1e4 / e["paid_ttm"].where(e["stored_paid"], e["ttm"])
     e["ratio"] = e["parity_dispersion"] / e["parity_half_band"].clip(lower=1e-12)
     e["usable"] = (e["parity_half_band"] / (e["discount"] * e["forward"]) <= iv.MAX_RELATIVE_HALF_BAND) & (
         e["ratio"] <= rates.NODE_MAX_DISPERSION)
@@ -200,7 +203,7 @@ def with_curves(e: pd.DataFrame) -> pd.DataFrame:
         columns = {**calendar, **{f"{k}, paid": v for k, v in paid.items()}}
         # The stored curve itself, not its reconstruction from the refit's
         # dispersions (equal on 99 % of the sessions).
-        columns["today"] = day["today"].to_numpy()
+        columns["today, paid" if day["stored_paid"].iloc[0] else "today"] = day["stored"].to_numpy()
         out.append(day.assign(**columns)[(day["days"] > 1.5) & (day["days"] < 60)])
     return pd.concat(out, ignore_index=True)
 
@@ -224,7 +227,7 @@ def clustered_mean(x: pd.Series, clusters: pd.Series) -> Tuple[float, float]:
 def size(e: pd.DataFrame) -> Dict[str, float]:
     """The rate below the first node, session after session, in bp."""
     short = e.groupby("date").first()
-    rate, base = short["implied_rate"] * 1e4, short["overnight"] * 1e4
+    rate, base = short["stored_rate"] * 1e4, short["overnight"] * 1e4
     change = rate.diff().dropna()
     gap = rate - base
     return {
@@ -430,8 +433,8 @@ def quotes(read: Reader, source: str, errors: pd.DataFrame, every: int) -> pd.Da
 
 
 def inputs(read: Reader, source: str, since: str, until: str) -> pd.DataFrame:
-    columns = ("date, expiry, root, ttm, forward, discount, discount_source, implied_rate, free_discount, "
-               "free_discount_se, parity_dispersion, parity_half_band")
+    columns = ("date, expiry, root, ttm, forward, discount, discount_source, free_discount, "
+               "free_discount_se, parity_dispersion, parity_half_band, method_version")
     expiries = read(f"SELECT {columns} FROM options.chain_history_iv_expiries "
                     f"WHERE source = '{source}' AND ticker = '^SPX' AND n_pairs IS NOT NULL "
                     f"AND date BETWEEN '{since}' AND '{until}'")

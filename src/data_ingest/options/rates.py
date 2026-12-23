@@ -1,5 +1,10 @@
 """The discount curve the implied vols use, one per day.
 
+Its maturities are the years a payment is discounted over. For the index
+options, whose parity gives the nodes, that is from the premium's payment to
+the exercise's (`options_chain_iv.payment_years`, #111), not from the trade to
+the expiry.
+
 Three ways to build it, in order of preference (quant-modeling WP 31, D3):
 
 1. **From the day's European parity** (`from_parity`): the discount factors
@@ -50,6 +55,8 @@ NODE_MAX_DEVIATION = 0.0050
 #: parity days of 2026-11-27 to 2026-12-18: the nodes are 0 or 6.5 hours
 #: apart, or 6.7 days and more. Over 6.5 hours the curve itself moves by under
 #: 0.5 bp (at most 10.6 bp a week between nodes known to 3 bp, same days).
+#: Counted from payment to payment (#111), the settlements of one date are one
+#: maturity, and two dates that are paid on different days a day apart.
 NODE_MERGE_WINDOW = 0.5 / 365.0
 #: Fewest nodes a parity curve needs; below, the FRED fallback is used.
 MIN_NODES = 3
@@ -121,8 +128,9 @@ def _merge_close(ttm: np.ndarray, rate: np.ndarray, se: np.ndarray) -> Tuple[np.
 def from_parity(
     nodes: Sequence[Tuple[float, float, float, float]], as_of: date, source: str = "parity"
 ) -> Optional[DiscountCurve]:
-    """The curve of the day's European parity fits, from (ttm, discount,
-    discount standard error, dispersion over the parity band) per expiry, or
+    """The curve of the day's European parity fits, from (years from payment to
+    payment, discount, discount standard error, dispersion over the parity
+    band) per expiry, or
     None when too few of them qualify as nodes."""
     rows = []
     for ttm, discount, discount_se, dispersion_ratio in nodes:

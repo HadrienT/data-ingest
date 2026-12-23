@@ -104,7 +104,7 @@ def test_wings_fits_each_band_and_weight_it_names():
     assert abs(narrow["today"] - full["today"]) > 0.05
 
 
-HOLIDAYS = study.exchange_holidays("2024-01-01", "2025-12-31")
+HOLIDAYS = study.iv._PAYMENTS.holidays
 
 
 @pytest.mark.parametrize("session, expiry, extra", [
@@ -145,7 +145,7 @@ def expiries(lag, spread=0.004, slope=0.0, shared=0.0, sessions=160, seed=0, own
     f["free_discount"] = np.exp(-f["y"] / 1e4)
     f["free_discount_se"], f["discount_source"] = 1e-4 * f["free_discount"], "parity"
     f["parity_dispersion"], f["parity_half_band"], f["forward"], f["discount"] = 0.2, 2.0, FORWARD, f["free_discount"]
-    f["implied_rate"] = f["y"] / 1e4 / f["ttm"]
+    f["method_version"] = 7
     return study.prepare(f.drop(columns=["y", "off", "paid"]), FRED)
 
 
@@ -210,11 +210,23 @@ def test_a_node_too_dispersed_or_too_wide_is_not_used():
     assert study.prepare(e, FRED)["usable"].tolist() == [i % 3 == 0 for i in e.index]
 
 
-def test_today_s_curve_is_the_stored_one():
+@pytest.mark.parametrize("paid, curve, other", [(False, "today", "today, paid"), (True, "today, paid", "today")])
+def test_the_stored_curve_is_the_one_of_its_version(paid, curve, other):
+    """Before version 8, "today"; since, "today, paid": the other is rebuilt."""
     e = expiries(True, sessions=2)
-    e["today"] = 1000.0 + np.arange(len(e))
-    kept = study.with_curves(e).merge(e[study.KEY + ["today"]], on=study.KEY, suffixes=("", "_stored"))
-    assert len(kept) > 5 and (kept["today"] == kept["today_stored"]).all()
+    e["stored"], e["stored_paid"] = 1000.0 + np.arange(len(e)), paid
+    kept = study.with_curves(e)
+    assert len(kept) > 5 and (kept[curve] == kept["stored"]).all() and (kept[other] < 900.0).all()
+
+
+@pytest.mark.parametrize("version, column", [(7, "ttm"), (8, "paid_ttm")])
+def test_the_stored_rate_is_read_with_the_day_count_of_its_version(version, column):
+    f = pd.DataFrame({"date": ["2024-06-06"], "expiry": ["2024-06-14"], "root": ["SPXW"], "ttm": [8 / 365.0], "forward": [FORWARD],
+                      "discount": [0.999], "discount_source": ["parity"], "free_discount": [0.999], "free_discount_se": [1e-4],
+                      "parity_dispersion": [0.2], "parity_half_band": [2.0], "method_version": [version]})
+    e = study.prepare(f, FRED).iloc[0]
+    assert e["paid_ttm"] * 365.0 == pytest.approx(10.0) and bool(e["stored_paid"]) == (version == 8)
+    assert e["stored_rate"] == pytest.approx(-np.log(0.999) / e[column])
 
 
 def test_noise_reads_each_curve_with_its_own_day_count():
@@ -381,7 +393,7 @@ def test_size_reads_the_rate_below_the_first_node():
     assert found["variance of 20-day changes over 20 x daily"] < 0.15
     assert found["overnight rate, median |change|"] == pytest.approx(0.0, abs=1e-9)
     e = expiries(True, sessions=5, own=0.0)
-    e["implied_rate"] = 0.055 + 0.005 * e["date"].rank(method="dense") % 0.01  # 50 bp up, 50 down
+    e["stored_rate"] = 0.055 + 0.005 * e["date"].rank(method="dense") % 0.01  # 50 bp up, 50 down
     steps = study.size(e)
     assert steps["median |change|"] == pytest.approx(50.0) and steps["share above 100 bp (%)"] == 0.0
     assert steps["gap to overnight, mean"] > 0.0
