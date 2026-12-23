@@ -47,7 +47,14 @@ SE_FACTOR = 2.0
 #: Expiries the line is fitted on, in years.
 LINE_MAX_TTM = 1.0
 FITS = ("today", "own level", "3 % band", "20 % band", "equal weights")
-CURVES = ("today", "anchor", "strict", "strict+anchor", "line")
+CURVES = ("today", "anchor", "strict", "strict+anchor", "line", "10 bp", "90 days", "mean")
+#: "10 bp" and "90 days": today's code with NODE_MAX_RATE_SE or NODE_MIN_TTM
+#: changed to this. "mean": one zero rate, the weighted mean of those under
+#: MEAN_MAX_TTM years. Added after the comparison, to see what the line adds to
+#: a plain smoothing.
+OTHER_MAX_RATE_SE, OTHER_MIN_TTM, MEAN_MAX_TTM = 0.0010, 90.0 / 365.0, 0.5
+#: Sessions the bootstrap of `own_error` draws together, and its draws.
+BLOCK, DRAWS = 21, 2000
 
 
 # ---------------------------------------------------------------- settlement
@@ -146,13 +153,18 @@ def line(ttm: np.ndarray, y: np.ndarray, se: np.ndarray, base: float) -> Optiona
 def curves(day: pd.DataFrame, ttm: str) -> Optional[Dict[str, np.ndarray]]:
     """-ln DF (bp) of every curve at each expiry of one session, with the
     maturities of column `ttm`: `ttm` (trade to expiry) or `paid_ttm` (premium
-    to exercise payment). None when the session has too few nodes."""
+    to exercise payment). None when the session has too few nodes for the first
+    five; NaN for one of the last three that has none."""
     n = day[day["usable"]]
     if len(n) < rates.MIN_NODES:
         return None
     t, y, se, at = n[ttm].to_numpy(), n["y"].to_numpy(), n["se"].to_numpy(), day[ttm].to_numpy()
     base = float(day["overnight"].iloc[0])
-    flat = rates.from_parity(list(zip(t, np.exp(-y / 1e4), se / 1e4 * np.exp(-y / 1e4), n["ratio"])), None)
+
+    def nodes_of(keep: np.ndarray) -> Optional[rates.DiscountCurve]:
+        df = np.exp(-y[keep] / 1e4)
+        return rates.from_parity(list(zip(t[keep], df, se[keep] / 1e4 * df, n["ratio"].to_numpy()[keep])), None)
+    flat = nodes_of(np.ones(len(t), dtype=bool))
     strict_t, strict_r = strict_nodes(t, y, se)
     fitted = line(t, y, se, base)
     if flat is None or fitted is None or not len(strict_t):
@@ -167,6 +179,13 @@ def curves(day: pd.DataFrame, ttm: str) -> Optional[Dict[str, np.ndarray]]:
         "strict+anchor": anchored(strict_t, strict_r),
         "line": base + fitted[0] + fitted[1] * at,
     }
+    # Filtering first is what the changed constant does: both are tighter than today's.
+    for name, keep in (("10 bp", se / 1e4 / t <= OTHER_MAX_RATE_SE), ("90 days", t >= OTHER_MIN_TTM)):
+        found = nodes_of(keep)
+        zero_rates[name] = np.full(len(at), np.nan) if found is None else found.rate(at)
+    short = t < MEAN_MAX_TTM
+    weight = (t[short] / np.hypot(FLOOR_BP, SE_FACTOR * se[short])) ** 2
+    zero_rates["mean"] = np.full(len(at), np.average(y[short] / 1e4 / t[short], weights=weight) if short.any() else np.nan)
     return {name: zero * at * 1e4 for name, zero in zero_rates.items()}
 
 
@@ -194,7 +213,9 @@ def robust_sd(x: pd.Series) -> float:
 
 
 def clustered_mean(x: pd.Series, clusters: pd.Series) -> Tuple[float, float]:
-    """Mean and its standard error, the observations of a cluster dependent."""
+    """Mean and its standard error, the observations of a cluster dependent;
+    the missing ones are left out."""
+    x, clusters = x[x.notna()], clusters[x.notna()]
     mean = float(x.mean())
     sums = (x - mean).groupby(clusters.to_numpy()).sum()
     return mean, float(np.sqrt((sums ** 2).sum()) / len(x))
@@ -292,34 +313,44 @@ def same_session(c: pd.DataFrame, other: pd.DataFrame) -> pd.DataFrame:
     return c.merge(other[KEY + ["y"]].rename(columns={"y": "target"}), on=KEY)
 
 
+NAMES = [n + s for s in ("", ", paid") for n in CURVES]
+
+
 def remedies(c: pd.DataFrame, bound: float = 30.0) -> pd.DataFrame:
-    """Each curve's mean squared error against `target` less today's, and its
-    mean error, with standard errors by session (bp of DF, errors cut at
-    `bound`). The target's own noise is in every line alike."""
-    names = [n + s for s in ("", ", paid") for n in CURVES]
-    error = {n: (c[n] - c["target"]).clip(-bound, bound) for n in names}
+    """Each curve's mean squared error against `target` less today's, and less
+    that of the line counted from payment to payment, and its mean error, with
+    standard errors by session (bp of DF, errors cut at `bound`). The target's
+    own noise is in every line alike. `covered`: the share of the targets for
+    which the curve exists, in %; the rest of its line is about them."""
+    error = {n: (c[n] - c["target"]).clip(-bound, bound) for n in NAMES}
     rows = []
-    for n in names:
+    for n in NAMES:
         gain, gain_se = clustered_mean(error[n] ** 2 - error["today"] ** 2, c["date"])
+        more, more_se = clustered_mean(error[n] ** 2 - error["line, paid"] ** 2, c["date"])
         bias, bias_se = clustered_mean(error[n], c["date"])
         rows.append({"curve": n, "squared error": (error[n] ** 2).mean(), "less today's": gain, "(se)": gain_se,
-                     "bias": bias, "(se) ": bias_se})
+                     "less line, paid's": more, " (se)": more_se, "bias": bias, "(se) ": bias_se,
+                     "covered": 100.0 * error[n].notna().mean()})
     return pd.DataFrame(rows).set_index("curve")
 
 
-def own_error(target: pd.DataFrame, bound: float = 30.0) -> pd.Series:
+def own_error(target: pd.DataFrame, bound: float = 30.0) -> pd.DataFrame:
     """Root mean square error of each curve itself, bp of rate: the mean product
     of its errors against the week before and the week after, whose own errors
-    are independent and drop out. Signed: negative when only noise is left."""
+    are independent and drop out. Signed: negative when only noise is left. With
+    its 90 % interval, a bootstrap by blocks of BLOCK sessions."""
     keys = KEY + ["days"]
     before, after = (target[target["shift"] == s].set_index(keys) for s in sorted(target["shift"].unique()))
     both = before.join(after[["target"]].rename(columns={"target": "target_after"}), how="inner")
-    out = {}
-    for n in [n + s for s in ("", ", paid") for n in CURVES]:
-        product = (both[n] - both["target"]).clip(-bound, bound) * (both[n] - both["target_after"]).clip(-bound, bound)
-        mean = (product / (both["paid_ttm"] ** 2)).mean() if len(both) else np.nan
-        out[n] = np.sign(mean) * np.sqrt(abs(mean))
-    return pd.Series(out)
+    product = pd.DataFrame({n: (both[n] - both["target"]).clip(-bound, bound)
+                            * (both[n] - both["target_after"]).clip(-bound, bound) / both["paid_ttm"] ** 2 for n in NAMES})
+    session = product.index.get_level_values("date")
+    block = pd.Series(np.arange(session.nunique()) // BLOCK, index=np.sort(session.unique())).reindex(session).to_numpy()
+    sums, counts = product.groupby(block).sum().to_numpy(), product.notna().groupby(block).sum().to_numpy()
+    drawn = np.random.default_rng(0).integers(0, len(sums), (DRAWS, len(sums)))
+    low, high = np.quantile(sums[drawn].sum(axis=1) / counts[drawn].sum(axis=1), (0.05, 0.95), axis=0)
+    root = {"own error": product.mean().to_numpy(), "5 %": low, "95 %": high}
+    return pd.DataFrame({k: np.sign(v) * np.sqrt(np.abs(v)) for k, v in root.items()}, index=NAMES)
 
 
 def noise(c: pd.DataFrame, days: float = 14.0) -> pd.Series:
@@ -430,7 +461,7 @@ def report(read: Reader, source: str, every: int = 0, since: str = "2010-01-01",
     target = neighbours(c)
     for lo, hi in ((1.5, 60), (1.5, 14), (14, 30), (30, 60)):
         t = target[(target["days"] > lo) & (target["days"] < hi)]
-        table = remedies(t).assign(**{"own rms error (bp of rate)": own_error(t)})
+        table = remedies(t).join(own_error(t).add_suffix(" (bp of rate)"))
         print(f"\n== remedies, {lo} to {hi} days, {len(t)} targets\n{table.round(2).to_string()}")
     if against:
         t = same_session(c, inputs(read, against, since, until))

@@ -80,6 +80,30 @@ def test_wings_tells_an_index_that_moved_from_in_the_money_mids_too_high():
     assert abs(moved["today"]) > 1.0 and moved["own level"] == pytest.approx(0.0, abs=1e-6)
 
 
+def test_wings_fits_each_band_and_weight_it_names():
+    """An error put on some strikes, or strikes taken away, reach only the fits
+    that use them; other spreads, all but the equal weights."""
+    ttm, discount = 20 / 365.0, np.exp(-RATE * 20 / 365.0)
+
+    def fits(moved, wide=1.0, within=1.0):
+        quotes = chain(ttm)
+        quotes = quotes[np.abs(np.log(quotes["strike"] / FORWARD)) < within]
+        k = np.abs(np.log(quotes["strike"] / FORWARD))
+        off = moved(quotes, k) * (quotes["option_type"] == "call")
+        half = (quotes["ask"] - quotes["bid"]) / 2.0 * np.where(k > 0.02, wide, 1.0)
+        mid = (quotes["ask"] + quotes["bid"]) / 2.0 + off
+        return study.wings(quotes.assign(bid=mid - half, ask=mid + half), discount)
+    beyond_3 = fits(lambda q, k: 0.2 * ((k > 0.03) & (q["strike"] < FORWARD)))
+    assert beyond_3["3 % band"] == pytest.approx(0.0, abs=1e-6) and abs(beyond_3["today"]) > 1.0
+
+    def curved(quotes, k):
+        return 0.02 * (quotes["strike"] - FORWARD) ** 2 / 1e4
+    full, cut, narrow = fits(curved), fits(curved, within=0.10), fits(curved, wide=0.3)
+    assert cut["today"] == pytest.approx(full["today"], abs=1e-9) and abs(cut["20 % band"] - full["20 % band"]) > 0.05
+    assert narrow["equal weights"] == pytest.approx(full["equal weights"], abs=1e-9)
+    assert abs(narrow["today"] - full["today"]) > 0.05
+
+
 HOLIDAYS = study.exchange_holidays("2024-01-01", "2025-12-31")
 
 
@@ -132,6 +156,23 @@ def test_settlement_finds_how_the_discounting_is_counted(lag, coefficient):
     assert found["standard error"] < 0.1
 
 
+def test_the_standard_errors_count_sessions_not_expiries():
+    """The same observations, each four times in its session, say no more: an
+    error computed as if they were independent would be half as large."""
+    x, sessions = pd.Series(np.random.default_rng(0).normal(size=50)), pd.Series(range(50))
+    four = [pd.concat([v] * 4, ignore_index=True) for v in (x, sessions)]
+    assert study.clustered_mean(*four) == pytest.approx(study.clustered_mean(x, sessions))
+    e = expiries(True, spread=0.0, shared=3.0, sessions=60)
+    once, repeated = (study.settlement(rows) for rows in (e, pd.concat([e] * 4, ignore_index=True)))
+    assert repeated["coefficient"] == pytest.approx(once["coefficient"], rel=1e-6)
+    assert repeated["standard error"] == pytest.approx(once["standard error"], rel=1e-6)
+
+
+def test_the_missing_curves_are_counted_out():
+    mean, _ = study.clustered_mean(pd.Series([1.0, np.nan, 3.0]), pd.Series([0, 0, 1]))
+    assert mean == 2.0
+
+
 def test_the_overnight_rate_is_the_one_published_before_the_session():
     fred = pd.DataFrame({"series_id": ["EFFR", "EFFR", "SOFR", "SOFR"], "value": [1.0, 9.0, 2.0, 3.0],
                          "date": pd.to_datetime(["2018-03-29", "2018-04-03", "2018-04-03", "2018-04-04"])})
@@ -156,6 +197,63 @@ def test_the_neighbours_target_is_the_session_s_own_when_rates_do_not_move():
     assert len(target) > 500 and target["target"].to_numpy() == pytest.approx(target["y"].to_numpy(), abs=1e-6)
 
 
+def test_the_neighbours_are_one_week_away_on_each_side_with_the_same_lag():
+    """A box rate 40 bp above the overnight rate earns seven days of spread
+    between a session and its target, not six or eight: the Friday before Labor
+    Day, whose lag is a day shorter, has no target the week before or after."""
+    e = expiries(True, spread=0.004, own=0.0, sessions=180)
+    target = study.neighbours(e)
+    days = (target["target"] - target["y"]) / 40.0 * 365.0
+    assert days.to_numpy() == pytest.approx(-target["shift"].to_numpy(), abs=1e-6)
+    assert set(target["shift"]) == {-7, 7}
+    assert pd.Timestamp("2024-08-30") in set(e["date"]) and pd.Timestamp("2024-08-30") not in set(target["date"])
+
+
+def test_own_error_is_the_curve_s_error_as_a_rate():
+    """A curve 30 bp of rate too high, targets with errors of their own twice as
+    large as the curve's on DF, independent before and after: 30 comes back."""
+    rng = np.random.default_rng(1)
+    sessions = pd.bdate_range("2024-01-01", periods=630)
+    t = pd.DataFrame({"date": np.repeat(sessions, 4), "root": "SPXW", "paid_ttm": np.tile([16, 21, 25, 30], 630) / 365.0})
+    t["days"] = t["paid_ttm"] * 365.0 - 2.0
+    t["expiry"] = t["date"] + pd.to_timedelta(t["days"], unit="D")
+    for name in study.NAMES:
+        t[name] = 30.0 * t["paid_ttm"]
+    sides = [t.assign(shift=shift, target=rng.normal(0.0, 3.0, len(t))) for shift in (-7, 7)]
+    found = study.own_error(pd.concat(sides, ignore_index=True)).loc["today"]
+    # 2,520 products of sd about 3 x 3 / T^2: 0.2 bp2 of DF, 3 bp of rate; twice that.
+    assert found["own error"] == pytest.approx(30.0, abs=6.0)
+    assert found["5 %"] < 30.0 < found["95 %"] and found["95 %"] - found["5 %"] < 20.0
+    exact = pd.concat([side.assign(target=0.0) for side in sides], ignore_index=True)
+    assert study.own_error(exact).loc["today"].to_numpy() == pytest.approx(30.0)
+
+
+def test_the_simpler_rules_are_today_s_code_with_one_constant_changed(monkeypatch):
+    e = expiries(True, shared=6.0, sessions=1)
+    e["se"] = 3.0  # bp of DF: 10 bp of rate at 110 days
+    got = study.curves(e, "paid_ttm")
+
+    def rerun(name, value):
+        with monkeypatch.context() as changed:
+            changed.setattr(study.rates, name, value)
+            return study.curves(e, "paid_ttm")["today"]
+    assert got["10 bp"] == pytest.approx(rerun("NODE_MAX_RATE_SE", 0.0010), abs=1e-9)
+    assert got["90 days"] == pytest.approx(rerun("NODE_MIN_TTM", 90 / 365.0), abs=1e-9)
+    assert abs(got["10 bp"] - got["today"]).max() > 0.01 and abs(got["90 days"] - got["10 bp"]).max() > 0.01
+    # One rate for every expiry, that of the nodes when they agree.
+    flat = expiries(True, sessions=1, own=0.0)
+    assert study.curves(flat, "paid_ttm")["mean"] == pytest.approx(0.054 * flat["paid_ttm"].to_numpy() * 1e4)
+
+
+def test_a_rule_that_leaves_a_session_without_a_curve_says_so():
+    c = study.with_curves(expiries(True, shared=6.0, sessions=60))
+    c.loc[c["date"] < c["date"].median(), "10 bp"] = np.nan
+    table = study.remedies(study.neighbours(c))
+    assert 30.0 < table.loc["10 bp", "covered"] < 70.0 and table.loc["today", "covered"] == 100.0
+    assert np.isfinite(table.loc["10 bp", "less today's"])
+    assert table.loc["line, paid", "less line, paid's"] == 0.0
+
+
 def test_remedies_rank_the_curves_on_quotes_they_have_not_seen():
     """The error a session's nodes share moves today's curve, not the target:
     the strict node and the line gain, the anchor is quiet and biased."""
@@ -165,7 +263,7 @@ def test_remedies_rank_the_curves_on_quotes_they_have_not_seen():
     assert line_["less today's"] < -4 * line_["(se)"]
     assert abs(line_["bias"]) < 4 * line_["(se) "]
     assert anchor["bias"] < -4 * anchor["(se) "]
-    own = study.own_error(study.neighbours(c))
+    own = study.own_error(study.neighbours(c))["own error"]
     assert own["line, paid"] < 0.7 * own["today"]
     quiet = study.noise(c)
     assert quiet["strict+anchor, paid"] < quiet["line, paid"] < quiet["today"]
@@ -191,12 +289,27 @@ def test_two_expiries_of_a_session_share_the_session_s_error():
     assert (table["realised / stated"] > 3.0).all()
 
 
+def test_precision_gives_the_error_as_a_rate():
+    """Errors of 20 bp of rate either way, stated at 5 bp of DF."""
+    paid = np.tile([16.0, 18.0, 20.0], 40) / 365.0
+    sign = np.repeat([-1.0, 1.0], 60)
+    errors = pd.DataFrame({"days": 17.0, "paid_ttm": paid, "se": 0.5, "error": 20.0 * sign * paid})
+    row = study.precision(errors).iloc[0]
+    assert row["as a rate (bp)"] == pytest.approx(1.4826 * 20.0)
+    assert row["realised / stated"] == pytest.approx(row["realised sd (bp of DF)"] / 0.5)
+
+
 def test_size_reads_the_rate_below_the_first_node():
     found = study.size(expiries(True, shared=6.0))
     # Independent from one session to the next: the changes are correlated at -1/2.
     assert found["autocorrelation of the changes"] == pytest.approx(-0.5, abs=0.2)
     assert found["variance of 20-day changes over 20 x daily"] < 0.15
     assert found["overnight rate, median |change|"] == pytest.approx(0.0, abs=1e-9)
+    e = expiries(True, sessions=5, own=0.0)
+    e["implied_rate"] = 0.055 + 0.005 * e["date"].rank(method="dense") % 0.01  # 50 bp up, 50 down
+    steps = study.size(e)
+    assert steps["median |change|"] == pytest.approx(50.0) and steps["share above 100 bp (%)"] == 0.0
+    assert steps["gap to overnight, mean"] > 0.0
 
 
 def test_quotes_reads_one_chain_at_a_time():
