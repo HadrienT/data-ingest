@@ -139,7 +139,7 @@ starting, and between years.
 # 0. Disk first: 10 GB free at least, or stop here. Then no other writer, then what is to do
 #    (the first line counts the (source, day) pairs).
 df -h /var/lib/docker
-docker compose exec airflow-scheduler airflow dags pause ingest_options_chain_iv
+docker compose exec airflow-scheduler airflow dags pause ingest_options_chain_iv   # wait for a run already started
 docker compose run --rm --no-deps ingest run options-chain-history-iv --since 2008-01-01 --until 2026-12-31 --dry-run | head -1
 
 # 1. The snapshot, what the site reads: about 1.5 hours, one process.
@@ -164,16 +164,15 @@ docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL)
        + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS old_expiries"'
 
-# 5. The daily run again, and once now for the days it missed.
-docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_iv
+# 5. The days the daily run missed, then only the DAG again: not both at once.
 docker compose run --rm -T --no-deps ingest run options-chain-iv </dev/null
+docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_iv
 ```
 
 - **What always remains.** Four snapshot days, whose ^SPX chain was unusable or withheld. And
   2025-12-24 in the history: every ^SPX expiry of that early close is rejected (#129), so
   the ticker is never registered and each run computes that day again. A chain loaded during
   the recompute is listed too: run its year again.
-
 - **To resume**: the same commands. Without `--full`, a run skips what is at version 8.
 - **Duration**: the last runs took 4 h 44 for 21,823 ETF days with 12 workers and 1 h 21 for
   4,370 ^SPX days; the vacuums come on top. Extrapolated, not measured on this version.
