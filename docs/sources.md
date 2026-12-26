@@ -23,6 +23,7 @@ consumer needs to know about each one.
 | `dtcc-swaptions` | `rates.dtcc_swaptions` | upsert | `30 5 * * *` |
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
 | `dtcc-fx-options` | `fx.dtcc_options` | upsert | `40 5 * * *` |
+| `dtcc-cds-trades` | `credit.dtcc_cds_trades` | upsert | manual, not started |
 | `rating-default-rates` | `credit.rating_default_rates` | upsert | `0 7 2 * *` |
 | `equity-raw-prices` | `prices.raw_daily` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `equity-dividends` | `prices.dividends` | upsert | `0 22 * * 1-5`, batch `us-daily` |
@@ -670,6 +671,45 @@ three months and few beyond a year, so a long-dated volatility is an
 extrapolation. Barrier, digital and non-deliverable options are left out.
 A file is 3 MB and 70,000 rows: **backfill with `--since`, a few months at a
 time**, rather than `--full`, which holds two years of rows in memory at once.
+
+`dtcc-cds-trades` reads the credit file of the SEC's side of the same
+repository: the single-name credit default swaps, 500 to 3,000 messages a weekday,
+with the reference entity, maturity, coupon, upfront payment and sometimes the
+spread. Aggregate spreads by rating come from FRED; this is the only free
+source here of a spread *by issuer*. **It is not scheduled and nothing has
+been loaded**: it runs by hand, until its schedule is set in the source.
+
+- What it gives on banks that issue structured notes, 11 November to 25
+  December 2026, 33 weekdays (`scripts/measure_cds_coverage.py`):
+
+  | Senior CDS | New trades | Days with a trade | Days with a published spread |
+  |---|---|---|---|
+  | Bank of America | 100 | 26 | 13 |
+  | Citigroup | 88 | 24 | 12 |
+  | Goldman Sachs | 96 | 25 | 10 |
+  | JPMorgan Chase | 40 | 15 | 9 |
+  | Morgan Stanley | 81 | 21 | 11 |
+  | Wells Fargo | 38 | 16 | 6 |
+  | Barclays PLC | 13 | 9 | 0 |
+  | UBS Group | 24 | 11 | 0 |
+  | HSBC Holdings | 19 | 8 | 0 |
+  | BNP Paribas | 35 | 14 | 0 |
+  | Société Générale | 18 | 8 | 0 |
+  | Crédit Agricole | 23 | 11 | 0 |
+  | Deutsche Bank | 10 | 9 | 0 |
+
+- **A curve needs the upfronts**, not only the published spreads, and so a
+  discount curve and a hazard-rate model: rows are raw, the conversion is not
+  done here. The rules it takes are in the source's docstring: an upfront has
+  no sign, includes the accrued coupon, and goes with the capped notional on a
+  capped row (927 trades that give both: median 0.98 of the upfront a rough
+  model gives for the published spread and notional).
+- **A trade is not a quote**: most days an issuer trades at one or two
+  maturities, mainly five years.
+- Files older than the other DTCC ones are still there (2 September 2024 on 26
+  December 2026), 100 kB a day. A backfill is
+  `ingest run dtcc-cds-trades --since D --until D`, a day per transaction; with
+  `--dry-run` it writes nothing.
 
 `rating-default-rates` stores the historical one-year default rate of each
 rating category — for S&P, Moody's and Fitch, per calendar year: how many of
