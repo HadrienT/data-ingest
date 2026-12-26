@@ -291,7 +291,8 @@ docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_
 Two fixes, on few sessions. Every row still takes the new version number, the ETFs' too,
 since the curve is one: a recompute already made at version 8 is due again as a whole. If it
 was, the sessions below are the only ones whose numbers move, and running the two commands
-with `--since D --until D` on each is enough; the others then stay labelled 8.
+with `--since D --until D` on each is enough; the others then stay labelled 8,
+and the first count of step 4 above is not 0.
 
 - **FRED's rates** are those public at the close (#131). Every session on the FRED curve
   can move, by one day of rates. The issue counted 66 in the history since SOFR exists (36

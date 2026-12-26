@@ -231,7 +231,9 @@ business day, about 8:00 New York, and the Treasury's yields of a day after
 its close, so a session reads the values dated **strictly before it**
 (before Friday on Columbus Day, a session without a SOFR release; Veterans Day
 likewise). Until version 8 a day recomputed later read its own date's rates.
-`curve_date` says which date was read.
+`curve_date` says which date was read. Not waiting has a cost: `fred-macro` runs
+at 23:00 UTC, so an evening run started before it reads one business day further
+back than a later recompute, never ahead.
 
 **Which days it computes.**
 - A routine run looks back five days, catching up from the last computed

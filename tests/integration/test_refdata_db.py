@@ -263,6 +263,21 @@ def test_a_split_that_changes_the_deliverable_closes_and_fails_the_run(db):
     run_source(db, _Contracts(), Window(start=datetime.date(2026, 12, 9), end=datetime.date(2026, 12, 10)))
 
 
+def test_a_class_added_later_has_its_old_splits_checked(db):
+    """#130: read from its first snapshot, a class is checked from there too:
+    a 3-for-2 split before the window changed the deliverable."""
+    chain, now = _Chain(), datetime.date(2026, 12, 9)
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    db.write(chain.table, _chain_rows(now, "AAPL", (200.0,)).assign(ticker="AAPL"), chain.write_mode)
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{REF}"')
+        conn.execute(f"CREATE TABLE {REF}.splits (ticker TEXT, date DATE, ratio DOUBLE PRECISION)")
+        conn.execute(f"INSERT INTO {REF}.splits VALUES ('AAPL', '2026-11-10', 1.5)")
+    with pytest.raises(RuntimeError, match="AAPL 2026-11-10"):
+        run_source(db, _Contracts(), Window(start=now, end=now))
+    run_source(db, _Contracts(), Window(start=now, end=now))  # stored: the window's splits only
+
+
 def test_calendar_coverage_is_written_with_the_sessions(db):
     calendars = _Calendars()
     run_source(db, calendars, Window.recent(0))

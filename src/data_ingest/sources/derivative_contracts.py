@@ -301,7 +301,8 @@ class DerivativeContracts(Source):
                 # A split learnt late: its new contracts are read from its
                 # effective date, not from the window's start.
                 start = min(start, closed_from)
-            seen = self._seen_in_chains(conn, start, splits, self._classes_without_contracts(conn))
+            added = self._classes_without_contracts(conn)
+            seen = self._seen_in_chains(conn, start, splits, added)
             options, unknown = option_rows(seen)
             if unknown:
                 logger.info("%s: %d chain contracts of an unknown root left out", self.name, unknown)
@@ -311,7 +312,8 @@ class DerivativeContracts(Source):
         logger.info("%s: %d contracts, %d new", self.name, len(rows), len(new))
         yield pd.DataFrame(new, columns=self.table.column_names)
         check_adjusted_roots(seen, self.name)
-        check_splits(splits, start, self.name)
+        # A class read from its first snapshot is checked from there too.
+        check_splits([s for s in splits if start is None or s.effective >= start or s.root in added], None, self.name)
 
     def _splits(self, conn: psycopg.Connection, today: date) -> List[Split]:
         """The splits in effect of the option classes, since their terms are
@@ -368,7 +370,11 @@ class DerivativeContracts(Source):
         for split in splits:
             ended.append((split.root, previous.get(split.root, date.min), split.effective))
             previous[split.root] = split.effective
-        where = sql.SQL("WHERE c.date >= %s OR c.root = ANY(%s)") if start else sql.SQL("")
+        where, bounds = sql.SQL(""), []
+        if start:
+            where, bounds = sql.SQL("WHERE c.date >= %s"), [start]
+            if whole:  # an OR, so a scan of the whole table: only when needed
+                where, bounds = sql.SQL("WHERE c.date >= %s OR c.root = ANY(%s)"), [start, list(whole)]
         query = sql.SQL(
             "SELECT c.root, c.expiry, c.option_type, c.strike, p.until, MIN(c.date) FROM {}.{} c "
             "LEFT JOIN unnest(%s::text[], %s::date[], %s::date[]) AS p(root, since, until) "
@@ -376,7 +382,7 @@ class DerivativeContracts(Source):
             "GROUP BY c.root, c.expiry, c.option_type, c.strike, p.until"
         ).format(sql.Identifier(self.chain[0]), sql.Identifier(self.chain[1]), where)
         params = [list(column) for column in zip(*ended)] if ended else [[], [], []]
-        return pd.DataFrame(conn.execute(query, (*params, *((start, list(whole)) if start else ()))).fetchall(), columns=columns)
+        return pd.DataFrame(conn.execute(query, (*params, *bounds)).fetchall(), columns=columns)
 
     def _stored_versions(self, conn: psycopg.Connection, start: Optional[date]) -> Dict[str, List[Tuple[date, date]]]:
         """The stored versions (valid_from, valid_to) per key that the frame
