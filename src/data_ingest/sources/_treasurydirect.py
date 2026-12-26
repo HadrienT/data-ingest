@@ -171,6 +171,7 @@ def parse_auctions(records: List[dict]) -> List[dict]:
         "call_date": _iso(r["eligibleToCallDate"]),
         "coupon": _number(r["interestRate"]),
         "high_yield": _number(r["highYield"]),
+        "high_price": _number(r["highPrice"]),
     } for r in records]
 
 

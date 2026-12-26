@@ -148,7 +148,7 @@ def record(**changes):
         "cusip": "91282CGH8", "issueDate": "2026-02-02T00:00:00", "type": "Note", "securityTerm": "2-Year",
         "originalSecurityTerm": "5-Year", "reopening": "Yes", "competitiveAuctionCloseDate": "2026-01-26T00:00:00",
         "datedDate": "2026-01-31T00:00:00", "maturityDate": "2028-01-31T00:00:00", "eligibleToCallDate": "",
-        "interestRate": "3.500", "highYield": "3.580", **changes,
+        "interestRate": "3.500", "highYield": "3.580", "highPrice": "99.846", **changes,
     }
 
 
@@ -156,13 +156,13 @@ def test_an_auction_keeps_what_was_sold_and_what_it_was_at_first():
     (row,) = parse_auctions([record()])
     assert (row["term"], row["original_term"], row["reopening"]) == ("2-Year", "5-Year", True)
     assert (row["issue_date"], row["auction_date"]) == (date(2026, 2, 2), date(2026, 1, 26))
-    assert (row["coupon"], row["high_yield"], row["call_date"]) == (3.5, 3.58, None)
+    assert (row["coupon"], row["high_yield"], row["high_price"], row["call_date"]) == (3.5, 3.58, 99.846, None)
     assert list(row) == TreasuryAuctions.table.column_names
 
 
 def test_an_announced_auction_has_no_yield_yet():
-    (row,) = parse_auctions([record(interestRate="", highYield="")])
-    assert row["coupon"] is None and row["high_yield"] is None
+    (row,) = parse_auctions([record(interestRate="", highYield="", highPrice="")])
+    assert row["coupon"] is row["high_yield"] is row["high_price"] is None
 
 
 def test_every_kind_of_auction_or_none(monkeypatch):

@@ -15,6 +15,8 @@ again later (`reopening`) has several.
   the auction cleared at, a real one for a TIPS, missing for a floating-rate
   note (sold on a margin). `coupon` is missing for a
   floating-rate note.
+- `high_price` is the price at `high_yield`, per 100 and without accrued
+  interest.
 - `dated_date` is the auction's own: on a reopening it can be later than the
   security's first.
 
@@ -65,6 +67,7 @@ class TreasuryAuctions(Source):
             Column("call_date", "DATE"),
             Column("coupon", "DOUBLE PRECISION"),
             Column("high_yield", "DOUBLE PRECISION"),
+            Column("high_price", "DOUBLE PRECISION"),
         ),
         primary_key=("cusip", "issue_date"),
         indexes=(("issue_date",),),
