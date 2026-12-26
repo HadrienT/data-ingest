@@ -288,9 +288,42 @@ def test_a_very_wide_spread_expiry_is_rejected_and_gives_no_node():
 
 def test_an_unknown_root_is_rejected_withoutquotes(european_day):
     quotes, day = european_day
-    spxo = day.expiries[day.expiries["root"] == "SPXO"].iloc[0]
-    assert spxo["rejection_reason"] == "unknown_root"
-    assert (quotes["root"] != "SPXO").all()
+    unknown = day.expiries[day.expiries["root"] == "SPXZ"].iloc[0]
+    assert unknown["rejection_reason"] == "unknown_root"
+    assert (quotes["root"] != "SPXZ").all()
+
+
+def test_spxo_settles_in_the_morning_like_spx():
+    """#130: Cboe's AM-settled weeklies, next to the SPXW expiry of their date:
+    the same forward and discount, 6.5 hours less to live."""
+    expiry = date(2027, 1, 20)
+    strikes = np.arange(5800.0, 8600.0, 25.0)
+
+    def expiry_of(root, settlement, seed):
+        ttm = ttm_to(expiry, settlement)
+        return quotes("^SPX", root, expiry, SPOT * np.exp((RATE - 0.011) * ttm), np.exp(-RATE * ttm), ttm, strikes, seed=seed)
+
+    chain = pd.concat([spx_chain(), expiry_of("SPXO", "am", 20), expiry_of("SPXW", "pm", 21)], ignore_index=True)
+    rows, day = iv.compute(day_inputs(chain))
+    both = day.expiries[day.expiries["expiry"] == expiry].set_index("root")
+    spxo, spxw = both.loc["SPXO"], both.loc["SPXW"]
+    assert spxo["status"] == spxw["status"] == "accepted"
+    assert spxo["ttm"] == pytest.approx(ttm_to(expiry, "am"), rel=1e-12)
+    assert (spxw["ttm"] - spxo["ttm"]) * 365.0 * 24.0 == pytest.approx(6.5, abs=1e-9)
+    assert spxo["discount_ttm"] == spxw["discount_ttm"] and spxo["discount"] == spxw["discount"]
+    kept = rows[(rows["root"] == "SPXO") & (rows["log_moneyness"].abs() < 0.1)]
+    assert len(kept) and (kept["implied_vol"] - smile(kept["log_moneyness"])).abs().max() < 0.002
+
+
+@pytest.mark.parametrize("session, before", [
+    ("2024-07-03", "2024-07-03"),  # reads Tuesday's: Wednesday's SOFR came out on Friday the 5th (#131)
+    ("2024-07-05", "2024-07-05"),
+    ("2026-10-12", "2026-10-09"),  # Columbus Day: Friday's comes out on Tuesday
+    ("2026-10-13", "2026-10-13"),
+    ("2026-11-11", "2026-11-10"),  # Veterans Day: Tuesday's comes out on Thursday
+])
+def test_a_rate_is_read_from_the_business_day_after_its_date(session, before):
+    assert iv.published_before(date.fromisoformat(session)) == date.fromisoformat(before)
 
 
 # --------------------------------------------------------------- American

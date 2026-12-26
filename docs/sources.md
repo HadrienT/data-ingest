@@ -271,8 +271,15 @@ since its last run:
 - `dividend-yields`;
 - `equity-dividends`, with `equity-splits` (the same DAG).
 
-FRED is read as of the day's latest stored value and recorded, without
-being waited for: SOFR for a day is published the next morning.
+FRED is read without being waited for, and only what was public at the
+session's close (version 9, #131): SOFR for a day is published the next
+business day, about 8:00 New York, and the Treasury's yields of a day after
+its close, so a session reads the values dated **strictly before it**
+(before Friday on Columbus Day, a session without a SOFR release; Veterans Day
+likewise). Until version 8 a day recomputed later read its own date's rates.
+`curve_date` says which date was read. Not waiting has a cost: `fred-macro` runs
+at 23:00 UTC, so an evening run started before it reads one business day further
+back than a later recompute, never ahead.
 
 **Which days it computes.**
 - A routine run looks back five days, catching up from the last computed
@@ -287,7 +294,7 @@ being waited for: SOFR for a day is published the next morning.
 
 **How each day is computed.**
 1. **Free parity fit per European (root, expiry):**
-   - the chains are `^SPX` (roots `SPX`, AM-settled, and `SPXW`) and `^XSP`;
+   - the chains are `^SPX` (roots `SPX` and `SPXO`, AM-settled, and `SPXW`) and `^XSP`;
    - the fit is a robust regression of `C − P = DF F − DF K` over the
      strikes within 10 % of the money that are two-sided on both sides,
      weighted by 1 / (spread_C² + spread_P²), with Huber's loss.
@@ -429,8 +436,8 @@ February 2027.
 **Times.** `ttm` is in years, ACT/365F:
 - from the close of the last NYSE session on or before `date` (13:00 New
   York on an early-close day);
-- to the settlement: 09:30 New York on the expiry date for the `SPX` root,
-  16:00 for every other.
+- to the settlement: 09:30 New York on the expiry date for the `SPX` and
+  `SPXO` roots, 16:00 for every other.
 
 **When the chain is captured.** At 16:20 New York, whatever the daylight
 saving (`Source.schedule_timezone`): after the 16:15 CBOE close of the index
@@ -462,7 +469,7 @@ flagged `expiry_rejected`) when:
 | European | `parity_dispersion`: residual dispersion above the median half-band |
 | European | `parity_bounds`: over half the pairs outside the bid/ask parity bounds |
 | European | `wide_parity_band`: the median bid/ask half-band is above 2 % of the forward, so the quotes do not say where the forward is (#85); no node of the discount curve either. In December 2026 that is ^SPX 2030-12 and 2031-12 (3.8 to 7.6 %); every other index expiry was at 1.1 % or less. American expiries are not concerned: their forward comes from carry |
-| European | `unknown_root`: a root whose settlement is not known (`SPXO`, seen on yfinance); no quote rows |
+| European | `unknown_root`: a root whose settlement is not known; no quote rows (`SPXO` until version 9, #130: Cboe publishes its terms, AM-settled as `SPX`) |
 | European | `spot_mismatch`: the median of ln(F·DF/S) over the accepted expiries up to 30 days is more than 50 bp from zero, so the chain is not of the stored close's moment; every expiry of the ticker, no quote rows, the ticker unusable that day (#54). The history keeps such a session and flags it instead (bit 1024, #113) |
 | European | `non_session_day`: the snapshot is dated a day that is not an NYSE session (a holiday), when Yahoo's index option quotes are a later state of the market; not computed, not registered, a warning rather than an error, and the day's curve comes from its session's chains in `options.chain_history`, or from FRED (#54) |
 | American | `parity_dispersion`: the de-Americanized parity forwards near the money spread wider than their half-band |
@@ -576,7 +583,7 @@ points of forward.
     the chain's, with the settings of `chain_snapshot_loads`;
   - `method_version`: that of the last change to the ticker's kind of chain,
     European or American (an ETF's rows stayed at 6 while version 7 changed
-    only the European chains; version 8 changes the curve, so both);
+    only the European chains; versions 8 and 9 change the curve, so both);
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates;
@@ -983,7 +990,8 @@ source has them (`SCOPE`). Differences from the snapshot:
 
 - the curve comes from the chain's own ^SPX; the GitHub mirror, which has no
   index options, takes the same session's ^SPX chain of ThetaData, else
-  OptionsDX, else FRED (2008-2009, `rate_fallback`);
+  OptionsDX, else FRED (2008-2009, `rate_fallback`; the rates public at the
+  session's close, #131);
 - an ETF's spot is its close as quoted, from `prices.raw_daily`
   (`prices.sp500_daily` is adjusted for the dividends paid since);
 - `ttm` is counted from the 16:00 close whatever the source's quote time;
@@ -1015,7 +1023,7 @@ version, so a stopped backfill resumes; `--full` recomputes everything and
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
 its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
 after each, and the table reuses the space instead of growing by its size (the commands of the
-recompute of version 8: [`short-end-curve.md`](short-end-curve.md)). On
+recompute, version 9 included: [`short-end-curve.md`](short-end-curve.md)). On
 the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
 55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
 computes n days at once in worker processes (one by default), with the same
