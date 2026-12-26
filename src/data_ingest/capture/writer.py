@@ -27,10 +27,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import BinaryIO, Iterable, List, Optional
 
+import numpy as np
+
 from .bitstamp import Instrument, Snapshot
 from .events import HEADER, RECORD, Event, EventType, write_header
 from .files import CHECKPOINTS, EVENTS, SIDECAR, day_of, day_stem, stem_of, with_suffix
-from .outage import Outage
+from .outage import RECORDS, Outage
 
 logger = logging.getLogger("data_ingest.capture")
 
@@ -38,11 +40,15 @@ logger = logging.getLogger("data_ingest.capture")
 #: up and is taken up again: the days in between are not an outage.
 LONGEST_OUTAGE = 31
 
+#: A file loses what was being written by whole blocks of this size.
+BLOCK = 4096
 
-def settle(root: Path, instrument: Instrument, today: date) -> None:
+
+def settle(root: Path, instrument: Instrument, today: date) -> List[Path]:
     """Writes the sidecars that the days before `today` lack, `today` being
     the day the recorder is at: it has done with the others. A day that cannot
-    be settled keeps the sidecar it has."""
+    be settled keeps the sidecar it has; the event files of these are returned."""
+    failed = []
     for day in unsettled_days(root, instrument, today):
         try:
             writer = DayWriter(root, instrument, day)
@@ -50,6 +56,8 @@ def settle(root: Path, instrument: Instrument, today: date) -> None:
             writer.close(closed=True)
         except Exception as exc:
             logger.warning("%s: the sidecar of %s cannot be completed: %s", instrument.pair, day, exc)
+            failed.append(with_suffix(day_stem(root, instrument.venue, instrument.pair, day), EVENTS))
+    return failed
 
 
 def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date]:
@@ -81,12 +89,36 @@ def _read_json(path: Path) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+def numbered_records(path: Path) -> int:
+    """How many records of an event file to go on from: the whole ones, without
+    those at its end whose sequence number is 0. Numbers start at 1: a power cut
+    can leave zeros where the last events were being written (#126). The zeros
+    can start inside the last record, at a block's edge: it goes too."""
+    left = max(path.stat().st_size - HEADER.size, 0) // RECORD.size
+    with open(path, "rb") as events:
+        while left:
+            block = min(left, 65536)
+            events.seek(HEADER.size + (left - block) * RECORD.size)
+            numbered = np.flatnonzero(np.frombuffer(events.read(block * RECORD.size), RECORDS)["seq"])
+            if len(numbered):
+                whole = left - block + int(numbered[-1]) + 1
+                start = HEADER.size + (whole - 1) * RECORD.size
+                events.seek(start)
+                last, after = events.read(RECORD.size), events.read(RECORD.size)
+                edge = -start % BLOCK
+                torn = after and not any(after) and 0 < edge < RECORD.size and not any(last[edge:])
+                return whole - 1 if torn else whole
+            left -= block
+    return 0
+
+
 class DayWriter:
     """Appends to the files of one day. Reopening a day that already has a
-    file resumes it: a record cut short by a crash is dropped and numbering
-    goes on from the last one. The time without data of what the file held is
-    then unknown, until `outage` is made to follow `read_earlier`. The event
-    file is created by the first event."""
+    file resumes it: a record cut short by a crash is dropped, so are the zeros
+    a power cut left at the end, and numbering goes on from the last event. The
+    time without data of what the file held is then unknown, until `outage` is
+    made to follow `read_earlier`. The event file is created by the first
+    event."""
 
     def __init__(self, root: Path, instrument: Instrument, day: date):
         self.instrument = instrument
@@ -110,9 +142,13 @@ class DayWriter:
         self.quality.update(_read_json(self.sidecar_path).get("quality", {}))
         size = self.path.stat().st_size if self.path.exists() else 0
         if size >= HEADER.size:
+            whole = numbered_records(self.path)
+            dropped = (size - HEADER.size) // RECORD.size - whole
+            if dropped:
+                logger.warning("%s: dropped %d records at the end, zeros left by a power cut", self.path.name, dropped)
+            # Without an event the header goes too, and is written again: it may be zeros as well.
+            os.truncate(self.path, HEADER.size + whole * RECORD.size if whole else 0)
             self._open()
-            whole = (size - HEADER.size) // RECORD.size
-            self._file.truncate(HEADER.size + whole * RECORD.size)
             self.events = whole
             if whole:
                 with open(self.path, "rb") as tail:

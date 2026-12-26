@@ -342,13 +342,15 @@ async def _housekeep(root: Path, recorders: Sequence[Recorder], max_bytes: int, 
         # A day that ends while the others are settled waits for the next round:
         # compressed before it was settled, it could not be any more.
         busy = {recorder.writer.path for recorder in recorders}
+        unsettled: List[Path] = []
         for recorder in recorders:
             try:
-                await asyncio.to_thread(settle, root, recorder.instrument, recorder.writer.day)
+                unsettled += await asyncio.to_thread(settle, root, recorder.instrument, recorder.writer.day)
             except Exception:
                 logger.exception("Settling the days before %s failed, the recording goes on", recorder.writer.day)
         try:
-            await asyncio.to_thread(tidy, root, utc_day(time.time_ns()), busy, max_bytes, max_days)
+            await asyncio.to_thread(tidy, root, utc_day(time.time_ns()), busy, max_bytes, max_days,
+                                    unsettled)
         except Exception:
             logger.exception("Housekeeping failed, the recording goes on")
         await asyncio.sleep(TIDY_EVERY)
