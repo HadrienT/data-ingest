@@ -613,7 +613,7 @@ def test_flag_bits_are_stable():
     assert {f.name: f.value for f in Flag} == {
         "NO_BID": 1, "WIDE_SPREAD": 2, "BELOW_TWO_TICKS": 4, "STALE": 8, "PARITY_OUTLIER": 16,
         "EXPIRY_REJECTED": 32, "IV_FAILED": 64, "NOT_OTM": 128, "SHORT_MATURITY": 256, "RATE_FALLBACK": 512,
-        "SPOT_MISMATCH": 1024,
+        "SPOT_MISMATCH": 1024, "OFF_GRID_STRIKE": 2048,
     }
 
 

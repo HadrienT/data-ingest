@@ -490,6 +490,7 @@ flagged `expiry_rejected`) when:
 | 256 | `short_maturity` | under 7 days |
 | 512 | `rate_fallback` | DF from FRED, not from the session's European parity |
 | 1024 | `spot_mismatch` | history only: the chain is of another moment than the stored close (#113, see `options-chain-history-iv`) |
+| 2048 | `off_grid_strike` | no listed contract can have this strike: the row is corrupt (see "Impossible strikes"). Always with 64: no implied vol is computed |
 
 A bit never changes meaning; new ones are added. The thresholds are starting
 values, to be fixed by WP 31's literature review (lot L0).
@@ -510,7 +511,37 @@ WHERE flags & 247 = 0
 
 `stale` (8) is never set in the history; in the snapshot it is for the
 consumer to weigh. With `rate_fallback`, DF is FRED's; with `spot_mismatch`,
-the stored close is not the chain's underlying (below).
+the stored close is not the chain's underlying (below). `off_grid_strike` needs
+no bit of its own in the filter: its quotes carry `iv_failed`.
+
+**Impossible strikes (#124).** On 2024-07-09, 4,088 ^SPX rows of the history
+have strikes such as 180.80 or 1,265,091.25, and 20 rows of 2023-08-16 have
+strikes that are not multiples of 5. Computed like the others, 2,717 of the
+first passed the filter above. The rule (`data_ingest/options/strikes.py`):
+
+| Options | A strike is a multiple of |
+|---|---|
+| roots `SPX`, `SPXW`, `SPXO`, `SPX/SPXW` | 5 |
+| root `XSP` | 0.50 |
+| every option, ETFs and stocks included | 0.001, and under 100,000: what an OSI symbol can write |
+
+A row that breaks it stays in the raw chain, as the source gave it: the loaders
+of `options.chain_history` log it and `scripts/check_chain_history.py` counts
+it. In `chain_iv` and `chain_history_iv` its quote is flagged 2048 and 64, with
+no European price and no vol, and no parity fit reads it, so the other numbers
+of the session are those of the chain without it. An index expiry left with
+under 5 pairs is rejected (`too_few_pairs`) and, as always then, has no quote
+rows at all.
+
+- **ETFs and stocks have no tighter rule**: a split or a special dividend moves
+  the strikes of real contracts off the listing grid.
+  `scripts/check_strike_grid.py` counts theirs that are not multiples of 0.50.
+- **A corrupt strike that falls on the grid is not seen.** A session with many
+  strikes off it is to be reloaded, not only filtered.
+- **Sessions computed before the rule keep their rows** until they are
+  computed again. `scripts/check_strike_grid.py` (read only) lists them for
+  every ticker of the four option tables, with the rows that still pass the
+  filter; `--files` says whether the vendor's file has them too.
 
 **Parity outliers (#114, version 7).** A European pair is one when its
 residual from the fitted line, |C − P − DF (F − K)|, exceeds
@@ -954,8 +985,8 @@ one method across sources.
   file is read again. To force a reload, delete the loader's registry rows:
   `DELETE FROM options.chain_history_loads WHERE source = 'optionsdx'`.
 - **Acceptance checks** (#50, #51): `scripts/check_chain_history.py` counts,
-  per source and ticker, the sessions missing, the crossed quotes, the
-  monthly expiries quoted under both SPX and SPXW, and the days whose
+  per source and ticker, the sessions missing, the crossed quotes, the strikes
+  off the listed grid, the monthly expiries quoted under both SPX and SPXW, and the days whose
   put-call parity is violated beyond the spread
   (`data_ingest/options/history_checks.py`), on the files or, with `--db`,
   on the stored rows. On the American ETF options, parity is fitted on the

@@ -315,10 +315,10 @@ def test_american_parity_leaves_out_the_puts_in_the_money():
 
 def test_summarize_lists_missing_sessions_and_violating_days():
     stats = pd.DataFrame([
-        {"source": "s", "ticker": "^SPX", "date": date(2026, 4, 13), "rows": 10, "crossed": 0, "two_sided": 10,
+        {"source": "s", "ticker": "^SPX", "date": date(2026, 4, 13), "rows": 10, "crossed": 0, "two_sided": 10, "off_grid": 0,
          "parity_expiries": 1, "parity_ratio": 2.0, "parity_pairs": 5, "parity_bound_violations": 1,
          "monthly_expiry": date(2026, 4, 17), "monthly_roots": "SPXW"},
-        {"source": "s", "ticker": "^SPX", "date": date(2026, 4, 15), "rows": 10, "crossed": 1, "two_sided": 10,
+        {"source": "s", "ticker": "^SPX", "date": date(2026, 4, 15), "rows": 10, "crossed": 1, "two_sided": 10, "off_grid": 7,
          "parity_expiries": 1, "parity_ratio": 0.5, "parity_pairs": 5, "parity_bound_violations": 0,
          "monthly_expiry": date(2026, 4, 17), "monthly_roots": "SPX,SPXW"},
     ])
@@ -326,7 +326,7 @@ def test_summarize_lists_missing_sessions_and_violating_days():
     assert summary.missing == [date(2026, 4, 14)]
     assert (summary.parity_days, summary.parity_violating_days) == (2, 1)
     assert (summary.monthly_expiries, summary.monthly_both_roots) == (1, 1)
-    assert summary.crossed == 1
+    assert summary.crossed == 1 and summary.off_grid == {date(2026, 4, 15): 7}
 
 
 def test_sessions_helper():
