@@ -5,18 +5,17 @@ Two origins, both stated per row in `origin`:
 
 - **Options**, from the stored chains (`options.chain_snapshot`): every
   (root, expiry, right, strike) of a known trading class (`_derivatives.py`:
-  SPX, SPXW, XSP and the equity roots of options-chain-snapshot) gets a row
+  SPX, SPXW, SPXO, XSP and the equity roots of options-chain-snapshot) gets a row
   the first time a snapshot shows it. `valid_from` is that snapshot's day:
   the day the contract is known to be listed, not the day it was. A strike
   listed during a session is in the table only after the evening's snapshot.
-  A root that is not a known class (an adjusted root such as AAPL1, a root
-  such as SPXO) is left out and counted in the log: its terms are not known.
+  A root that is not a known class (an adjusted root such as AAPL1) is left out and counted in the log: its terms are not known.
 - **Futures**, from the quarterly listing rule (`_derivatives.py`), for
   every product from its `valid_from` to a little over a year ahead.
 
 **Terms** are the product's (multiplier, tick, exercise style, settlement
 type and time, deliverable), plus what is the contract's own: the expiry, the
-last trading day (the session before the expiry for the AM-settled SPX root,
+last trading day (the session before the expiry for the AM-settled SPX and SPXO roots,
 whose trading stops the evening before its Special Opening Quotation; the
 expiry for every other), the strike, the right and the OSI symbol. `valid_to`
 is the expiry: the contract does not exist after it.
@@ -72,7 +71,10 @@ on its effective date, so during that session, before this source runs in
 the evening, the old strikes still read as listed.
 
 Runs after options-chain-snapshot and equity-splits. A routine run reads the snapshots of its
-lookback; `--full` reads every stored one, which the first run should do.
+lookback; `--full` reads every stored one, which the first run should do. A
+class with no contract stored yet (SPXO when its terms were added, #130) is read
+from its first snapshot by any run: `valid_from` is never edited, so a routine
+run would otherwise date its contracts from the window's start for good.
 """
 
 from __future__ import annotations
@@ -299,7 +301,7 @@ class DerivativeContracts(Source):
                 # A split learnt late: its new contracts are read from its
                 # effective date, not from the window's start.
                 start = min(start, closed_from)
-            seen = self._seen_in_chains(conn, start, splits)
+            seen = self._seen_in_chains(conn, start, splits, self._classes_without_contracts(conn))
             options, unknown = option_rows(seen)
             if unknown:
                 logger.info("%s: %d chain contracts of an unknown root left out", self.name, unknown)
@@ -343,10 +345,20 @@ class DerivativeContracts(Source):
                 closed_from = min(closed_from or split.effective, split.effective)
         return closed_from
 
+    def _classes_without_contracts(self, conn: psycopg.Connection) -> List[str]:
+        """The option classes with no contract stored: their terms were just
+        added, or no chain showed them yet."""
+        classes = {p.trading_class for p in PRODUCTS.values() if p.sec_type == "OPT"}
+        if conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is None:
+            return sorted(classes)
+        stored = conn.execute(sql.SQL("SELECT DISTINCT trading_class FROM {}.{} WHERE sec_type = 'OPT'").format(
+            sql.Identifier(self.table.schema), sql.Identifier(self.table.name))).fetchall()
+        return sorted(classes - {r[0] for r in stored})
+
     def _seen_in_chains(self, conn: psycopg.Connection, start: Optional[date],
-                        splits: Sequence[Split] = ()) -> pd.DataFrame:
-        """The contracts of the chains from `start` and the first day each
-        was seen, separately between two splits of its root; `until` is the
+                        splits: Sequence[Split] = (), whole: Sequence[str] = ()) -> pd.DataFrame:
+        """The contracts of the chains from `start`, or of every stored chain
+        for the roots of `whole`, and the first day each was seen, separately between two splits of its root; `until` is the
         split that ends it, None after the last."""
         columns = ["root", "expiry", "option_type", "strike", "until", "first_seen"]
         if conn.execute("SELECT to_regclass(%s)", (".".join(self.chain),)).fetchone()[0] is None:
@@ -356,7 +368,7 @@ class DerivativeContracts(Source):
         for split in splits:
             ended.append((split.root, previous.get(split.root, date.min), split.effective))
             previous[split.root] = split.effective
-        where = sql.SQL("WHERE c.date >= %s") if start else sql.SQL("")
+        where = sql.SQL("WHERE c.date >= %s OR c.root = ANY(%s)") if start else sql.SQL("")
         query = sql.SQL(
             "SELECT c.root, c.expiry, c.option_type, c.strike, p.until, MIN(c.date) FROM {}.{} c "
             "LEFT JOIN unnest(%s::text[], %s::date[], %s::date[]) AS p(root, since, until) "
@@ -364,7 +376,7 @@ class DerivativeContracts(Source):
             "GROUP BY c.root, c.expiry, c.option_type, c.strike, p.until"
         ).format(sql.Identifier(self.chain[0]), sql.Identifier(self.chain[1]), where)
         params = [list(column) for column in zip(*ended)] if ended else [[], [], []]
-        return pd.DataFrame(conn.execute(query, (*params, *((start,) if start else ()))).fetchall(), columns=columns)
+        return pd.DataFrame(conn.execute(query, (*params, *((start, list(whole)) if start else ()))).fetchall(), columns=columns)
 
     def _stored_versions(self, conn: psycopg.Connection, start: Optional[date]) -> Dict[str, List[Tuple[date, date]]]:
         """The stored versions (valid_from, valid_to) per key that the frame

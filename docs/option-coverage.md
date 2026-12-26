@@ -40,7 +40,7 @@ SPY's close for SPY.
 
 **SPXO**
 - 2 expiries, about 60 quotes each.
-- Not a standard Cboe root as far as this measurement goes. It is stored like the others and left out of the IV computation until its settlement is known.
+- Cboe's AM-settled weeklies, listed since 9 November 2026 ([notice](https://www.cboe.com/notices/content/?id=62365)): settled as SPX, on the opening prices of the expiry. In the IV computation since method version 9 (#130).
 
 **XSP**
 - Strikes:

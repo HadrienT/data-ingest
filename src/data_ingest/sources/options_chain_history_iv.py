@@ -389,7 +389,7 @@ def load_inputs(conn: psycopg.Connection, source: str, day: date,
     inputs.closes = {**iv._closes(conn, underlyings, session), **raw_closes(conn, american_tickers, session)}
     inputs.dividends = iv._dividend_history(conn, american_tickers, session)
     inputs.yields = iv._yields(conn, american_tickers, day)
-    inputs.fred = iv._fred(conn, day)
+    inputs.fred = iv._fred(conn, session)
     if not present & set(iv.EUROPEAN_UNDERLYING):
         curve_input = None
         for other in CURVE_SOURCES:

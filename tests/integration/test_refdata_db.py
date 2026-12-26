@@ -16,7 +16,7 @@ from data_ingest.core.database import Database
 from data_ingest.core.runner import run_source
 from data_ingest.core.source import Source, Window
 from data_ingest.core.spec import Column, Dataset, TableSpec
-from data_ingest.sources import dataset_coverage
+from data_ingest.sources import dataset_coverage, derivative_contracts
 from data_ingest.sources.derivative_contracts import DerivativeContracts
 from data_ingest.sources.derivative_products import DerivativeProducts
 from data_ingest.sources.exchange_calendars import ExchangeCalendars
@@ -129,6 +129,35 @@ def test_contracts_are_inserted_once_and_never_overlap(db):
             f"deliverable, origin) SELECT contract_key, '2026-12-05', expiry, sec_type, symbol, trading_class, "
             f"exchange, currency, multiplier, tick_size, expiry, last_trading_day, timezone, settlement_type, "
             f"deliverable, 'test' FROM {REF}.contracts WHERE contract_key = %s AND valid_from = '2026-12-10'", (key,))
+
+
+def test_a_class_added_later_is_dated_from_its_first_snapshot(db, monkeypatch):
+    """#130: SPXO's contracts were in the chains for a month before its terms
+    were known here. A routine run dates them from then, expired ones too, and
+    reads the other classes over its window only."""
+    first, later, now = (datetime.date(2026, 11, 27), datetime.date(2026, 12, 8), datetime.date(2026, 12, 9))
+    chain = _Chain()
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    old = _chain_rows(first, "SPXO", (7000.0,)).assign(expiry=datetime.date(2026, 12, 2))
+    spxo = _chain_rows(first, "SPXO", (6000.0,)).assign(expiry=datetime.date(2027, 1, 20))
+    db.write(chain.table, pd.concat([old, spxo, _chain_rows(first, "SPXW", (6000.0, 6100.0))]), chain.write_mode)
+    db.write(chain.table, pd.concat([spxo.assign(date=later), _chain_rows(later, "SPXW", (6000.0,))]), chain.write_mode)
+
+    with monkeypatch.context() as before:
+        before.delitem(derivative_contracts.PRODUCTS, "SPXO")
+        run_source(db, _Contracts(), Window.everything())
+    with db.connect() as conn:
+        conn.execute(f"DELETE FROM {REF}.contracts WHERE contract_key LIKE '%%SPXW%%:6100'")
+    run_source(db, _Contracts(), Window(start=later, end=now))
+    with db.connect() as conn:
+        rows = conn.execute(f"SELECT DISTINCT trading_class, expiry, valid_from, settlement_time, last_trading_day "
+                            f"FROM {REF}.contracts WHERE sec_type = 'OPT' ORDER BY 1, 2").fetchall()
+        assert conn.execute(f"SELECT count(*) FROM {REF}.contracts WHERE contract_key LIKE '%%:6100'").fetchone()[0] == 0
+    assert rows == [
+        ("SPXO", datetime.date(2026, 12, 2), first, "am", datetime.date(2026, 12, 1)),
+        ("SPXO", datetime.date(2027, 1, 20), first, "am", datetime.date(2027, 1, 19)),
+        ("SPXW", datetime.date(2026, 12, 18), first, "pm", datetime.date(2026, 12, 18)),
+    ]
 
 
 def test_an_overlapping_contract_fails_the_run(db):

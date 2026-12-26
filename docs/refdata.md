@@ -37,7 +37,7 @@ has CME closed that day, where it traded an abbreviated session.
 for options, the tick above a price (`tick_threshold`, `tick_above`),
 exercise style, settlement type and time (`am`: the Special Opening
 Quotation of the expiry day; `pm`: the official close), the exchange's time
-zone, the deliverable. ES, MES, NQ, MNQ, RTY, M2K futures; SPX, SPXW, XSP
+zone, the deliverable. ES, MES, NQ, MNQ, RTY, M2K futures; SPX, SPXW, SPXO, XSP
 options; the equity and ETF options of `options-chain-snapshot`. The values
 and where they come from are in `src/data_ingest/sources/_derivatives.py`;
 they are tested against the exchanges' specifications.
@@ -46,13 +46,13 @@ they are tested against the exchanges' specifications.
 own `Contract.key` (`FUT:CME:MES:USD:20270319`,
 `OPT:CBOE:SPXW:USD:20261218:C:6000`, `OPT:SMART:AAPL:USD:20270115:P:252.5`),
 with the product's terms, the expiry, the last trading day (the session
-before the expiry for the AM-settled SPX root), right, strike, the OSI symbol
+before the expiry for the AM-settled SPX and SPXO roots), right, strike, the OSI symbol
 (`SPXW  261218C06000000`, IBKR's `localSymbol`) and `origin`:
 
 - `chain`: an option seen in a stored chain, `valid_from` the first snapshot
   that showed it. A strike listed during a session appears after the
-  evening's snapshot. A root whose terms are not known (an adjusted AAPL1,
-  SPXO) is left out.
+  evening's snapshot. A root whose terms are not known (an adjusted AAPL1)
+  is left out; once they are, its contracts are read from its first snapshot (SPXO, #130).
 - `listing-rule`: a quarterly future, expiring the third Friday or the NYSE
   session before it; `valid_from` a year before the expiry, not the day CME
   listed it.
