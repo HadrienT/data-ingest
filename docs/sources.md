@@ -468,7 +468,7 @@ first passed the filter above. The rule (`data_ingest/options/strikes.py`):
 
 | Options | A strike is a multiple of |
 |---|---|
-| root `SPX` and those that start with it (`SPXW`, `SPXO`, `SPX/SPXW`) | 5 |
+| roots `SPX`, `SPXW`, `SPXO`, `SPX/SPXW` | 5 |
 | root `XSP` | 0.50 |
 | every option, ETFs and stocks included | 0.001, and under 100,000: what an OSI symbol can write |
 
@@ -476,7 +476,9 @@ A row that breaks it stays in the raw chain, as the source gave it: the loaders
 of `options.chain_history` log it and `scripts/check_chain_history.py` counts
 it. In `chain_iv` and `chain_history_iv` its quote is flagged 2048 and 64, with
 no European price and no vol, and no parity fit reads it, so the other numbers
-of the session are those of the chain without it.
+of the session are those of the chain without it. An index expiry left with
+under 5 pairs is rejected (`too_few_pairs`) and, as always then, has no quote
+rows at all.
 
 - **ETFs and stocks have no tighter rule**: a split or a special dividend moves
   the strikes of real contracts off the listing grid.

@@ -51,7 +51,7 @@ def db():
 def test_the_sql_rule_is_the_python_one(db):
     values = [0.0, -5.0, 0.0005, 0.001, 1.167, 63.63, 180.80, 180.8001, 500.25, 500.5, 501.0, 5001.0, 5002.5, 5005.0,
               99_995.0, 100_000.0, 1_265_091.25, float("nan"), float("inf")]
-    rows = [(root, k) for root in ("SPX", "SPXW", "SPXO", "SPX/SPXW", "XSP", "SPY", "NVDA") for k in values]
+    rows = [(root, k) for root in ("SPX", "SPXW", "SPXO", "SPX/SPXW", "XSP", "SPY", "SPXC", "NVDA") for k in values]
     with db.connect() as conn:
         found = conn.execute(
             psycopg.sql.SQL("SELECT {} FROM unnest(%s::text[], %s::float8[]) WITH ORDINALITY AS t(root, strike, i) "

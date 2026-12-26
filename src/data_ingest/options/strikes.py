@@ -11,8 +11,9 @@ Two rules:
   for the dollars and three for the decimals: a strike is a positive multiple
   of 0.001 under 100,000.
 - **The index options, by root** (`GRIDS`), whose strikes no corporate action
-  ever moves: multiples of 5 for SPX and the roots that start with it (SPXW,
-  SPXO, OptionsDX's ambiguous `SPX/SPXW`), of 0.50 for XSP.
+  ever moves: multiples of 5 for SPX, SPXW, SPXO and OptionsDX's ambiguous
+  `SPX/SPXW`, of 0.50 for XSP. The roots are named, not matched by prefix:
+  SPXC is a stock and SPXL an ETF.
 
 An ETF or a stock has the first rule only. Its listing grid is no bound on its
 strikes: an adjustment (split, special dividend) moves them off it, and the
@@ -36,8 +37,8 @@ from typing import Optional
 
 import numpy as np
 
-#: The grid of an index option root, by prefix.
-GRIDS = {"SPX": 5.0, "XSP": 0.5}
+#: The grid of each index option root.
+GRIDS = {"SPX": 5.0, "SPXW": 5.0, "SPXO": 5.0, "SPX/SPXW": 5.0, "XSP": 0.5}
 #: OSI symbology: the decimals of a strike, and the first one it cannot write.
 OSI_GRID = 0.001
 OSI_LIMIT = 100_000.0
@@ -47,7 +48,7 @@ TOLERANCE = 1e-6
 
 def grid(root: str) -> Optional[float]:
     """The grid of `root`'s strikes, None where only the OSI rule applies."""
-    return next((step for prefix, step in GRIDS.items() if root.startswith(prefix)), None)
+    return GRIDS.get(root)
 
 
 def off_grid(root: str, strike) -> np.ndarray:

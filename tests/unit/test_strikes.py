@@ -25,6 +25,7 @@ RECOMMENDED = 247
     ("XSP", [500.0, 501.0, 502.5], [500.25, 180.80]),
     # No grid but the OSI symbol's: an adjusted strike is a real contract's.
     ("SPY", [500.0, 500.5, 63.63], [180.8001, 1_265_091.25, 100_000.0]),
+    ("SPXC", [151.0, 212.5], [100_000.0]),  # a stock, not an index option
     ("NVDA", [114.29, 1.167], [0.0005]),
 ])
 def test_the_grid_of_each_root(root, listed, corrupt):
@@ -113,12 +114,13 @@ def test_an_etf_s_impossible_strike_is_flagged_too():
     chain = chain[chain["root"] != "SPXO"]
     spy = chain[chain["root"] == "SPY"]
     extra = spy[(spy["strike"] - SPY_SPOT).abs() < 20].head(2).assign(strike=1_265_091.25)
-    expected, _ = iv.compute(day_inputs(chain))
-    rows, _ = iv.compute(day_inputs(pd.concat([chain, extra], ignore_index=True)))
+    expected, expected_day = iv.compute(day_inputs(chain))
+    rows, day = iv.compute(day_inputs(pd.concat([chain, extra], ignore_index=True)))
     corrupt = rows["strike"] == 1_265_091.25
     assert corrupt.any() and (rows.loc[corrupt, "flags"] & int(Flag.OFF_GRID_STRIKE | Flag.IV_FAILED)
                               == int(Flag.OFF_GRID_STRIKE | Flag.IV_FAILED)).all()
     pd.testing.assert_frame_equal(rows[~corrupt].reset_index(drop=True), expected)
+    pd.testing.assert_frame_equal(day.expiries.drop(columns="n_quotes"), expected_day.expiries.drop(columns="n_quotes"))
 
 
 # ------------------------------------------------------- the stored chains

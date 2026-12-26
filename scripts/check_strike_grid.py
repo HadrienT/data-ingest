@@ -62,8 +62,8 @@ COLUMNS = ["source", "ticker", "date", "rows", "off", "low", "high", "off_step",
 
 def _step() -> sql.Composable:
     """`strikes.grid(root)` in SQL."""
-    cases = [sql.SQL("WHEN starts_with(root, {}) THEN {}").format(sql.Literal(prefix), sql.Literal(step))
-             for prefix, step in strikes.GRIDS.items()]
+    cases = [sql.SQL("WHEN root = {} THEN {}").format(sql.Literal(root), sql.Literal(step))
+             for root, step in strikes.GRIDS.items()]
     return sql.SQL("CASE {} ELSE {} END").format(sql.SQL(" ").join(cases), sql.Literal(strikes.OSI_GRID))
 
 
