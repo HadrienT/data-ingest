@@ -32,7 +32,7 @@ one source among 44.
 | Index futures | Daily settlement per contract of the E-mini and Micro S&P 500, Nasdaq-100, Russell 2000; final settlement values of index futures and options | Yahoo Finance, Cboe |
 | FX and commodities | ECB reference rates since 1999, USD pairs, commodity prices | ECB, FRED, Yahoo Finance |
 | Fundamentals | About 80 XBRL concepts from every 10-K and 10-Q, filing index; named items (book equity, revenue, gross profit, debt...) read at their filing date, and their S&P 500 coverage per year | SEC EDGAR |
-| Credit | One-year default rates per rating category | ESMA CEREP |
+| Credit | One-year default rates per rating category; single-name CDS trades (not scheduled yet) | ESMA CEREP, DTCC public dissemination |
 | Factors | Fama-French three and five factors, momentum; q5 factors of Hou, Xue and Zhang; Betting Against Beta and time-series momentum rebuilt from their papers | Kenneth French data library, global-q.org; computed here |
 | Crypto | Daily bars of BTC/USD and ETH/USD since 2011 and 2017 | Bitstamp |
 | Microstructure | Catalogue of captured order book files, one-minute bars, daily quoted and effective spreads | This repository's capture |
