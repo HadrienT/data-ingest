@@ -23,6 +23,8 @@ consumer needs to know about each one.
 | `dtcc-swaptions` | `rates.dtcc_swaptions` | upsert | `30 5 * * *` |
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
 | `dtcc-fx-options` | `fx.dtcc_options` | upsert | `40 5 * * *` |
+| `treasury-prices` | `rates.treasury_prices` | upsert | manual |
+| `treasury-auctions` | `rates.treasury_auctions` | upsert | manual |
 | `rating-default-rates` | `credit.rating_default_rates` | upsert | `0 7 2 * *` |
 | `equity-raw-prices` | `prices.raw_daily` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `equity-dividends` | `prices.dividends` | upsert | `0 22 * * 1-5`, batch `us-daily` |
@@ -53,8 +55,11 @@ consumer needs to know about each one.
 | `options-chain-history-iv` | `options.chain_history_iv` | snapshot | manual |
 
 A **manual** source (`schedule = None`) has no Airflow DAG: it is run by hand
-with `ingest run <source>`, from the host, because it reads files the Airflow
-containers do not mount. The `chain-history-*` loaders are the three so far.
+with `ingest run <source>`. The `chain-history-*` loaders are, because they read
+files on the host that the Airflow containers do not mount;
+`options-chain-history-iv` is, because it takes hours; the two `treasury-*`
+sources are, because reading their site every day has not been decided
+([below](#treasury-prices-and-auctions)).
 
 The four `refdata` sources, the reference data quant-trading reads (calendars,
 contracts, dataset coverage), are described in [refdata.md](refdata.md).
@@ -209,6 +214,42 @@ SELECT md5(string_agg(
          '|' ORDER BY expiry, root COLLATE "C", option_type COLLATE "C", strike))
 FROM options.chain_snapshot
 WHERE ticker = 'SPY' AND date = '2026-11-18';
+```
+
+### Treasury prices and auctions
+
+`treasury-prices` stores the reference price of every US Treasury security on
+each day since 30 May 2008; `treasury-auctions` stores what each one is and
+when it was sold. What a consumer must know is in the two modules'
+docstrings. In short:
+
+- Prices are per 100 of face value, without accrued interest. `end_of_day` is
+  for settlement the next business day, `buy` and `sell` for the same day.
+  They are the prices the Treasury uses for its federal accounts, not trades.
+- `end_of_day` of the last day is NULL until the site has it, on a later day.
+- From May to the end of August 2008, `security_type`, `coupon` and
+  `maturity` are NULL: join `rates.treasury_auctions` on `cusip`.
+- `coupon` and `high_yield` are in percent a year.
+- The latest security of a maturity is found with `term`, not only
+  `original_term`: an old 5-Year can be sold again as the new 2-Year.
+
+**Not scheduled: to decide.** The prices are a page of TreasuryDirect with a
+CSV button, not a documented service. The site's
+[terms](https://www.treasurydirect.gov/legal-information/terms) allow its
+material to be downloaded for personal, non-commercial use, and say nothing of
+programs. Its `robots.txt` closes the whole site to crawlers other than its own
+search engine's. The auctions come from its
+[API](https://www.treasurydirect.gov/legal-information/developers/web-api-terms),
+which is made for programs. So both run by hand, two seconds between requests.
+Reading one page every evening means giving `treasury-prices` a `schedule`,
+once someone has decided that this use is fine.
+
+```bash
+# A trial, without the database: Parquet files.
+python scripts/fetch_treasuries.py --out data/treasuries 2026-12-18 2026-12-23
+
+ingest run treasury-auctions                                       # under a minute
+ingest run treasury-prices --since 2026-12-01 --until 2026-12-23   # about 4.5 s a day
 ```
 
 ### `options-chain-iv`
