@@ -60,6 +60,7 @@ from psycopg import sql
 
 from ..core.source import Source, Window
 from ..core.spec import Column, Dataset, TableSpec, WriteMode
+from ..options import strikes
 
 logger = logging.getLogger("data_ingest.chain_history")
 
@@ -138,7 +139,9 @@ class Unit:
 def finish(frame: pd.DataFrame, source: str, origin: str) -> pd.DataFrame:
     """A loader's rows in the table's shape: the source set, the rows of a
     day that is not an NYSE session dropped (logged), and a duplicate key
-    refused, since it would mean two quotes for one contract."""
+    refused, since it would mean two quotes for one contract. A strike off
+    the listed grid (options/strikes.py, #124) is stored as the source gives
+    it and logged: `options-chain-history-iv` flags its quotes."""
     if frame.empty:
         return pd.DataFrame(columns=TABLE.column_names)
     frame = frame.copy()
@@ -157,6 +160,11 @@ def finish(frame: pd.DataFrame, source: str, origin: str) -> pd.DataFrame:
     if duplicated.any():
         sample = frame.loc[duplicated, key].head(3).to_dict("records")
         raise ValueError(f"{source} {origin}: {int(duplicated.sum())} rows share a key, e.g. {sample}")
+    off_grid = strikes.off_grid_rows(frame)
+    if off_grid.any():
+        counts = frame[off_grid].groupby(["date", "root"]).size()
+        logger.warning("%s %s: %d rows with a strike off the listed grid, stored as given (%s)", source, origin,
+                       int(off_grid.sum()), ", ".join(f"{d} {root}: {n}" for (d, root), n in counts.items()))
     return frame[TABLE.column_names].reset_index(drop=True)
 
 

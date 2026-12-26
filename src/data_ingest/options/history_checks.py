@@ -7,6 +7,8 @@ say how much of it holds.
 - **Sessions**: each (source, ticker) has a day per NYSE session from its
   first to its last day, or the session is listed as missing.
 - **Crossed quotes**: rows with bid > ask, both quoted (ask > 0).
+- **Strikes off the grid**: rows whose strike no listed contract can have
+  (`options/strikes.py`, #124).
 - **SPX and SPXW**: on every standard monthly expiry (the third Friday, the
   session before when that Friday is a holiday), the ^SPX chain of the
   week before it has the expiry under both roots, SPX (AM-settled) and
@@ -42,7 +44,7 @@ import numpy as np
 import pandas as pd
 import pandas_market_calendars as market_calendars
 
-from . import parity
+from . import parity, strikes
 
 #: Expiries fitted, in calendar days from the quote date.
 PARITY_MAX_DAYS = 60
@@ -70,6 +72,7 @@ def day_stats(frame: pd.DataFrame) -> List[dict]:
             "source": source, "ticker": ticker, "date": day, "rows": len(rows),
             "crossed": int(((bid > ask) & (ask > 0)).sum()),
             "two_sided": int(((bid > 0) & (ask > 0)).sum()),
+            "off_grid": int(strikes.off_grid_rows(rows).sum()),
         }
         stat.update(_parity(rows, day, ticker in EUROPEAN))
         stat.update(_monthly_roots(rows, day))
@@ -156,6 +159,8 @@ class Summary:
     monthly_expiries: int
     monthly_both_roots: int
     monthly_roots_seen: Dict[str, int]
+    #: The sessions with strikes off the listed grid, and how many rows each.
+    off_grid: Dict[date, int]
 
 
 def summarize(stats: pd.DataFrame, sessions: Iterable[date]) -> List[Summary]:
@@ -186,6 +191,7 @@ def summarize(stats: pd.DataFrame, sessions: Iterable[date]) -> List[Summary]:
             monthly_expiries=len(per_expiry),
             monthly_both_roots=sum(1 for r in per_expiry.values() if {"SPX", "SPXW"} <= r),
             monthly_roots_seen=seen,
+            off_grid={r.date: int(r.off_grid) for r in group[group["off_grid"] > 0].itertuples()},
         ))
     return out
 

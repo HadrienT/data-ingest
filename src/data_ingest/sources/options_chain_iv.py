@@ -61,7 +61,10 @@ ex-date is on or before the expiry.
 The parity branch (^SPX, ^XSP) and the continuous-yield fallback write none.
 
 Flags, never silent drops: a quote that fails a check is stored with a bit
-set in `flags` (see `Flag`) and its consumer decides. An expiry whose forward
+set in `flags` (see `Flag`) and its consumer decides. A strike that no listed
+contract can have (`options/strikes.py`, #124) is a corrupt row: it enters no
+parity fit and gets no implied vol, so `off_grid_strike` always comes with
+`iv_failed`, which the consumers' filters already exclude. An expiry whose forward
 cannot be computed at all has no quote rows; `chain_iv_expiries` says why.
 
 A ticker whose raw chain is not empty but keeps no quote at all is
@@ -122,7 +125,7 @@ from psycopg import sql
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
-from ..options import american, black, parity, rates
+from ..options import american, black, parity, rates, strikes
 from .options_chain import REGISTRY_TABLE as SNAPSHOT_REGISTRY
 
 logger = logging.getLogger("data_ingest.options_chain_iv")
@@ -272,6 +275,7 @@ class Flag(enum.IntFlag):
     SHORT_MATURITY = 256   # under SHORT_MATURITY
     RATE_FALLBACK = 512    # DF from the FRED fallback, not from the session's European parity
     SPOT_MISMATCH = 1024   # history only: the chain is of another moment than the stored close (#113)
+    OFF_GRID_STRIKE = 2048  # no listed contract has this strike (options/strikes.py): the row is corrupt (#124)
 
 
 EXPIRIES_TABLE = "chain_iv_expiries"
@@ -750,11 +754,12 @@ def quote_rows(group: pd.DataFrame, exp: _Expiry, stale: np.ndarray, band: float
     mid, rel_spread = _mid_and_spread(group)
     bid = group["bid"].to_numpy(dtype=float)
     root = group["root"].iloc[0]
+    off_grid = strikes.off_grid(root, strike)
 
     premium = np.zeros_like(mid)
-    price_european = mid.copy()
+    price_european = np.where(off_grid, np.nan, mid)
     if exp.exercise == "american":
-        priced = np.isfinite(mid) & (mid > 0)
+        priced = np.isfinite(mid) & (mid > 0) & ~off_grid
         if priced.any():
             result = american.deamericanize(mid[priced], strike[priced], is_call[priced], exp.carry, exp.ttm)
             premium[priced] = result.early_exercise_premium
@@ -773,6 +778,7 @@ def quote_rows(group: pd.DataFrame, exp: _Expiry, stale: np.ndarray, band: float
     flags |= np.where(np.isin(strike, exp.outlier_strikes), int(Flag.PARITY_OUTLIER), 0)
     flags |= np.where(~np.isfinite(vol), int(Flag.IV_FAILED), 0)
     flags |= np.where(~otm, int(Flag.NOT_OTM), 0)
+    flags |= np.where(off_grid, int(Flag.OFF_GRID_STRIKE), 0)
     if exp.ttm < SHORT_MATURITY:
         flags |= int(Flag.SHORT_MATURITY)
 
@@ -1193,6 +1199,7 @@ def history_curve(chain: pd.DataFrame, valuation: pd.Timestamp, session: date) -
     17:15 New York's report, not of the snapshot's minute: a discount factor is
     a slope in the strike, which the index's level does not enter."""
     nodes = []
+    chain = chain[~strikes.off_grid_rows(chain)]
     for (_, root, expiry), group in chain.groupby(["ticker", "root", "expiry"]):
         ttm = _time_to_settlement(valuation, root, expiry)
         if ttm is None or ttm <= 0:
@@ -1210,6 +1217,12 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         return pd.DataFrame(), _Day(day, pd.DataFrame(columns=[c.name for c in EXPIRY_COLUMNS]))
     chain = chain.reset_index(drop=True)
     stale = pd.Series(np.asarray(inputs.stale, dtype=bool), index=chain.index)
+    # Rows no listed contract can have (#124): stored flagged, but no forward
+    # and no discount is read from them.
+    listed = pd.Series(~strikes.off_grid_rows(chain), index=chain.index)
+    if not listed.all():
+        logger.warning("options-chain-iv %s: strikes off the listed grid, flagged off_grid_strike: %s", day,
+                       chain.loc[~listed].groupby(["ticker", "root"]).size().to_dict())
 
     tickers = sorted(chain["ticker"].unique())
     european = [t for t in tickers if t in EUROPEAN_UNDERLYING]
@@ -1239,7 +1252,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
             continue
         if ttm <= 0:
             continue
-        free = parity.fit(group)
+        free = parity.fit(group[listed[group.index]])
         groups.append((ticker, root, expiry, group, ttm, free))
         node = _curve_node(free, payment_years(session, expiry))
         if node is not None:
@@ -1263,7 +1276,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         underlying, scale = EUROPEAN_UNDERLYING[ticker]
         spot = closes.get(underlying)
         spot = spot * scale if spot is not None else None
-        fitted = parity.fit(group, discount=discount)
+        fitted = parity.fit(group[listed[group.index]], discount=discount)
         base = dict(ttm=ttm, discount=discount, discount_source=curve.source, implied_rate=-np.log(discount) / ttm,
                     discount_ttm=paid, spot=spot, forward_source="parity",
                     free_discount=free.discount if free is not None else None,
@@ -1338,7 +1351,7 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         carry, dividend_dates[ticker] = carry_of(ticker, inputs, spot, rate, expiry, lag)
         forward = carry.forward(ttm)
 
-        outliers, violations = _american_bounds(group, carry, discount, ttm)
+        outliers, violations = _american_bounds(group[listed[group.index]], carry, discount, ttm)
         exp = _Expiry(ttm, forward, discount, "american", "carry", fallback, outliers, carry)
         rows = quote_rows(group, exp, stale[group.index].to_numpy(), band=AMERICAN_PARITY_BAND)
         diag = _american_diagnostics(rows, forward, discount)
