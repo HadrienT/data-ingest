@@ -15,8 +15,9 @@ again later (`reopening`) has several.
   the auction cleared at, a real one for a TIPS, missing for a floating-rate
   note (sold on a margin). `coupon` is missing for a
   floating-rate note.
-- `high_price` is the price at `high_yield`, per 100 and without accrued
-  interest.
+- `high_price` is the price the auction cleared at, per 100 and without accrued
+  interest. A TIPS's is **multiplied by its index ratio**, unlike the prices of
+  `treasury-prices`: the two do not compare.
 - `dated_date` is the auction's own: on a reopening it can be later than the
   security's first.
 
