@@ -27,7 +27,8 @@ the counts):
 - **On a capped row, `upfront` goes with the capped notional**: size is
   published up to 5 million dollars (`notional_capped`), and the upfront is in
   proportion, unlike the premium of `dtcc-swaptions`. So upfront / notional is
-  usable on every row. Checked against the rows that carry a spread as well.
+  usable there too. Checked against the rows that carry a spread as well: true
+  of most, not of all, a few upfronts exceed their notional. Check the range.
 - **`spread` is in the unit `spread_notation` names**: 3 a decimal (0.0065 is
   65 bp), 4 basis points, 1 an amount of money. Some rows say 3 and give basis
   points (60.56) or a price: check the range. The rows of `platform` "GSBS" and
@@ -37,8 +38,10 @@ the counts):
   ISIN, an LEI or a placeholder ("XSSNRREFOBL0": any senior bond), as the
   reporter chose. `red_entity`, the first six characters of the RED code when
   there is one, names the reference entity (3B955H is Goldman Sachs). For the
-  others, `upi` links them: rows with the same `upi` have the same underlier,
-  so one row with a RED code names the rest. Names are free text.
+  others, `upi` links them: rows with the same `upi` normally have the same
+  underlier, so a row with a RED code names the rest. **Only through a `upi`
+  whose coded rows agree**: a few (11 of 1,714) carry several entities, two of
+  them catch-alls for 17 and 32 issuers. Names are free text.
 - **The seniority is at the end of `product`** ("Sr" senior, "Sub" and "Jr"
   subordinated). A product without one ("NA/CDS Corp SN") is mostly a
   financing trade on a loan or a structured bond, with a spread over a floating

@@ -680,23 +680,24 @@ source here of a spread *by issuer*. **It is not scheduled and nothing has
 been loaded**: it runs by hand, until its schedule is set in the source.
 
 - What it gives on banks that issue structured notes, 11 November to 25
-  December 2026, 33 weekdays (`scripts/measure_cds_coverage.py`):
+  December 2026, 33 weekdays, cancelled trades and repeated
+  reports left out (`scripts/measure_cds_coverage.py`):
 
   | Senior CDS | New trades | Days with a trade | Days with a published spread |
   |---|---|---|---|
-  | Bank of America | 100 | 26 | 13 |
-  | Citigroup | 88 | 24 | 12 |
-  | Goldman Sachs | 96 | 25 | 10 |
-  | JPMorgan Chase | 40 | 15 | 9 |
-  | Morgan Stanley | 81 | 21 | 11 |
-  | Wells Fargo | 38 | 16 | 6 |
-  | Barclays PLC | 13 | 9 | 0 |
-  | UBS Group | 24 | 11 | 0 |
+  | Bank of America | 93 | 26 | 13 |
+  | Citigroup | 84 | 24 | 12 |
+  | Goldman Sachs | 94 | 25 | 10 |
+  | JPMorgan Chase | 38 | 15 | 9 |
+  | Morgan Stanley | 78 | 21 | 11 |
+  | Wells Fargo | 33 | 16 | 6 |
+  | Barclays PLC | 11 | 8 | 0 |
+  | UBS Group | 19 | 10 | 0 |
   | HSBC Holdings | 19 | 8 | 0 |
   | BNP Paribas | 35 | 14 | 0 |
   | Société Générale | 18 | 8 | 0 |
-  | Crédit Agricole | 23 | 11 | 0 |
-  | Deutsche Bank | 10 | 9 | 0 |
+  | Crédit Agricole | 22 | 11 | 0 |
+  | Deutsche Bank | 9 | 8 | 0 |
 
 - **A curve needs the upfronts**, not only the published spreads, and so a
   discount curve and a hazard-rate model: rows are raw, the conversion is not

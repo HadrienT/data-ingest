@@ -5,7 +5,8 @@ docs/sources.md. Downloads the files itself; reads and writes no database.
 Prints counts and ratios only, no trade.
 
 1. `banks`: per bank, the new senior trades, the weekdays that have one, and
-   the weekdays that have one with a published spread.
+   the weekdays that have one with a published spread. Trades cancelled in the
+   period are left out, and a trade reported twice counts once.
 2. `upfront`: is the upfront of a capped row in proportion to the capped
    notional? On the rows of the platform that publishes both the spread and
    the upfront, the upfront published over the one a flat hazard rate gives for
@@ -38,12 +39,14 @@ RATE, RECOVERY = 0.037, 0.4
 
 
 def entity_of_upi(rows: pd.DataFrame) -> dict:
-    """upi -> the RED entity most of its rows name."""
+    """upi -> the RED entity its rows name, when nine in ten agree. The others
+    are catch-alls that cover several issuers."""
     seen: dict = {}
     for upi, red in zip(rows["upi"], rows["red_entity"]):
         if red is not None:
             seen.setdefault(upi, Counter())[red] += 1
-    return {upi: names.most_common(1)[0][0] for upi, names in seen.items()}
+    return {upi: names.most_common(1)[0][0] for upi, names in seen.items()
+            if names.most_common(1)[0][1] >= 0.9 * names.total()}
 
 
 def model_upfront(spread: float, coupon: float, traded: date, maturity: date) -> float:
@@ -94,7 +97,10 @@ def main() -> None:
     # A decimal spread in a CDS's range: see the source's docstring.
     new["quoted"] = [s is not None and n == "3" and 0 < s < 0.1 for s, n in zip(new["spread"], new["spread_notation"])]
     new["day"] = [t.date() if t is not None else None for t in new["execution_timestamp"]]
-    senior = new[new["product"].str.endswith(" Sr") & new["day"].isin(weekdays)]
+    cancelled = set(rows[rows["action_type"] == "EROR"]["original_dissemination_id"])
+    senior = new[new["product"].str.endswith(" Sr") & new["day"].isin(weekdays)
+                 & ~new["dissemination_id"].isin(cancelled)]
+    senior = senior.drop_duplicates(["execution_timestamp", "upi", "maturity", "notional", "spread", "upfront"])
     print(f"\n{'senior CDS, ' + str(len(weekdays)) + ' weekdays':<28}{'trades':>8}{'days':>6}{'days with a spread':>20}")
     for red, bank in BANKS.items():
         own = senior[senior["entity"] == red]
