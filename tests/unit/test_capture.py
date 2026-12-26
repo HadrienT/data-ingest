@@ -422,6 +422,25 @@ def test_the_zeros_a_power_cut_left_do_not_restart_the_numbering(tmp_path, zeros
     assert (report["ok"], report["gaps"], report["out_of_order"]) == (True, 1, 0)
 
 
+@pytest.mark.parametrize("blocks", range(1, 26))
+def test_a_record_torn_at_the_edge_of_a_block_goes_with_the_zeros(tmp_path, blocks):
+    # The blocks after these are lost. 25 blocks: every place in a record where the edge can fall.
+    day = date(2026, 10, 11)
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.seq = 34_000_000  # as on a real day: a number cut in two is a smaller one, not 0
+    big = 2 ** 62 + 1
+    writer.write([Event(big, big, 0, big, big, big, EventType.CLEAR, Side.SELL)] * 2100)
+    writer.close()
+    kept = writer.path.read_bytes()[:4096 * blocks]
+    writer.path.write_bytes(kept + b"\x00" * 4096)
+
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.close()
+    whole = (len(kept) - 8) // 50
+    assert (writer.events, writer.seq) == (whole, 34_000_000 + whole)
+    assert writer.path.read_bytes() == kept[:8 + whole * 50]
+
+
 @pytest.mark.parametrize("header", [b"QMEV\x01\x00\x00\x00", b"\x00" * 8])
 def test_a_file_of_zeros_only_starts_again(tmp_path, header):
     day = date(2026, 10, 11)

@@ -520,8 +520,9 @@ def test_a_day_that_ends_during_a_round_of_housekeeping_is_settled_by_the_next(t
     recorder = Recorder(tmp_path, BTCUSD, now=ns("23:59:58"))
 
     def midnight(*args):
-        settle(*args)
+        failed = settle(*args)
         recorder.tick_idle(ns("00:00:03", day=12))
+        return failed
 
     with monkeypatch.context() as patch:
         patch.setattr(service, "settle", midnight)
@@ -532,6 +533,20 @@ def test_a_day_that_ends_during_a_round_of_housekeeping_is_settled_by_the_next(t
     housekeep(tmp_path, recorder, monkeypatch, "00:10:03", day=12)
     assert (sidecar(tmp_path)["seconds_without_data"], sidecar(tmp_path)["closed"]) == (86_400, True)
     assert path_of(tmp_path, 11, ".qmev.xz").exists()
+
+
+def test_a_day_that_could_not_be_settled_is_not_compressed_yet(tmp_path, monkeypatch):
+    # The disk was full when it was settled, and has room again when it would be compressed (#127).
+    stopped(tmp_path, "10:00:00")
+    recorder = Recorder(tmp_path, BTCUSD, now=ns("00:00:03", day=12))
+    with monkeypatch.context() as patch:
+        def full(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+        patch.setattr(DayWriter, "save", full)
+        housekeep(tmp_path, recorder, monkeypatch, "00:00:03", day=12)
+    assert path_of(tmp_path, 11, ".qmev").exists() and not sidecar(tmp_path)["closed"]
+    housekeep(tmp_path, recorder, monkeypatch, "00:10:03", day=12)
+    assert path_of(tmp_path, 11, ".qmev.xz").exists() and sidecar(tmp_path)["closed"]
 
 
 def test_a_pair_taken_up_again_after_a_month_was_not_silent_meanwhile(tmp_path):

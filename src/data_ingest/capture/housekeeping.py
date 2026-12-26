@@ -88,7 +88,7 @@ def _remove(paths: Iterable[Path]) -> bool:
 
 
 def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 0,
-         max_days: int = 0) -> Dict[str, int]:
+         max_days: int = 0, unsettled: Collection[Path] = ()) -> Dict[str, int]:
     """Removes the days more than `max_days` before `today` (the `max_days`
     days before today are kept), compresses the others before today, then
     removes the oldest ones while the directory weighs more than `max_bytes`.
@@ -97,7 +97,9 @@ def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 
 
     `busy` holds the event files a recorder still has open: after a night
     without the feed, the file of the day before is closed by the first
-    message of the morning, not by midnight.
+    message of the morning, not by midnight. `unsettled` holds those whose
+    sidecar could not be completed: compressed, they could not be resumed any
+    more, so they wait. They can be removed.
     """
     done = {"compressed": 0, "removed": 0}
     # Left by a compression that was killed: only this function compresses.
@@ -114,7 +116,7 @@ def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 
 
     for paths in _closed_days(root, today, busy).values():
         for path in paths:
-            if path.name.endswith(EVENTS):
+            if path.name.endswith(EVENTS) and path not in unsettled:
                 try:
                     before = path.stat().st_size
                     packed = compress(path)
