@@ -277,7 +277,7 @@ def test_events_a_power_cut_took_back_are_not_counted_as_known(tmp_path, damage)
 
     station = Station(tmp_path, "03:10:00")
     station.book("03:10:00")
-    # Once more, with those zeros before a Clear.
+    # Once more, after a stop.
     station.stop("03:10:00")
     station = Station(tmp_path, "03:10:05")
     station.book("03:10:06")

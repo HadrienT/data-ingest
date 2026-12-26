@@ -110,7 +110,8 @@ written (about a second for 1.7 GB in the page cache, more from a cold disk);
 the count is NULL until then, and stays so if the file cannot be read. The days
 left open by a stop, and those nobody recorded, are closed the same way by the
 housekeeping: for the former that drops a record cut short at the end of the
-file, as resuming it would. A failure is a warning in the service's log.
+file, and the zeros a power cut can leave there, as resuming it would (#126: a
+sequence number is never 0). A failure is a warning in the service's log.
 
 While the service is down nobody writes the sidecar: the catalogue adds the
 time since then once it is more than a minute old. A day recorded before the
@@ -153,6 +154,13 @@ the directory weighs more, the oldest days go too, until it fits. The day being 
 of a removed day stays, and so do its rows in Postgres: what was computed
 from a file outlives it. A day that is gone cannot be had again, Bitstamp
 does not serve the history of its orders.
+
+Compressing writes a second file beside the first, so it fails on a full disk.
+Each round, every ten minutes, removes the days past the retention first, then
+compresses, then applies the budget, whatever could not be compressed: such a
+day stays a plain file, a warning in the log, and is tried again at the next
+round (#127). A disk that something else fills, with the recordings within
+both limits, is not emptied by the capture.
 
 **Volume**, measured on the 64 full days of 12 October to 14 December 2026
 (`microstructure.capture_files`): BTC/USD's activity doubled over the
