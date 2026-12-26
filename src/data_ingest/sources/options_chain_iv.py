@@ -138,7 +138,8 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 #: Version 8 (#111) counts the discounting from payment to payment: the
 #: European chains', so the curve moves, and the American chains'.
 #: Version 9 reads on FRED only what was published by the close (#131) and
-#: computes SPXO, whose expiries add nodes to the curve (#130).
+#: computes SPXO, whose expiries add nodes to the curve (#130), and leaves the
+#: strikes no listed contract can have out of every fit (#124).
 METHOD_VERSION = 9
 #: The last version that changed a number of an American ticker. Their rows
 #: carry it, so a change of the European chains alone does not send the ETFs'
