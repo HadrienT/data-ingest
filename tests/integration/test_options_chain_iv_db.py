@@ -307,6 +307,27 @@ def test_a_day_on_fred_is_redone_once_its_index_chains_are_stored(db, clean, mon
         assert source.days_to_compute(conn, window) == []
 
 
+def test_the_fallback_curve_reads_only_what_was_published_by_the_close(db, clean, monkeypatch):
+    """#131: on a session, a holiday's snapshot (the session's quotes) and
+    Columbus Day, whatever FRED was loaded with since."""
+    first, days = datetime.date(2026, 10, 1), 60
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA}"')
+        conn.execute(f'CREATE TABLE "{SCHEMA}".fred (series_id TEXT, date DATE, value DOUBLE PRECISION)')
+        for i in range(days):
+            day = first + datetime.timedelta(days=i)
+            if day.weekday() < 5:
+                conn.execute(f'INSERT INTO "{SCHEMA}".fred VALUES (\'SOFR\', %s, 4), (\'DGS1\', %s, 4)', (day, day))
+    monkeypatch.setattr(iv, "FRED_TABLE", f"{SCHEMA}.fred")
+    columbus, thursday = datetime.date(2026, 10, 12), datetime.date(2026, 10, 8)
+    holiday, eve = DAY + datetime.timedelta(days=1), DAY - datetime.timedelta(days=1)
+    for day, dated in ((DAY, eve), (holiday, eve), (columbus, thursday)):
+        _store_snapshot(db, day)
+        with db.connect() as conn:
+            fred = iv.load_inputs(conn, day, SCHEMA).fred
+        assert {series: value[0] for series, value in fred.items()} == {"SOFR": dated, "DGS1": dated}
+
+
 def test_the_day_count_of_the_curve_makes_an_etf_s_day_due_again(db, clean, monkeypatch):
     """#111: the ETFs read the index's curve, so a day of an ETF alone, stored
     by the version before the change (6), is recomputed too, by a routine run."""

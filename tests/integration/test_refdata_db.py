@@ -16,7 +16,7 @@ from data_ingest.core.database import Database
 from data_ingest.core.runner import run_source
 from data_ingest.core.source import Source, Window
 from data_ingest.core.spec import Column, Dataset, TableSpec
-from data_ingest.sources import dataset_coverage
+from data_ingest.sources import dataset_coverage, derivative_contracts
 from data_ingest.sources.derivative_contracts import DerivativeContracts
 from data_ingest.sources.derivative_products import DerivativeProducts
 from data_ingest.sources.exchange_calendars import ExchangeCalendars
@@ -131,6 +131,35 @@ def test_contracts_are_inserted_once_and_never_overlap(db):
             f"deliverable, 'test' FROM {REF}.contracts WHERE contract_key = %s AND valid_from = '2026-12-10'", (key,))
 
 
+def test_a_class_added_later_is_dated_from_its_first_snapshot(db, monkeypatch):
+    """#130: SPXO's contracts were in the chains for a month before its terms
+    were known here. A routine run dates them from then, expired ones too, and
+    reads the other classes over its window only."""
+    first, later, now = (datetime.date(2026, 11, 27), datetime.date(2026, 12, 8), datetime.date(2026, 12, 9))
+    chain = _Chain()
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    old = _chain_rows(first, "SPXO", (7000.0,)).assign(expiry=datetime.date(2026, 12, 2))
+    spxo = _chain_rows(first, "SPXO", (6000.0,)).assign(expiry=datetime.date(2027, 1, 20))
+    db.write(chain.table, pd.concat([old, spxo, _chain_rows(first, "SPXW", (6000.0, 6100.0))]), chain.write_mode)
+    db.write(chain.table, pd.concat([spxo.assign(date=later), _chain_rows(later, "SPXW", (6000.0,))]), chain.write_mode)
+
+    with monkeypatch.context() as before:
+        before.delitem(derivative_contracts.PRODUCTS, "SPXO")
+        run_source(db, _Contracts(), Window.everything())
+    with db.connect() as conn:
+        conn.execute(f"DELETE FROM {REF}.contracts WHERE contract_key LIKE '%%SPXW%%:6100'")
+    run_source(db, _Contracts(), Window(start=later, end=now))
+    with db.connect() as conn:
+        rows = conn.execute(f"SELECT DISTINCT trading_class, expiry, valid_from, settlement_time, last_trading_day "
+                            f"FROM {REF}.contracts WHERE sec_type = 'OPT' ORDER BY 1, 2").fetchall()
+        assert conn.execute(f"SELECT count(*) FROM {REF}.contracts WHERE contract_key LIKE '%%:6100'").fetchone()[0] == 0
+    assert rows == [
+        ("SPXO", datetime.date(2026, 12, 2), first, "am", datetime.date(2026, 12, 1)),
+        ("SPXO", datetime.date(2027, 1, 20), first, "am", datetime.date(2027, 1, 19)),
+        ("SPXW", datetime.date(2026, 12, 18), first, "pm", datetime.date(2026, 12, 18)),
+    ]
+
+
 def test_an_overlapping_contract_fails_the_run(db):
     contracts = _Contracts()
     run_source(db, contracts, Window.everything())
@@ -232,6 +261,21 @@ def test_a_split_that_changes_the_deliverable_closes_and_fails_the_run(db):
     assert _aapl_versions(db) == {(100.0, 3, "2026-12-06"), (70.0, 8, "2027-01-15")}
     # Out of the window, the run passes again: reported when it happens.
     run_source(db, _Contracts(), Window(start=datetime.date(2026, 12, 9), end=datetime.date(2026, 12, 10)))
+
+
+def test_a_class_added_later_has_its_old_splits_checked(db):
+    """#130: read from its first snapshot, a class is checked from there too:
+    a 3-for-2 split before the window changed the deliverable."""
+    chain, now = _Chain(), datetime.date(2026, 12, 9)
+    db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
+    db.write(chain.table, _chain_rows(now, "AAPL", (200.0,)).assign(ticker="AAPL"), chain.write_mode)
+    with db.connect() as conn:
+        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{REF}"')
+        conn.execute(f"CREATE TABLE {REF}.splits (ticker TEXT, date DATE, ratio DOUBLE PRECISION)")
+        conn.execute(f"INSERT INTO {REF}.splits VALUES ('AAPL', '2026-11-10', 1.5)")
+    with pytest.raises(RuntimeError, match="AAPL 2026-11-10"):
+        run_source(db, _Contracts(), Window(start=now, end=now))
+    run_source(db, _Contracts(), Window(start=now, end=now))  # stored: the window's splits only
 
 
 def test_calendar_coverage_is_written_with_the_sessions(db):
