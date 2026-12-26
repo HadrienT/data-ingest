@@ -144,7 +144,9 @@ read at any offset. Once the day is over the service compresses it with xz,
 which makes it about four times smaller; `xz -d` gives back the file
 `quant-microstructure` reads, byte for byte. xz rather than zstd or gzip: it
 is the smallest of the three on these files (4.3 times against 3.8 and 3.1 on
-twenty minutes of BTC/USD) and Python reads it without a dependency.
+twenty minutes of BTC/USD) and Python reads it without a dependency. The plain
+file goes once the copy is on the disk, not only written: a power cut leaves
+one or the other (#137).
 
 **Retention** is two weeks: `CAPTURE_MAX_DAYS` in `.env` (14 by default,
 decided on 2026-12-15, #18; 0 keeps every day). The events and the
