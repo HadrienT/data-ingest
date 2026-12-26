@@ -228,7 +228,8 @@ docstrings. In short:
   They are the prices the Treasury uses for its federal accounts, not trades.
 - `end_of_day` of the last day is NULL until the site has it, on a later day.
 - From May to the end of August 2008, `security_type`, `coupon` and
-  `maturity` are NULL: join `rates.treasury_auctions` on `cusip`.
+  `maturity` are NULL: join `rates.treasury_auctions` on `cusip`. It has no
+  bills: those months' bills have prices and nothing else.
 - `coupon` and `high_yield` are in percent a year.
 - The latest security of a maturity is found with `term`, not only
   `original_term`: an old 5-Year can be sold again as the new 2-Year.
@@ -251,6 +252,10 @@ python scripts/fetch_treasuries.py --out data/treasuries 2026-12-18 2026-12-23
 ingest run treasury-auctions                                       # under a minute
 ingest run treasury-prices --since 2026-12-01 --until 2026-12-23   # about 4.5 s a day
 ```
+
+A backfill that stops is started again with `--since` and the last day in its
+log. The log also warns of each weekday without a file: check that they are
+holidays.
 
 ### `options-chain-iv`
 

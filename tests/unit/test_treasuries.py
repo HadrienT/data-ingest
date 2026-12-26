@@ -8,7 +8,7 @@ import pytest
 
 from data_ingest.cli import schedule_label
 from data_ingest.core.source import Window
-from data_ingest.registry import get_source
+from data_ingest.registry import dag_units, get_source
 from data_ingest.sources import _treasurydirect, treasury_auctions, treasury_prices
 from data_ingest.sources._treasurydirect import FedInvest, parse_auctions, parse_prices
 from data_ingest.sources.treasury_auctions import TreasuryAuctions
@@ -117,8 +117,23 @@ def test_a_week_without_a_file_is_an_error():
 
 
 def test_a_page_instead_of_the_file_is_an_error():
+    site = Site({FRIDAY: "<html>"}, content_type="text/html")
     with pytest.raises(ValueError, match="did not come back as a CSV"):
-        client(Site({FRIDAY: "<html>"}, content_type="text/html")).day(FRIDAY)
+        client(site).day(FRIDAY)
+    assert len(site.asked) == 3
+
+
+def test_an_expired_session_is_opened_again():
+    site, pauses = Site({FRIDAY: CSV}), []
+    answer = site.post
+
+    def expired_once(url, timeout, data):
+        site.post = answer
+        return Answer("<html>", "text/html")
+
+    site.post = expired_once
+    assert client(site, pauses).day(FRIDAY) == CSV
+    assert site.opened == 2 and pauses == [2.0, 10.0, 2.0]
 
 
 def test_the_same_file_for_two_days_is_an_error():
@@ -165,6 +180,7 @@ def test_neither_source_runs_by_itself(name):
     # No schedule and no inputs: no Airflow DAG, and `ingest run --all` leaves it out.
     source = get_source(name)
     assert source.schedule is None and not source.inputs
+    assert name not in {s.name for _, members in dag_units() for s in members}
     assert schedule_label(source) == "manual"
 
 

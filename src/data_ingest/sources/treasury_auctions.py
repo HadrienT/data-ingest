@@ -13,7 +13,7 @@ again later (`reopening`) has several.
   off `original_term` otherwise.
 - `coupon` and `high_yield` are in percent a year. `high_yield` is the yield
   the auction cleared at, a real one for a TIPS, missing for a floating-rate
-  note (sold on a margin) and for some old auctions. `coupon` is missing for a
+  note (sold on a margin). `coupon` is missing for a
   floating-rate note.
 - `dated_date` is the auction's own: on a reopening it can be later than the
   security's first.
@@ -22,8 +22,8 @@ again later (`reopening`) has several.
 the security is new: the next run fills them. For a study at a past date, a
 row is known from its `auction_date` on.
 
-Bills are left out: their prices say all there is to know, and there are
-several a week.
+Bills are left out: there are several a week, and the price files give their
+maturity, except in the first three months (see `treasury-prices`).
 
 **Manual** (`schedule = None`), like `treasury-prices`. A run reads the whole
 history, four requests and about 19 MB, whatever its window.

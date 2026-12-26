@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import time
 from datetime import date, datetime
@@ -29,10 +30,15 @@ from typing import Callable, List, Optional
 
 import requests
 
+logger = logging.getLogger("data_ingest.treasurydirect")
+
 PRICES_URL = "https://www.treasurydirect.gov/GA-FI/FedInvest/"
 AUCTIONS_URL = "https://www.treasurydirect.gov/TA_WS/securities/search"
 #: Between two requests: what robots.txt asks of the site's own crawler.
 PAUSE_S = 2.0
+#: A failed request is made again on a new session (the old one may have
+#: expired), after these pauses; then it is an error.
+RETRY_PAUSES_S = (10.0, 60.0)
 _TIMEOUT_S = 60
 
 _TOKEN = re.compile(r'name="_csrf" value="([^"]+)"')
@@ -57,9 +63,7 @@ class FedInvest:
             raise ValueError("FedInvest: no form token on the page, the site has changed")
         return found[-1]
 
-    def day(self, day: date) -> str:
-        """The CSV of `day`, empty when there is none (a weekend, a holiday,
-        a day to come)."""
+    def _ask(self, day: date) -> requests.Response:
         if self._token is None:
             self._token = self._open()
         self._sleep(PAUSE_S)
@@ -71,6 +75,21 @@ class FedInvest:
         # An expired session or a refused request answers with a web page.
         if "csv" not in response.headers.get("content-type", ""):
             raise ValueError(f"FedInvest: {day} did not come back as a CSV")
+        return response
+
+    def day(self, day: date) -> str:
+        """The CSV of `day`, empty when there is none (a weekend, a holiday,
+        a day to come)."""
+        for pause in RETRY_PAUSES_S:
+            try:
+                response = self._ask(day)
+                break
+            except (requests.RequestException, ValueError) as exc:
+                logger.warning("FedInvest: %s, asking again in %.0f s", exc, pause)
+                self._token = None
+                self._sleep(pause)
+        else:
+            response = self._ask(day)
         text = response.text
         # The file does not say its day. Two days never have the same prices:
         # the same file twice means the form's date was ignored.
