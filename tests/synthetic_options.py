@@ -54,7 +54,7 @@ def spx_chain(noisy_expiry=None):
         noise = 30.0 if expiry == noisy_expiry else 0.3
         frames.append(quotes("^SPX", "SPX", expiry, forward, discount, ttm, strikes, seed=i, noise=noise))
     # A root whose settlement is not known.
-    frames.append(quotes("^SPX", "SPXO", date(2027, 1, 20), SPOT, 0.99, 0.15, np.arange(7000, 7400, 25.0)))
+    frames.append(quotes("^SPX", "SPXZ", date(2027, 1, 20), SPOT, 0.99, 0.15, np.arange(7000, 7400, 25.0)))
     return pd.concat(frames, ignore_index=True)
 
 

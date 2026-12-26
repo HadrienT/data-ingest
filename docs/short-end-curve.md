@@ -231,7 +231,7 @@ to 4.5 (0.5) for T+3 when rates were at 0.4 and 0.1 %, too low for this measure.
 
 ### The recompute
 
-Not launched, and to run once: it covers both decisions. After the deploy, from
+Not launched on 26 December, and to run once: it covers both decisions and version 9 (below). After the deploy, from
 `~/data-ingest`, and with no merge during it: a deploy does not wait for a manual run. Nothing locks a day, and two runs that write the same one
 end in a duplicate key and a rollback: the daily DAG is paused first, and only one of these
 commands runs at a time. The server had 12 to 41 GB free on 23 December: look before
@@ -262,8 +262,8 @@ docker compose run --rm --no-deps ingest run options-chain-history-iv --since 20
 # 4. All three must say 0: rows of an older version, expiries without DF's days, and ETF or
 #    stock expiries without the forward's.
 docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "
-  SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 8)
-       + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 8) AS old_loads,
+  SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 9)
+       + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 9) AS old_loads,
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL)
        + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS no_discount_ttm,
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE exercise = '\''american'\'' AND discount IS NOT NULL AND carry_ttm IS NULL)
@@ -278,13 +278,44 @@ docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_
   2025-12-24 in the history: every ^SPX expiry of that early close is rejected (#129), so
   the ticker is never registered and each run computes that day again. A chain loaded during
   the recompute is listed too: run its year again.
-- **To resume**: the same commands. Without `--full`, a run skips what is at version 8.
+- **To resume**: the same commands. Without `--full`, a run skips what is at version 9.
 - **Duration**: the last runs took 4 h 44 for 21,823 ETF days with 12 workers and 1 h 21 for
   4,370 ^SPX days; the vacuums come on top. Extrapolated, not measured on this version; counting
   the ETFs' days adds no tree and no fit. In all, 7.5 to 8.5 hours with the snapshot.
 - **Disk**: a run deletes and inserts, and the space is reused once vacuumed. The fullest
   year, 2023, is 9.8 M rows, so about 3.5 GB of growth at 0.33 KB a row with the indexes,
   and 1 to 2 GB of WAL. In a single run it would be 28 GB: more than the disk has.
+
+### What version 9 changes (26 December 2026)
+
+Two fixes, on few sessions. Every row still takes the new version number, the ETFs' too,
+since the curve is one: a recompute already made at version 8 is due again as a whole. If it
+was, the sessions below are the only ones whose numbers move, and running the two commands
+with `--since D --until D` on each is enough; the others then stay labelled 8,
+and the first count of step 4 above is not 0.
+
+- **FRED's rates** are those public at the close (#131). Every session on the FRED curve
+  can move, by one day of rates. The issue counted 66 in the history since SOFR exists (36
+  `github-mirror`, 24 `optionsdx`, 6 `thetadata`) and none in the snapshot. The
+  mirror's 2008-2009 sessions, before SOFR, are on FRED too: the Treasury's yields of a day
+  come out after its close, so they move as well, and are not in the 66.
+- **SPXO** (#130): the snapshot's sessions from 2026-11-27 that hold the root (33 expiry rows
+  to 2026-12-22, on the expiries of 2026-12-16, 2027-01-20 and 2027-02-17), every ticker of
+  the day, since the curve can gain a node. The history has no SPXO.
+
+The list, read only:
+
+```sql
+SELECT 'history' AS chain, source, date, 'fred' AS why FROM options.chain_history_iv_loads
+WHERE curve_source = 'fred' AND method_version < 9 GROUP BY source, date
+UNION ALL
+SELECT 'snapshot', NULL, date, 'fred' FROM options.chain_iv_loads
+WHERE curve_source = 'fred' AND method_version < 9 GROUP BY date
+UNION ALL
+SELECT 'snapshot', NULL, date, 'spxo' FROM options.chain_iv_expiries
+WHERE root = 'SPXO' AND rejection_reason = 'unknown_root' GROUP BY date
+ORDER BY 1, 3, 2;
+```
 
 ## In short
 
@@ -344,8 +375,7 @@ wanders 0 and 100 %. DF is the discount factor; its errors are in bp of −ln DF
 **When the payments are made.** The premium "is finalized the next trading day"
 (Options Industry Council, [July 2024](https://www.optionseducation.org/news/understanding-t-1-conversion));
 before 2024 only the quotes date it. The exercise "will result in delivery of cash on
-the business day following expiration" (Cboe's specification of SPXO, a root still
-rejected here, #130); OCC's rulebook says so of cash-settled options according to a
+the business day following expiration" (Cboe's specification of SPXO); OCC's rulebook says so of cash-settled options according to a
 search extract a reviewer saw, its site refusing automated reading. The lag is +2 days from a Monday-to-Thursday session to a Friday expiry (82 bp on the
 Monday 11 days before, 60 on the Thursday 15 days before, at 4.5 %), 0 from Friday to
 Friday, −2 from Friday to a Monday-to-Thursday expiry. On ThetaData the short end is 7
@@ -410,7 +440,7 @@ interval, blocks of 21 sessions), and the sd of its 14-day rate's daily change:
 - **Smoothing may also remove real moves**, since the vendors do share some.
 - **It is more than one constant.** The first node goes from 46, 33 and 18 days to 84,
   67 and 26 (medians *), and 140 of 4,351 sessions are left without a parity curve *:
-  they need today's rule, or they fall back on FRED (#131).
+  they need today's rule, or they fall back on FRED.
 - **The line's gain is mostly smoothing.** It beats the 10 bp rule on ThetaData alone, by 1.6
   (0.5), and is new code whose join with the longer nodes is not designed.
 - **No curve passes the bias test everywhere**, today's included: in 2010-2018 all are
