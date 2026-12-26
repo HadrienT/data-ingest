@@ -52,8 +52,8 @@ DAY = 86_400 * SECOND
 STALE = 60 * SECOND
 
 #: The records of an event file, as numpy reads them (`events.RECORD`).
-_RECORDS = np.dtype([("ts", "<i8"), ("ts_recv", "<i8"), ("seq", "<u8"), ("order_id", "<u8"),
-                     ("price", "<i8"), ("qty", "<i8"), ("type", "u1"), ("side", "u1")])
+RECORDS = np.dtype([("ts", "<i8"), ("ts_recv", "<i8"), ("seq", "<u8"), ("order_id", "<u8"),
+                    ("price", "<i8"), ("qty", "<i8"), ("type", "u1"), ("side", "u1")])
 
 
 def day_start(day: date) -> int:
@@ -88,7 +88,7 @@ class Outage:
         fast enough to go over the whole day when the recording resumes: about
         a second for 1.7 GB in the page cache."""
         for chunk in chunks:
-            records = np.frombuffer(chunk, _RECORDS)
+            records = np.frombuffer(chunk, RECORDS)
             done = 0
             for clear in np.flatnonzero(records["type"] == EventType.CLEAR):
                 # Between two Clears only the latest time matters.

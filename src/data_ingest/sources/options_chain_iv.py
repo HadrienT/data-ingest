@@ -9,7 +9,7 @@ convention, which needs F and DF and no model of the dynamics.
 
 Per day, in this order:
 
-1. **The European chains** (^SPX's SPX and SPXW roots, ^XSP): each
+1. **The European chains** (^SPX's SPX, SPXO and SPXW roots, ^XSP): each
    (root, expiry) gets a free parity fit, C - P = DF F - DF K, robust and
    weighted by the spreads (options/parity.py).
 2. **The day's discount curve**, from the free fits whose slope is reliable
@@ -19,7 +19,8 @@ Per day, in this order:
    index chains of the same session in `options.chain_history` (ThetaData,
    `parity_history`, #93). They are loaded the next morning: until then, and
    without them, the curve falls back to FRED (SOFR, then the Treasury
-   constant-maturity yields), and every quote of the day is flagged
+   constant-maturity yields, the last ones published by the session's close:
+   `published_before`, #131), and every quote of the day is flagged
    `rate_fallback`.
 3. **Every European expiry is refitted with DF from the curve**, so F alone
    comes from its own parity: on a short expiry, the free slope's error on DF
@@ -96,7 +97,8 @@ an error), and the day's curve then comes from that session's index chains in
 Times: `ttm` is in years, ACT/365F, from the close of the NYSE session the
 chain's quotes are from (the snapshot runs after the close; a holiday's
 snapshot holds the previous session's quotes) to the settlement: 09:30 New
-York on the expiry date for the AM-settled SPX root, 16:00 for every other.
+York on the expiry date for the AM-settled SPX and SPXO roots, 16:00 for every
+other.
 
 Runs and backfill: a routine run recomputes the days of its window whose
 snapshot changed since they were computed, that were computed by another
@@ -135,13 +137,15 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 #: Version 7 (#114) changed the parity outliers of the European chains.
 #: Version 8 (#111) counts the discounting from payment to payment: the
 #: European chains', so the curve moves, and the American chains'.
-METHOD_VERSION = 8
+#: Version 9 reads on FRED only what was published by the close (#131) and
+#: computes SPXO, whose expiries add nodes to the curve (#130).
+METHOD_VERSION = 9
 #: The last version that changed a number of an American ticker. Their rows
 #: carry it, so a change of the European chains alone does not send the ETFs'
 #: history, hours of trees, through a recomputation that gives the same rows.
 #: A change that alters an American number sets it to METHOD_VERSION: the
 #: curve is one, so any change of it does. They jumped from 6 to 8 (#111).
-AMERICAN_METHOD_VERSION = 8
+AMERICAN_METHOD_VERSION = 9
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -150,11 +154,15 @@ EUROPEAN_UNDERLYING = {"^SPX": ("^GSPC", 1.0), "^XSP": ("^GSPC", 0.1)}
 #: day without its own (#93): the only one that covers the snapshot's days.
 HISTORY_SOURCE = "thetadata"
 HISTORY_TABLE, HISTORY_LOADS_TABLE = "chain_history", "chain_history_loads"
+#: The current vintage of the FRED series of the fallback curve.
+FRED_TABLE = "macro.fred_series_latest"
 #: Settlement of each root: AM (09:30 New York on the expiry date) or PM
 #: (16:00). An equity's root is its ticker, PM-settled. A European root not
-#: listed here (SPXO, seen on yfinance) is rejected until its settlement is
-#: known.
-SETTLEMENT = {"SPX": "am", "SPXW": "pm", "XSP": "pm"}
+#: listed here is rejected until its settlement is known. SPXO, the AM-settled
+#: weeklies listed since 9 November 2026, "expire at the open of trading on
+#: their expiration date" and settle to SET, as SPX does (Cboe, "Cboe Introduces
+#: A.M.-Settled Weekly Options on the S&P 500 Index", 9 November 2026; #130).
+SETTLEMENT = {"SPX": "am", "SPXO": "am", "SPXW": "pm", "XSP": "pm"}
 
 #: Both sides are kept within this |ln K/F|, for the call/put diagnostic.
 BOTH_SIDES_BAND = 0.02
@@ -915,14 +923,36 @@ def _dividend_history(conn: psycopg.Connection, tickers: List[str], session: dat
     return {t: g.reset_index(drop=True) for t, g in rows.groupby("ticker")}
 
 
-def _fred(conn: psycopg.Connection, day: date) -> Dict[str, Tuple[date, float]]:
-    if not _table_exists(conn, "macro.fred_series_latest"):
+def published_before(session: date) -> date:
+    """The rates of FRED_NODES dated strictly before this day were public at
+    the close of `session` (#131). A series is dated the day the rate is for:
+
+    - SOFR comes out the next business day, about 8:00 New York, and neither
+      on nor for a day SIFMA recommends a full closure (New York Fed,
+      "Additional Information about Reference Rates");
+    - the Treasury publishes its par yields, the DGS series, by 18:00 of
+      their own day, after the close ("Treasury Yield Curve Methodology").
+      FRED copies them from the Fed's H.15, 16:15 the business day after.
+
+    So a value is read from the first business day after its date, for both.
+    That is `session` itself, but on Columbus Day and Veterans Day, when the
+    exchange trades and no SOFR comes out: Friday's is published on Tuesday,
+    and Monday's session reads Thursday's. The Treasury's Friday yields were
+    public by then; one rule for all keeps the curve's points of one date."""
+    return np.busday_offset(np.datetime64(session, "D"), 0, roll="backward", busdaycal=_PAYMENTS).item()
+
+
+def _fred(conn: psycopg.Connection, session: date) -> Dict[str, Tuple[date, float]]:
+    """The last value of each series of the fallback curve that was public at
+    the close of `session`: (date, percent)."""
+    if not _table_exists(conn, FRED_TABLE):
         return {}
     rows = _read(
         conn,
-        "SELECT DISTINCT ON (series_id) series_id, date, value FROM macro.fred_series_latest "
-        "WHERE series_id = ANY(%s) AND date <= %s AND value IS NOT NULL ORDER BY series_id, date DESC",
-        (list(rates.FRED_NODES), day),
+        sql.SQL("SELECT DISTINCT ON (series_id) series_id, date, value FROM {} WHERE series_id = ANY(%s) "
+                "AND date < %s AND value IS NOT NULL ORDER BY series_id, date DESC").format(
+            sql.Identifier(*FRED_TABLE.split("."))),
+        (list(rates.FRED_NODES), published_before(session)),
     )
     return {r.series_id: (r.date, float(r.value)) for r in rows.itertuples()}
 
@@ -1130,7 +1160,7 @@ def load_inputs(conn: psycopg.Connection, day: date, schema: str = "options") ->
     inputs.closes = _closes(conn, american_tickers + underlyings, inputs.session)
     inputs.dividends = _dividend_history(conn, american_tickers, inputs.session)
     inputs.yields = _yields(conn, american_tickers, day)
-    inputs.fred = _fred(conn, day)
+    inputs.fred = _fred(conn, inputs.session)
     inputs.index_history = _index_history(conn, schema, inputs.session)
     return inputs
 

@@ -399,6 +399,60 @@ def test_a_restart_resumes_the_file_of_the_day_after_a_hole(tmp_path):
     assert sidecar["quality"]["gaps"] == 1 and sidecar["quality"]["syncs"] == 2
 
 
+CLEAR = Event(1, 1, 0, 0, 0, 0, EventType.CLEAR, Side.BUY)
+
+
+@pytest.mark.parametrize("zeros", [50, 20, 50 + 20, 70_000 * 50])
+def test_the_zeros_a_power_cut_left_do_not_restart_the_numbering(tmp_path, zeros):
+    # #126, as in the file of 11 December 2026.
+    day = date(2026, 10, 11)
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.write([CLEAR, Event(2, 2, 0, 11, 8340000, 100, EventType.ADD, Side.BUY)])
+    writer.close()
+    with open(writer.path, "ab") as events:
+        events.write(b"\x00" * zeros)
+
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    assert (writer.events, writer.seq, writer.last_ts_recv) == (2, 2, 2)
+    writer.gap()
+    writer.write([Event(3, 3, 0, 0, 0, 0, EventType.CLEAR, Side.BUY)])
+    writer.close()
+    assert [event.seq for event in events_of(writer.path)] == [1, 2, 4]
+    report = verify(writer.path)
+    assert (report["ok"], report["gaps"], report["out_of_order"]) == (True, 1, 0)
+
+
+@pytest.mark.parametrize("blocks", range(1, 26))
+def test_a_record_torn_at_the_edge_of_a_block_goes_with_the_zeros(tmp_path, blocks):
+    # The blocks after these are lost. 25 blocks: every place in a record where the edge can fall.
+    day = date(2026, 10, 11)
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.seq = 34_000_000  # as on a real day: a number cut in two is a smaller one, not 0
+    big = 2 ** 62 + 1
+    writer.write([Event(big, big, 0, big, big, big, EventType.CLEAR, Side.SELL)] * 2100)
+    writer.close()
+    kept = writer.path.read_bytes()[:4096 * blocks]
+    writer.path.write_bytes(kept + b"\x00" * 4096)
+
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.close()
+    whole = (len(kept) - 8) // 50
+    assert (writer.events, writer.seq) == (whole, 34_000_000 + whole)
+    assert writer.path.read_bytes() == kept[:8 + whole * 50]
+
+
+@pytest.mark.parametrize("header", [b"QMEV\x01\x00\x00\x00", b"\x00" * 8])
+def test_a_file_of_zeros_only_starts_again(tmp_path, header):
+    day = date(2026, 10, 11)
+    path = DayWriter(tmp_path, BTCUSD, day).path
+    path.write_bytes(header + b"\x00" * 170)
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.gap()
+    writer.write([CLEAR])
+    writer.close()
+    assert [event.seq for event in events_of(path)] == [1]
+
+
 def test_the_clock_is_measured_on_every_message(tmp_path):
     recorder = recording(tmp_path, Feed())
     quality = recorder.writer.quality
@@ -529,6 +583,85 @@ def test_the_oldest_days_go_when_the_recordings_outgrow_their_budget(tmp_path):
     # However small the budget, the day being recorded stays.
     assert tidy(tmp_path, today, max_bytes=1) == {"compressed": 0, "removed": 1}
     assert events_file(stem_of(writer.path)) == writer.path
+
+
+def recorded_days(root, days):
+    """The event files of these days of October 2026, not compressed yet."""
+    paths = []
+    for day in days:
+        writer = DayWriter(root, BTCUSD, date(2026, 10, day))
+        writer.write([Event(1, 1, 0, 0, 0, 0, EventType.CLEAR, Side.BUY)])
+        writer.close(closed=True)
+        paths.append(writer.path)
+    return paths
+
+
+class FullDisk:
+    """`lzma.open` on a full disk: the file is created, nothing can be written to it."""
+
+    def __init__(self, path, *args, **kwargs):
+        path.touch()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def write(self, data):
+        raise OSError(28, "No space left on device")
+
+
+@pytest.mark.parametrize("limits, left", [
+    ({"max_bytes": 5, "max_days": 14}, []),
+    ({"max_days": 14}, list(range(7, 21))),
+    ({"max_bytes": 5}, []),
+    ({}, list(range(1, 21))),
+])
+def test_a_full_disk_does_not_stop_what_makes_room_on_it(tmp_path, monkeypatch, limits, left):
+    # #127: 19 days compressed, one that cannot be, the disk being full.
+    today = date(2026, 10, 21)
+    recorded_days(tmp_path, range(1, 20))
+    tidy(tmp_path, today)
+    (raw,) = recorded_days(tmp_path, [20])
+    before = raw.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(lzma, "open", FullDisk)
+        assert tidy(tmp_path, today, **limits) == {"compressed": 0, "removed": 20 - len(left)}
+    kept = sorted(path.name for path in tmp_path.rglob("*.qmev*"))
+    # The unfinished copy is gone as well.
+    assert kept == [f"btcusd-2026-10-{day:02d}.qmev" + (".xz" if day < 20 else "") for day in left]
+    if left:
+        assert raw.read_bytes() == before
+        assert tidy(tmp_path, today) == {"compressed": 1, "removed": 0}  # there is room again
+
+
+def test_a_day_that_cannot_be_compressed_does_not_keep_the_others_from_it(tmp_path, monkeypatch):
+    first, second = recorded_days(tmp_path, [9, 10])
+    real = lzma.open
+    monkeypatch.setattr(lzma, "open", lambda path, *args, **kwargs:
+                        (FullDisk if "10-09" in path.name else real)(path, *args, **kwargs))
+    assert tidy(tmp_path, date(2026, 10, 11)) == {"compressed": 1, "removed": 0}
+    assert first.exists() and not second.exists()
+
+
+def test_a_day_is_weighed_against_the_budget_once_compressed(tmp_path):
+    recorded_days(tmp_path, [9])
+    tidy(tmp_path, date(2026, 10, 10))
+    writer = DayWriter(tmp_path, BTCUSD, date(2026, 10, 10))
+    writer.write([Event(1, 1, 0, 0, 0, 0, EventType.CLEAR, Side.BUY)] * 1000)
+    writer.close(closed=True)
+    # The plain file alone is over the budget; compressed, both days fit.
+    assert tidy(tmp_path, date(2026, 10, 11), max_bytes=20_000) == {"compressed": 1, "removed": 0}
+
+
+def test_what_a_killed_compression_left_goes(tmp_path):
+    (path,) = recorded_days(tmp_path, [9])
+    # Of the 8th nothing else is left: no later compression would overwrite it.
+    for day in ("08", "09"):
+        path.with_name(f"btcusd-2026-10-{day}.qmev.xz.tmp").write_bytes(b"cut")
+    tidy(tmp_path, date(2026, 10, 10))
+    assert [found.name for found in tmp_path.rglob("*.qmev*")] == ["btcusd-2026-10-09.qmev.xz"]
 
 
 # ── bars ─────────────────────────────────────────────────────────────────────
@@ -776,7 +909,8 @@ def test_days_older_than_the_retention_go(tmp_path):
         writer.close(closed=True)
     today = date(2026, 10, 12)
     # Two days before today are kept: the 10th and the 11th; the 9th goes.
-    assert tidy(tmp_path, today, max_days=2) == {"compressed": 3, "removed": 1}
+    # It goes without being compressed first.
+    assert tidy(tmp_path, today, max_days=2) == {"compressed": 2, "removed": 1}
     kept = sorted(path.name for path in tmp_path.rglob("*.qmev*"))
     assert kept == ["btcusd-2026-10-10.qmev.xz", "btcusd-2026-10-11.qmev.xz", "btcusd-2026-10-12.qmev"]
     assert (tmp_path / "bitstamp" / "btcusd" / "btcusd-2026-10-09.json").exists()

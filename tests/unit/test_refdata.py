@@ -31,6 +31,7 @@ EXCHANGE_SPECS = {
     "M2K": (D(5), D("0.10"), "CME", None, "cash", "am"),
     "SPX": (D(100), D("0.05"), "CBOE", "european", "cash", "am"),
     "SPXW": (D(100), D("0.05"), "CBOE", "european", "cash", "pm"),
+    "SPXO": (D(100), D("0.05"), "CBOE", "european", "cash", "am"),
     "XSP": (D(100), D("0.01"), "CBOE", "european", "cash", "pm"),
 }
 
@@ -95,6 +96,8 @@ def test_am_settled_options_stop_trading_the_session_before():
     assert last_trading_day(d.PRODUCTS["SPX"], date(2025, 4, 17)) == date(2025, 4, 16)
     assert last_trading_day(d.PRODUCTS["SPX"], date(2026, 12, 18)) == date(2026, 12, 17)
     assert last_trading_day(d.PRODUCTS["SPXW"], date(2026, 12, 18)) == date(2026, 12, 18)
+    # Cboe's notice of the launch: 17 November for the 18 November series.
+    assert last_trading_day(d.PRODUCTS["SPXO"], date(2026, 11, 18)) == date(2026, 11, 17)
     assert last_trading_day(d.PRODUCTS["ES"], date(2026, 12, 18)) == date(2026, 12, 18)
 
 
@@ -103,7 +106,7 @@ def test_option_rows_from_the_chain():
         ("SPXW", date(2026, 12, 18), "call", 6000.0, date(2026, 11, 2)),
         ("AAPL", date(2027, 1, 15), "put", 252.49999999, date(2026, 10, 5)),
         ("AAPL1", date(2027, 1, 15), "put", 250.0, date(2026, 10, 5)),
-        ("SPXO", date(2026, 12, 18), "put", 6000.0, date(2026, 10, 5)),
+        ("SPXZ", date(2026, 12, 18), "put", 6000.0, date(2026, 10, 5)),
     ], columns=["root", "expiry", "option_type", "strike", "first_seen"])
     rows, unknown = option_rows(seen)
     assert unknown == 2

@@ -10,7 +10,10 @@ exchanges' contract specifications, the same quant-trading cross-checks
 
 - CME Group, contract specifications of the E-mini and Micro E-mini S&P 500,
   Nasdaq-100 and Russell 2000 futures;
-- Cboe, SPX, SPX Weeklys (SPXW) and XSP product specifications;
+- Cboe, SPX, SPX Weeklys (SPXW) and XSP product specifications; SPXO's, the
+  AM-settled weeklies, read 2026-12-26 (multiplier 100, European, 0.05 under
+  3.00 and 0.10 above, cash on SET), listed from 9 November 2026 (Cboe's
+  notice "Cboe Options to List S&P 500 AM-Settled Expiring Weekly Options");
 - OCC, "Characteristics and Risks of Standardized Options" for the equity and
   ETF options: American, physical delivery of 100 shares unless adjusted.
 
@@ -136,6 +139,7 @@ PRODUCTS: Dict[str, Product] = {p.trading_class: p for p in (
     _future("M2K", "RUT", "5", "0.10", date(2019, 5, 6)),
     _index_option("SPX", "SPX", "0.05", "3.00", "0.10", "am", date(2010, 1, 1)),
     _index_option("SPXW", "SPX", "0.05", "3.00", "0.10", "pm", date(2010, 1, 1)),
+    _index_option("SPXO", "SPX", "0.05", "3.00", "0.10", "am", date(2026, 11, 9)),
     _index_option("XSP", "XSP", "0.01", None, None, "pm", date(2010, 1, 1)),
     *(_equity_option(root) for root in EQUITY_ROOTS),
 )}
