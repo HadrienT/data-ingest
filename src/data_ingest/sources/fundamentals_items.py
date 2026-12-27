@@ -80,6 +80,9 @@ Income statement and cash flows (durations):
   `CostOfGoodsAndServicesSold[srt:ProductOrServiceAxis: ProductMember +
   ServiceMember]`. That sum also replaces a tagged total that the statement
   proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
+  Where the statement shows other costs of what is sold and the whole cannot
+  be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 18
+  companies, #148), unless the filing tags its own `GrossProfit`.
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
   `GrossProfit`, else `revenue - cost_of_goods_sold` as mapped above (both
   needed, from the same filing and period).
@@ -180,12 +183,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import date
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 from psycopg import sql
 
+from .sec_split_costs import COST_TAGS
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 
@@ -223,6 +228,32 @@ def diff(a: str, b: str) -> Rule:
 #: `concept` gets the formula of the sum.
 SPLIT_COST = "SplitCostOfRevenue"
 SPLIT_COLUMNS = ["cik", "accession", "period_end", "duration_days", "value", "formula"]
+
+
+#: Companies whose tagged cost is one cost among several of what they sell, and
+#: the first period end concerned (None: all). Not read, unless the filing tags
+#: its own GrossProfit. The line left out is named; it was found in the company
+#: facts or the 10-Ks of every year concerned (docs/fundamentals-items.md, #148).
+PARTIAL_COSTS: Dict[int, Optional[date]] = {
+    4904: None,  # American Electric Power: operations and maintenance
+    1130310: None,  # CenterPoint: operations and maintenance, gas purchased
+    1326160: None,  # Duke: operations and maintenance
+    352541: None,  # Alliant: fuel, other operating costs
+    1111711: None,  # NiSource: operations and maintenance
+    788784: None,  # PSEG: operations and maintenance
+    764622: None,  # Pinnacle West: operations and maintenance
+    783325: None,  # WEC: other operation and maintenance
+    64803: None,  # CVS: medical claims
+    1506307: None,  # Kinder Morgan: operations and maintenance
+    107263: None,  # Williams: operating and maintenance costs
+    93410: None,  # Chevron: operating expenses
+    33213: None,  # EQT: production
+    1041061: date(2018, 1, 1),  # Yum: franchise advertising, gross since ASC 606
+    46080: None,  # Hasbro: royalties
+    40545: None,  # General Electric: insurance losses
+    1543151: None,  # Uber: operations and support
+    1559720: None,  # Airbnb: operations and support
+}
 
 
 #: Items computed from tags only, each rule in order of preference (see the
@@ -413,6 +444,16 @@ def _shares_outstanding(facts: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _partial_cost(wide: pd.DataFrame) -> np.ndarray:
+    """The rows whose tagged cost is not read (`PARTIAL_COSTS`)."""
+    ends = pd.to_datetime(wide.index.get_level_values("period_end"))
+    partial = np.zeros(len(wide), dtype=bool)
+    for cik, since in PARTIAL_COSTS.items():
+        of = wide.index.get_level_values("cik") == cik
+        partial |= of if since is None else of & (ends >= pd.Timestamp(since))
+    return partial & wide["GrossProfit"].isna().to_numpy() if "GrossProfit" in wide.columns else partial
+
+
 def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> List[pd.DataFrame]:
     """The items read in USD, one frame per item (none when no row)."""
     if facts.empty:
@@ -426,6 +467,7 @@ def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> Li
         wide[SPLIT_COST] = by_period["value"].astype(float).reindex(wide.index)
         formulas = by_period["formula"].reindex(wide.index)
     instant = wide.index.get_level_values("duration_days") == 0
+    wide.loc[_partial_cost(wide), [c for c in COST_TAGS if c in wide.columns]] = np.nan
 
     results: Dict[str, Tuple[pd.Series, pd.Series]] = {}
     for item, rules in INSTANT_ITEMS.items():

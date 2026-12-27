@@ -357,6 +357,39 @@ def test_a_split_cost_replaces_a_total_proved_to_be_a_part():
     assert one(out, "cost_of_goods_sold")["value"] == 700
 
 
+CNP, YUM = 1130310, 1041061  # of PARTIAL_COSTS: every year, and from 2018
+
+
+def of_company(cik, *facts):
+    return pd.DataFrame([{**f, "cik": cik} for f in facts])
+
+
+def test_a_cost_that_is_one_among_several_is_not_read():
+    out = compute_items(of_company(CNP, fact("Revenues", 9357, days=364),
+                                   fact("CostOfGoodsAndServicesSold", 4, days=364)))
+    assert set(out["item"]) == {"revenue"}
+
+
+def test_the_gross_profit_a_company_tags_itself_keeps_its_cost():
+    out = compute_items(of_company(CNP, fact("Revenues", 1000, days=364), fact("CostOfRevenue", 600, days=364),
+                                   fact("GrossProfit", 400, days=364)))
+    assert one(out, "cost_of_goods_sold")["value"] == 600
+    assert one(out, "gross_profit")["concept"] == "GrossProfit"
+
+
+def test_a_partial_cost_can_start_at_a_date():
+    before, after = date(2017, 12, 31), date(2018, 12, 31)
+    out = compute_items(of_company(YUM, *(fact(c, v, end=e, days=364) for e in (before, after)
+                                          for c, v in (("Revenues", 1000), ("CostOfRevenue", 600)))))
+    assert list(out[out["item"] == "gross_profit"]["period_end"]) == [before]
+
+
+def test_a_proved_split_cost_stands_for_a_company_with_partial_costs():
+    facts = of_company(CNP, fact("Revenues", 1000, days=364), fact("CostOfRevenue", 50, days=364))
+    out = compute_items(facts, pd.DataFrame([[CNP, *split(700)[1:]]], columns=SPLIT_COLUMNS))
+    assert one(out, "cost_of_goods_sold")["value"] == 700
+
+
 def test_a_split_cost_stays_in_its_filing():
     facts = pd.DataFrame([fact("Revenues", 1000, days=364)])
     out = compute_items(facts, pd.DataFrame([split(700, accession="acc-2")], columns=SPLIT_COLUMNS))
