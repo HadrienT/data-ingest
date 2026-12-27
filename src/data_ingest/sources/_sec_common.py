@@ -1,4 +1,4 @@
-"""Shared plumbing for the SEC EDGAR sources (sec-fundamentals, sec-filings).
+"""Shared plumbing for the SEC EDGAR sources (sec-fundamentals, sec-split-costs, sec-filings).
 
 EDGAR is free and needs no key, but it has two rules, both enforced:
 
@@ -81,6 +81,12 @@ class SecClient:
         headers = {"Range": f"bytes=0-{first_bytes - 1}"} if first_bytes else None
         response = self._get(url, headers)
         return None if response is None else response.text
+
+    def get_bytes(self, url: str) -> Optional[bytes]:
+        """The body as it is (an archive, an XML file that declares its own
+        encoding), or None for a 404."""
+        response = self._get(url)
+        return None if response is None else response.content
 
     def _get(self, url: str, headers: Optional[Dict[str, str]] = None) -> Optional[requests.Response]:
         for attempt in range(1, MAX_RETRIES + 1):

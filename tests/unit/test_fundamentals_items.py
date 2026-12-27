@@ -11,7 +11,7 @@ from data_ingest.sources.fundamentals_item_coverage import (
     FRESH_DAYS, FundamentalsItemCoverage, compute_coverage, measure_days,
 )
 from data_ingest.sources.fundamentals_items import (
-    ITEMS, FundamentalsItems, compute_items, concepts_read,
+    ITEMS, SPLIT_COLUMNS, FundamentalsItems, compute_items, concepts_read,
 )
 from data_ingest.sources.sec_fundamentals import CONCEPTS
 
@@ -253,7 +253,7 @@ def test_sec_fundamentals_stores_every_concept_the_mapping_reads():
 
 def test_source_declarations():
     items, coverage = FundamentalsItems(), FundamentalsItemCoverage()
-    assert items.inputs == ("sec-fundamentals",)
+    assert items.inputs == ("sec-fundamentals", "sec-split-costs")
     assert set(items.table.snapshot_key) <= set(items.table.primary_key)
     assert set(coverage.inputs) == {"fundamentals-items", "sp500-membership"}
     assert coverage.datasets() == []
@@ -334,3 +334,29 @@ def test_coverage_follows_the_company_of_the_stay():
     both = pd.concat([today, pd.DataFrame([book(29915, "", 2016)])], ignore_index=True)
     row = coverage_row(compute_coverage(membership, both, days, ciks), 2016, "book_equity")
     assert (row["members"], row["members_with_facts"], row["members_with_annual"]) == (2, 1, 1)
+
+
+def split(value, accession="acc-1", days=364):
+    return [1, accession, FY_END, days, float(value), "CostOfRevenue[srt:ProductOrServiceAxis: A + B]"]
+
+
+def test_a_verified_split_cost_gives_the_cost_and_the_gross_profit():
+    facts = pd.DataFrame([fact("Revenues", 1000, days=364), fact("Revenues", 250, days=91)])
+    out = compute_items(facts, pd.DataFrame([split(700)], columns=SPLIT_COLUMNS))
+    cost = one(out, "cost_of_goods_sold")
+    assert (cost["value"], cost["duration_days"]) == (700, 364)
+    assert cost["concept"] == "CostOfRevenue[srt:ProductOrServiceAxis: A + B]"
+    profit = one(out, "gross_profit")
+    assert (profit["value"], profit["concept"]) == (300, "Revenues - (CostOfRevenue[srt:ProductOrServiceAxis: A + B])")
+
+
+def test_a_tagged_total_comes_before_a_split_cost():
+    facts = pd.DataFrame([fact("Revenues", 1000, days=364), fact("CostOfServices", 650, days=364)])
+    out = compute_items(facts, pd.DataFrame([split(700)], columns=SPLIT_COLUMNS))
+    assert one(out, "cost_of_goods_sold")["concept"] == "CostOfServices"
+
+
+def test_a_split_cost_stays_in_its_filing():
+    facts = pd.DataFrame([fact("Revenues", 1000, days=364)])
+    out = compute_items(facts, pd.DataFrame([split(700, accession="acc-2")], columns=SPLIT_COLUMNS))
+    assert set(out["item"]) == {"revenue"}

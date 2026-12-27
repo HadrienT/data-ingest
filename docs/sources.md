@@ -18,7 +18,8 @@ consumer needs to know about each one.
 | `ecb-fx` | `fx.ecb_reference_rates` | upsert | `0 16 * * 1-5` |
 | `sec-fundamentals` | `fundamentals.sec_facts` | upsert | `0 5 * * 6` |
 | `sec-filings` | `fundamentals.sec_filings` | upsert | `30 4 * * 6` |
-| `fundamentals-items` | `fundamentals.items` | snapshot | after `sec-fundamentals` |
+| `sec-split-costs` | `fundamentals.sec_split_costs` | snapshot | after `sec-fundamentals` |
+| `fundamentals-items` | `fundamentals.items` | snapshot | after `sec-fundamentals` and `sec-split-costs` |
 | `fundamentals-item-coverage` | `fundamentals.item_coverage` | upsert | after `fundamentals-items` and `sp500-membership` |
 | `dtcc-swaptions` | `rates.dtcc_swaptions` | upsert | `30 5 * * *` |
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
@@ -724,6 +725,16 @@ the value. `fundamentals-item-coverage` measures, per year, the share of the
 S&P 500 members of the time that have each item, as a backtest could have
 read it. The mapping, the measured coverage and what can be wrong are in
 [fundamentals-items.md](fundamentals-items.md).
+
+`sec-split-costs` reads what the company facts API leaves out: the cost of
+revenue of the 10-Ks that give it only by product, service or line of business
+(GE, RTX, Verizon...). It opens the XBRL files of each 10-K without a total
+cost, and writes the sum of the parts only when the filing's own income
+statement proves it, with the reason when it does not
+([details](fundamentals-items.md#costs-split-by-product-92)).
+`fundamentals-items` then has a `cost_of_goods_sold` and a gross profit for
+that year. A routine run reads the 10-Ks of the last 30 days; **run `--full`
+once after deploying it**, one or two requests per 10-K without a total cost.
 
 #### Past members in `sec-fundamentals`
 
