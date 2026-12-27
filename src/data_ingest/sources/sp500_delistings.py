@@ -89,9 +89,7 @@ price or the deal's terms otherwise.
 **What can be wrong.**
 
 - Coverage is uneven in time: Form 25 is on EDGAR from 2005-2006, Form 15
-  from 1996, and the CIKs of stays that ended before 2007 are mostly
-  unknown (no free list maps their tickers). See docs/sources.md for the
-  shares measured.
+  from 1996. See docs/sources.md for the shares measured.
 - A CIK found by name or by full-text search (`cik_source`) can be the wrong
   company; the refresh script checks each against the others where it can.
 - A Form 25 within the window may concern a later event (a company dropped

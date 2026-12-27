@@ -3,18 +3,26 @@
 
 Run by hand after refresh_sp500_membership.py, review the diff, commit it:
 
-    SEC_USER_AGENT="Name email" python scripts/refresh_sp500_ciks.py [--cache DIR]
+    SEC_USER_AGENT="Name email" python scripts/refresh_sp500_ciks.py [--cache DIR] [--keep]
 
 A ticker is a symbol of its time and EDGAR maps today's symbols only, so the
 company behind a stay that ended is found by the first of these that works,
 named in `cik_source`:
 
+  reviewed       read by hand on EDGAR, one by one (REVIEWED): a name EDGAR
+                 writes otherwise or that several filers share, a symbol two
+                 members had one after the other
   wikipedia      the CIK column of English Wikipedia's "List of S&P 500
                  companies" (CC BY-SA), in its last revision of each quarter
                  within the stay; the column exists since July 2014. For a
                  stay that ended, the CIK must have filed a 10-K within two
                  years before the end (the column lags some reorganisations
                  into a new holding company)
+  listed         the stay's company in github.com/fja05680/sp500 (MIT), a list
+                 since 1996 with the symbols and names of the time, matched to
+                 a 10-K filer around the end of the stay like `name` below;
+                 failing that, to a filer of any annual report from three
+                 years before to a year and a half after
   edgar-ticker   EDGAR's ticker map today (company_tickers.json), if the stay
                  is open, or if that CIK filed a 10-K within two years before
                  the stay ended (a symbol reused by another company fails it)
@@ -28,6 +36,11 @@ named in `cik_source`:
                  company filing most of them, if it files at least three and
                  half again as many as the next, and filed a 10-K then
   unresolved     none of these
+
+--keep reads no page of Wikipedia. It keeps the committed CIKs that came from
+it, and any other that `listed` does not contradict, and looks for the rest:
+the stays without one, the new ones, and those found by a symbol that another
+company has today (AIT was Ameritech, and is Applied Industrial Technologies).
 
 The script prints how often `edgar-ticker` and `name` agree with `wikipedia`
 where both exist: that is the measure of their error. Full-text search is
@@ -63,7 +76,7 @@ from typing import Dict, Optional
 import pandas as pd
 import requests
 
-from data_ingest.sources._sp500_symbols import FORMER, symbol_on
+from data_ingest.sources._sp500_symbols import FORMER, listed_symbol, symbol_on
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "src" / "data_ingest" / "sources" / "data"
@@ -83,6 +96,77 @@ EDGAR_FTS = "https://efts.sec.gov/LATEST/search-index"
 FTS_FIRST = date(2001, 6, 1)
 ANNUAL_FORMS = ("10-K", "10-K405")
 NEAR_BEFORE, NEAR_AFTER = timedelta(days=730), timedelta(days=365)
+#: Foreign filers, amended and late reports: Royal Dutch files 20-Fs, Maxim
+#: Integrated caught up its 10-Ks a year after it left the index.
+OTHER_ANNUAL_FORMS = ("10-KT", "10-K/A", "10-K405/A", "20-F")
+WIDE_BEFORE, WIDE_AFTER = timedelta(days=1100), timedelta(days=550)
+
+#: The same history as in refresh_sp500_membership.py, at the same commit.
+LISTED = ("https://raw.githubusercontent.com/fja05680/sp500/6dbde3d1160add8a45ce407d226929854229f8c9/"
+          "S%26P%20500%20Ticker%20Intervals.csv")
+
+#: (ticker, date_added) -> CIK, each read on EDGAR (the name, the former names
+#: and the dates of the filings in data.sec.gov/submissions) on 2026-12-27.
+REVIEWED: Dict[tuple, int] = {
+    # A symbol two members had: the company of each period.
+    ("AGN", "1996-01-02"): 850693,  # Allergan Inc
+    ("ATI", "1996-01-02"): 904255,  # AirTouch Communications
+    ("BAC", "1996-01-02"): 9672,  # BankAmerica Corp
+    ("C", "1996-01-02"): 791269,  # Chrysler Corp
+    ("CB", "1996-01-02"): 20171,  # Chubb Corp
+    ("CBS", "1996-01-02"): 106413,  # Westinghouse Electric, then CBS Corp
+    ("CCI", "1996-01-02"): 20405,  # Citicorp
+    ("CMB", "1996-01-02"): 19489,  # the old Chase Manhattan Corp
+    ("HON", "1996-01-02"): 48305,  # Honeywell Inc
+    ("HON", "1999-12-02"): 773840,  # Honeywell International
+    ("ITT", "1996-01-02"): 1001149,  # ITT Corp /NV/, bought by Starwood
+    ("ITT", "1998-02-23"): 216228,  # ITT Industries
+    ("JCI", "1996-01-02"): 53669,  # Johnson Controls Inc
+    ("JCI", "2016-09-06"): 833444,  # Johnson Controls International, which was Tyco
+    ("JPM", "1996-01-02"): 68100,  # J.P. Morgan & Co
+    ("MS", "1996-01-02"): 789625,  # Morgan Stanley Group
+    ("S", "1996-01-02"): 319256,  # Sears, Roebuck
+    ("T", "1996-01-02"): 5907,  # AT&T Corp
+    ("TRV", "1996-01-02"): 831001,  # Travelers Group, now Citigroup
+    ("TWX", "1996-01-02"): 1021387,  # Time Warner Inc, now Historic TW
+    ("USB", "1996-01-02"): 36104,  # First Bank System, then the old U.S. Bancorp
+    ("USB", "2001-02-27"): 36104,  # Firstar's successor kept the registrant of the other
+    ("VIA-B", "1996-01-02"): 813828,  # Viacom, then CBS Corporation
+    ("WB", "1996-01-02"): 774203,  # the old Wachovia
+    ("WFC", "1996-01-02"): 105598,  # the old Wells Fargo, now WFC Holdings
+    # A name EDGAR writes otherwise, or that several filers share.
+    ("AHM", "1996-01-02"): 771667,  # Ahmanson (H. F.)
+    ("AN", "1996-01-02"): 93397,  # Amoco, now BP Corp North America
+    ("BEV", "1996-01-02"): 812305,  # Beverly Enterprises /DE/, before the new registrant of December 1997
+    ("BOAT", "1996-01-02"): 40454,  # Boatmen's Bancshares
+    ("CCB", "1996-01-02"): 17109,  # Capital Cities/ABC
+    ("CCTYQ", "1996-01-02"): 104599,  # Circuit City Stores
+    ("CEN", "1996-01-02"): 109758,  # Ceridian, renamed Arbitron the week it left
+    ("CNW", "1996-01-02"): 23675,  # Consolidated Freightways Inc, then CNF
+    ("DL", "1996-01-02"): 884219,  # the old Dial, then Viad
+    ("DPHIQ", "1999-05-28"): 1072342,  # Delphi Automotive Systems
+    ("FTL-A", "1996-01-02"): 771298,  # Fruit of the Loom Inc
+    ("GX", "1999-09-29"): 1061322,  # Global Crossing
+    ("JH", "1996-01-02"): 45599,  # Harland (John H.)
+    ("JHF", "2001-06-29"): 736260,  # Hancock (John) Financial Services
+    ("LDW-B", "1996-01-02"): 737874,  # Laidlaw Inc
+    ("LUB", "1996-01-02"): 16099,  # Luby's Cafeterias
+    ("MAR", "1996-01-02"): 905036,  # the Marriott International of before the 1998 spin-off
+    ("MII", "1996-01-02"): 1035972,  # Morton International, the salt and chemicals one spun off in 1997
+    ("NAE", "1996-01-02"): 7314,  # NorAm Energy, before Houston Industries
+    ("NGH", "1998-09-16"): 847903,  # RJR Nabisco Holdings, then Nabisco Group Holdings
+    ("NRTLQ", "1996-01-02"): 72911,  # Northern Telecom, then Nortel Networks
+    ("PBY", "1996-01-02"): 77449,  # Pep Boys
+    ("PDG", "1996-01-02"): 819996,  # Placer Dome
+    ("PWJ", "1999-06-04"): 75754,  # Paine Webber Group
+    ("RYAN", "1996-01-02"): 355622,  # Ryan's Family Steakhouses
+    ("SHN", "1996-01-02"): 89902,  # Shoney's
+    ("UAWGQ", "1996-01-02"): 701345,  # US Airways Group
+    ("UN", "1996-01-02"): 110390,  # Unilever N.V.
+    ("USBC", "1996-01-02"): 101542,  # the U.S. Bancorp of Oregon
+    ("USW", "1996-01-02"): 1054522,  # US West Inc, spun off from what became MediaOne in 1998
+    ("WMX", "1996-01-02"): 104938,  # WMX Technologies, then the old Waste Management
+}
 
 _SUFFIX = re.compile(r"\b(inc|incorporated|corp|corporation|co|cos|company|companies|ltd|limited|plc|llc|lp|l p|the|"
                      r"de|del|new|holdings?|group|n v|nv|sa|ag|trust)\b")
@@ -174,7 +258,8 @@ def wikipedia_changes(fetch: Fetcher) -> pd.DataFrame:
 
 
 def annual_filers(fetch: Fetcher, first_year: int) -> pd.DataFrame:
-    """(cik, name, norm, filed) of every 10-K in EDGAR's quarterly form index."""
+    """(cik, name, norm, filed, is_10k) of every annual report in EDGAR's
+    quarterly form index; `is_10k` for a plain 10-K."""
     rows = []
     line = re.compile(r"^(\S+)\s+(.*?)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+\S+\s*$")
     for year in range(first_year, date.today().year + 1):
@@ -185,14 +270,29 @@ def annual_filers(fetch: Fetcher, first_year: int) -> pd.DataFrame:
             if data is None:
                 continue
             for text in gzip.decompress(data).decode("latin-1").splitlines():
-                if text.startswith(ANNUAL_FORMS):
+                if text.startswith(("10-K", "20-F")):
                     m = line.match(text)
-                    if m and m.group(1) in ANNUAL_FORMS:
-                        rows.append((int(m.group(3)), m.group(2), m.group(4)))
-    frame = pd.DataFrame(rows, columns=["cik", "name", "filed"])
+                    if m and m.group(1) in ANNUAL_FORMS + OTHER_ANNUAL_FORMS:
+                        rows.append((int(m.group(3)), m.group(2), m.group(4), m.group(1) in ANNUAL_FORMS))
+    frame = pd.DataFrame(rows, columns=["cik", "name", "filed", "is_10k"])
     frame["filed"] = pd.to_datetime(frame["filed"])
     frame["norm"] = frame["name"].map(norm)
     return frame
+
+
+def listed_companies(stays: pd.DataFrame, intervals: pd.DataFrame) -> Dict[tuple, str]:
+    """(ticker, date_added) -> the company the list has under the symbol of the
+    time on the last day of the stay."""
+    out = {}
+    symbols = intervals["ticker"].map(yahoo)
+    for s in stays.itertuples(index=False):
+        last = (date.fromisoformat(s.date_removed) if s.date_removed else date.today()) - timedelta(days=1)
+        day = last.isoformat()
+        hit = intervals[(symbols == listed_symbol(s.ticker, last)) & (intervals["start_date"] <= day)
+                        & ((intervals["end_date"] == "") | (intervals["end_date"] > day))]
+        if len(hit) == 1:
+            out[s.ticker, s.date_added] = hit["company"].iloc[0]
+    return out
 
 
 def by_name(name: str, filers: pd.DataFrame) -> Optional[int]:
@@ -239,9 +339,31 @@ def listed_as(ticker: str, wiki: pd.DataFrame) -> pd.Series:
     return wiki["symbol"] == wiki["date"].map(then)
 
 
+#: The first of these that has an answer gives the CIK.
+SOURCES = ("reviewed", "wikipedia", "listed", "edgar-ticker", "name", "full-text")
+
+
+def keep_committed(result: pd.DataFrame, committed: pd.DataFrame) -> pd.DataFrame:
+    """`result`, with the committed CIK wherever nothing better contradicts it:
+    a reviewed one always does, one of the list does when the committed one is
+    not Wikipedia's."""
+    old = {(r.ticker, r.date_added): (r.cik, r.cik_source) for r in committed.itertuples(index=False) if pd.notna(r.cik)}
+    result = result.copy()
+    for i, r in result.iterrows():
+        cik, source = old.get((r["ticker"], r["date_added"]), (None, None))
+        better = ("reviewed",) if source == "wikipedia" else ("reviewed", "listed")
+        if cik is not None and (r["cik_source"] not in better or r["cik"] == cik):
+            result.loc[i, ["cik", "cik_source"]] = [cik, source]
+    return result
+
+
 def resolve(stays: pd.DataFrame, wiki: pd.DataFrame, changes: pd.DataFrame, today_map: Dict[str, int],
-            filers: pd.DataFrame, fetch: Optional[Fetcher], compare: bool = False) -> pd.DataFrame:
-    """Every candidate CIK of each stay, and the one kept."""
+            filers: pd.DataFrame, fetch: Optional[Fetcher], compare: bool = False,
+            companies: Optional[Dict[tuple, str]] = None, reviewed: Optional[Dict[tuple, int]] = None) -> pd.DataFrame:
+    """Every candidate CIK of each stay, and the one kept. `companies` is
+    listed_companies()'s answer."""
+    is_10k = filers["is_10k"] if "is_10k" in filers else pd.Series(True, index=filers.index)
+    all_filers, filers = filers, filers[is_10k]
     today = pd.Timestamp(date.today())
     near = {}
     rows = []
@@ -274,11 +396,22 @@ def resolve(stays: pd.DataFrame, wiki: pd.DataFrame, changes: pd.DataFrame, toda
             found = by_name(name, near[end])
             if found is not None:
                 candidates["name"] = found
+        key = (s.ticker, s.date_added)
+        company = (companies or {}).get(key)
+        if company:
+            found = by_name(company, near[end])
+            if found is None:
+                found = by_name(company, all_filers[(all_filers["filed"] >= end - WIDE_BEFORE)
+                                                    & (all_filers["filed"] <= end + WIDE_AFTER)])
+            if found is not None:
+                candidates["listed"] = found
+        if key in (reviewed or {}):
+            candidates["reviewed"] = reviewed[key]
         if fetch is not None and ended and end.date() >= FTS_FIRST and (compare or not candidates):
             found = by_full_text(fetch, last_symbol, end)
             if found is not None and found in active:
                 candidates["full-text"] = found
-        source = next((k for k in ("wikipedia", "edgar-ticker", "name", "full-text") if k in candidates), "unresolved")
+        source = next((k for k in SOURCES if k in candidates), "unresolved")
         rows.append({"ticker": s.ticker, "date_added": s.date_added, "cik": candidates.get(source),
                      "cik_source": source, **{f"by_{k}": v for k, v in candidates.items()}})
     return pd.DataFrame(rows)
@@ -289,6 +422,8 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, help="keep the downloads in this directory")
     parser.add_argument("--compare", action="store_true",
                         help="ask full-text search on every ended stay since 2001, to measure it against the others")
+    parser.add_argument("--keep", action="store_true",
+                        help="without Wikipedia: keep the committed CIKs that nothing contradicts, look for the others")
     args = parser.parse_args()
     agent = os.environ.get("SEC_USER_AGENT")
     if not agent:
@@ -297,13 +432,23 @@ def main() -> int:
     fetch = Fetcher(args.cache, agent)
 
     stays = pd.read_csv(MEMBERSHIP, dtype=str, keep_default_na=False)
-    wiki = wikipedia_lists(fetch)
-    changes = wikipedia_changes(fetch)
+    if args.keep:
+        wiki = pd.DataFrame({"date": pd.to_datetime([]), "symbol": [], "name": [], "cik": []})
+        changes = pd.DataFrame({"date": pd.to_datetime([]), "ticker": [], "name": []})
+    else:
+        wiki = wikipedia_lists(fetch)
+        changes = wikipedia_changes(fetch)
     today_map = {yahoo(r["ticker"]): int(r["cik_str"]) for r in json.loads(fetch.get(EDGAR_TICKERS)).values()}
-    filers = annual_filers(fetch, int(stays["date_added"].min()[:4]))
-    result = resolve(stays, wiki, changes, today_map, filers, fetch, args.compare)
+    # From 1994, the first year of EDGAR: a member that left in 1996 may have
+    # filed its last 10-K in 1995.
+    filers = annual_filers(fetch, 1994)
+    intervals = pd.read_csv(io.StringIO(fetch.get(LISTED)), dtype=str, keep_default_na=False)
+    result = resolve(stays, wiki, changes, today_map, filers, None if args.keep else fetch, args.compare,
+                     listed_companies(stays, intervals), REVIEWED)
+    if args.keep:
+        result = keep_committed(result, pd.read_csv(OUT, dtype={"cik": "Int64"}))
 
-    for method in ("edgar-ticker", "name", "full-text"):
+    for method in ("listed", "edgar-ticker", "name", "full-text"):
         column = f"by_{method}"
         if column in result and "by_wikipedia" in result:
             both = result[result[column].notna() & result["by_wikipedia"].notna()]
