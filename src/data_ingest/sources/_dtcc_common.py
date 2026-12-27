@@ -1,5 +1,5 @@
 """Download and parse logic shared by the DTCC sources (`dtcc-swaptions`,
-`dtcc-swap-rates`, `dtcc-fx-options`).
+`dtcc-swap-rates`, `dtcc-fx-options`, `dtcc-cds-trades`).
 
 Leading underscore so the registry's auto-discovery skips this module.
 
@@ -13,6 +13,10 @@ one holds about 70,000: forwards, non-deliverable forwards and options.
 
 It is the only free source of traded interest-rate option prices: there is no
 free swaption volatility surface, but there are the trades one is built from.
+
+The same repository publishes the *security-based* swaps, which the SEC and not
+the CFTC regulates (Regulation SBSR): single-name credit default swaps among
+them. Same bucket, same columns, another directory (`SEC_CREDITS`).
 
 Two things the files do not say and that were found by looking at them:
 
@@ -48,7 +52,15 @@ logger = logging.getLogger("data_ingest.dtcc")
 #: One cumulative file per asset class and UTC day.
 RATES = "RATES"
 FOREX = "FOREX"
-DTCC_URL = "https://kgc0418-tdw-data-0.s3.amazonaws.com/cftc/eod/CFTC_CUMULATIVE_{}_{:%Y_%m_%d}.zip"
+#: Credit under the SEC's rule: single names. (The CFTC's credit file holds
+#: the indices and is not read.)
+SEC_CREDITS = "SEC_CREDITS"
+DTCC_URL = "https://kgc0418-tdw-data-0.s3.amazonaws.com/{}_{:%Y_%m_%d}.zip"
+_FILES = {
+    RATES: "cftc/eod/CFTC_CUMULATIVE_RATES",
+    FOREX: "cftc/eod/CFTC_CUMULATIVE_FOREX",
+    SEC_CREDITS: "sec/eod/SEC_CUMULATIVE_CREDITS",
+}
 
 #: How far back a full run asks. Files older than about two years answer 403
 #: (cold storage) and are skipped like any other missing day.
@@ -85,7 +97,7 @@ def download_day(day: date, asset_class: str = RATES) -> Optional[bytes]:
     one after the other over a routine week by `ingest run`, download each
     day once. A two-year backfill of both downloads everything twice.
     """
-    response = requests.get(DTCC_URL.format(asset_class, day), headers=_HEADERS, timeout=_TIMEOUT_S)
+    response = requests.get(DTCC_URL.format(_FILES[asset_class], day), headers=_HEADERS, timeout=_TIMEOUT_S)
     if response.status_code in (403, 404):
         code = re.search(rb"<Code>(\w+)</Code>", response.content)
         _refused[(day, asset_class)] = code.group(1).decode() if code else f"HTTP {response.status_code}"
