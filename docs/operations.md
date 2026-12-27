@@ -187,10 +187,16 @@ euro --since 2024-12-23 --until 2024-12-31
 
 ## Backfilling the CDS trades
 
-`credit.dtcc_cds_trades` starts the week its schedule was turned on. DTCC's
-older files are still downloadable (on 26 December 2026, back to 2 September
-2024) and leave for cold storage over time, so load them once, soon. From
-`~/data-ingest`, once this version is deployed:
+The deploy creates the DAG paused, like every new one. To start the daily run:
+
+```bash
+cd ~/data-ingest
+docker compose exec airflow-scheduler airflow dags unpause ingest_dtcc_cds_trades
+```
+
+It only looks back a week. DTCC's older files go to cold storage over time: on
+27 December 2026 they went back to 2 September 2024, with seven weekdays
+between 11 September and 1 October 2024 already lost. So load them once, soon:
 
 ```bash
 cd ~/data-ingest
@@ -205,10 +211,9 @@ transaction of its own, and can be stopped and run again with the same command.
 It ends with the days read and the reason of each one without a file. A few
 Sundays have none ("not published"); "in cold storage" means lost.
 
-Measured on 27 December 2026: the 30 files of September 2025 took 11 seconds to
-download and parse and gave 45,000 rows. At that pace the 850 days take five
-minutes, plus the writes, and give about 1.3 million rows: some 400 MB, then
-200 MB a year (330 bytes a row, indexes included).
+Measured on 27 December 2026: the 847 days take about four minutes to download
+and parse, plus the writes, and give 910,000 rows: some 300 MB, then 130 MB a
+year (330 bytes a row, indexes included, on a sample of 19,000).
 
 ## Deployment
 
