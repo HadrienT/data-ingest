@@ -41,16 +41,28 @@ PRESET = 6
 UNFINISHED = PACKED + ".tmp"
 
 
+def _to_disk(path: Path) -> None:
+    """Waits until a file, or the names in a directory, are on the disk."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def compress(path: Path) -> Path:
     """Replaces a day's event file by its compressed copy. The copy is
-    complete before the original goes: a crash leaves one or the other. One
-    that fails is removed: on a full disk, it takes the room that is lacking."""
+    complete, and on the disk under its name, before the original goes: a crash
+    or a power cut leaves one or the other (#137). One that fails is removed:
+    on a full disk, it takes the room that is lacking."""
     packed = with_suffix(stem_of(path), PACKED)
     temporary = with_suffix(stem_of(path), UNFINISHED)
     try:
         with open(path, "rb") as source, lzma.open(temporary, "wb", preset=PRESET) as target:
             shutil.copyfileobj(source, target, 1 << 20)
+        _to_disk(temporary)
         os.replace(temporary, packed)
+        _to_disk(packed.parent)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

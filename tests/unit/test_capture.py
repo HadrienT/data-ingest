@@ -9,7 +9,9 @@ bottom records the live feed for half a minute."""
 import asyncio
 import json
 import lzma
+import os
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -643,6 +645,53 @@ def test_a_day_that_cannot_be_compressed_does_not_keep_the_others_from_it(tmp_pa
                         (FullDisk if "10-09" in path.name else real)(path, *args, **kwargs))
     assert tidy(tmp_path, date(2026, 10, 11)) == {"compressed": 1, "removed": 0}
     assert first.exists() and not second.exists()
+
+
+def test_the_copy_is_on_the_disk_before_the_original_goes(tmp_path, monkeypatch):
+    # #137: without that, a power cut could leave an empty copy and no original.
+    (path,) = recorded_days(tmp_path, [9])
+    raw, done = path.read_bytes(), []
+    fsync, replace, unlink = os.fsync, os.replace, Path.unlink
+
+    def synced(descriptor):
+        target = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+        if target.is_file():
+            assert lzma.decompress(target.read_bytes()) == raw  # whole by then
+        done.append(("sync", target.name))
+        fsync(descriptor)
+
+    def replaced(source, target):
+        done.append(("rename", target.name))
+        replace(source, target)
+
+    def unlinked(self, *args, **kwargs):
+        done.append(("remove", self.name))
+        unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(os, "replace", replaced)
+    monkeypatch.setattr(Path, "unlink", unlinked)
+    tidy(tmp_path, date(2026, 10, 10))
+    packed = path.name + ".xz"
+    assert done == [("sync", packed + ".tmp"), ("rename", packed), ("sync", "btcusd"), ("remove", path.name)]
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+def test_the_original_stays_when_the_copy_cannot_reach_the_disk(tmp_path, monkeypatch, failing):
+    (path,) = recorded_days(tmp_path, [9])
+    raw, calls = path.read_bytes(), []
+
+    def fsync(descriptor):
+        calls.append(descriptor)
+        if len(calls) == failing:
+            raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fsync)
+        assert tidy(tmp_path, date(2026, 10, 10)) == {"compressed": 0, "removed": 0}
+    assert path.read_bytes() == raw and not list(tmp_path.rglob("*.tmp"))
+    assert tidy(tmp_path, date(2026, 10, 10)) == {"compressed": 1, "removed": 0}
+    assert lzma.decompress(events_file(stem_of(path)).read_bytes()) == raw
 
 
 def test_a_day_is_weighed_against_the_budget_once_compressed(tmp_path):
