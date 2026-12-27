@@ -76,9 +76,18 @@ def unsettled_days(root: Path, instrument: Instrument, today: date) -> List[date
 
 def _left_open(path: Path) -> bool:
     """Whether the day of a sidecar is still to be closed. One whose events
-    were compressed or removed is not: they cannot be resumed."""
+    were compressed or removed is not: they cannot be resumed. One that says
+    closed is, when its file does not hold the events it counts: a power cut
+    soon after midnight can keep the sidecar and lose the end of the events
+    (#126), and compressing them would keep the zeros for good."""
     sidecar = _read_json(path)
-    return not sidecar.get("closed") and (with_suffix(stem_of(path), EVENTS).exists() or sidecar.get("events") == 0)
+    events = with_suffix(stem_of(path), EVENTS)
+    if not events.exists():
+        return not sidecar.get("closed") and sidecar.get("events") == 0
+    try:
+        return not sidecar.get("closed") or numbered_records(events) != sidecar.get("events")
+    except OSError:
+        return True  # `settle` meets the same error, says it, and the day waits
 
 
 def _read_json(path: Path) -> dict:

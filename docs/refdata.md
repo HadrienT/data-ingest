@@ -53,6 +53,8 @@ before the expiry for the AM-settled SPX and SPXO roots), right, strike, the OSI
   that showed it. A strike listed during a session appears after the
   evening's snapshot. A root whose terms are not known (an adjusted AAPL1)
   is left out; once they are, its contracts are read from its first snapshot (SPXO, #130).
+  A row whose strike no listed contract can have (`off_grid_strike` of [sources.md](sources.md), #124) is
+  left out too.
 - `listing-rule`: a quarterly future, expiring the third Friday or the NYSE
   session before it; `valid_from` a year before the expiry, not the day CME
   listed it.

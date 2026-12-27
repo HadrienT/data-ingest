@@ -24,7 +24,7 @@ from data_ingest.capture.files import events_file, stem_of
 from data_ingest.capture.housekeeping import tidy
 from data_ingest.capture.service import SECOND, Recorder, run
 from data_ingest.capture.verify import verify
-from data_ingest.capture.writer import DayWriter
+from data_ingest.capture.writer import DayWriter, settle, unsettled_days
 from data_ingest.sources.capture_catalogue import CaptureCatalogue, scan
 from data_ingest.sources.microstructure_bars import MicrostructureBars
 from data_ingest.sources.microstructure_costs import MicrostructureCosts
@@ -443,6 +443,24 @@ def test_a_record_torn_at_the_edge_of_a_block_goes_with_the_zeros(tmp_path, bloc
     assert writer.path.read_bytes() == kept[:8 + whole * 50]
 
 
+def test_the_zeros_left_in_a_day_already_closed_are_not_compressed(tmp_path):
+    # A power cut just after midnight: the sidecar is on the disk, the last events are not.
+    day = date(2026, 10, 11)
+    writer = DayWriter(tmp_path, BTCUSD, day)
+    writer.write([CLEAR, Event(2, 2, 0, 11, 8340000, 100, EventType.ADD, Side.BUY)])
+    writer.close(closed=True)
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 12)) == []
+    raw = writer.path.read_bytes()
+    writer.path.write_bytes(raw[:-50] + b"\x00" * 50)
+
+    assert settle(tmp_path, BTCUSD, date(2026, 10, 12)) == []
+    tidy(tmp_path, date(2026, 10, 12))
+    sidecar = json.loads(writer.sidecar_path.read_text())
+    assert (sidecar["closed"], sidecar["events"], sidecar["last_seq"]) == (True, 1, 1)
+    assert lzma.decompress(events_file(stem_of(writer.path)).read_bytes()) == raw[:-50]
+    assert unsettled_days(tmp_path, BTCUSD, date(2026, 10, 12)) == []
+
+
 @pytest.mark.parametrize("header", [b"QMEV\x01\x00\x00\x00", b"\x00" * 8])
 def test_a_file_of_zeros_only_starts_again(tmp_path, header):
     day = date(2026, 10, 11)
@@ -645,6 +663,22 @@ def test_a_day_that_cannot_be_compressed_does_not_keep_the_others_from_it(tmp_pa
                         (FullDisk if "10-09" in path.name else real)(path, *args, **kwargs))
     assert tidy(tmp_path, date(2026, 10, 11)) == {"compressed": 1, "removed": 0}
     assert first.exists() and not second.exists()
+
+
+def test_a_day_that_cannot_be_removed_does_not_keep_the_budget_from_the_others(tmp_path, monkeypatch):
+    today = date(2026, 10, 21)
+    recorded_days(tmp_path, [9, 10, 11])
+    tidy(tmp_path, today)
+    unlink = Path.unlink
+
+    def refused(self, *args, **kwargs):
+        if "2026-10-09" in self.name:
+            raise PermissionError(1, "Operation not permitted")
+        unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+    assert tidy(tmp_path, today, max_bytes=5) == {"compressed": 0, "removed": 2}
+    assert [path.name for path in tmp_path.rglob("*.qmev*")] == ["btcusd-2026-10-09.qmev.xz"]
 
 
 def test_the_copy_is_on_the_disk_before_the_original_goes(tmp_path, monkeypatch):

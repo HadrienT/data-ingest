@@ -80,7 +80,7 @@ def test_products_cannot_have_two_versions_valid_on_one_day(db):
         )
 
 
-def _chain_rows(day, root="SPXW", strikes=(6000.0, 6012.5)):
+def _chain_rows(day, root="SPXW", strikes=(6000.0, 6015)):
     return pd.DataFrame([{
         "date": day, "ticker": "^SPX", "expiry": datetime.date(2026, 12, 18), "root": root,
         "contract_symbol": None, "last_trade_date": None, "option_type": side, "strike": k,
@@ -92,7 +92,7 @@ def test_contracts_are_inserted_once_and_never_overlap(db):
     chain = _Chain()
     db.ensure_table(chain.table, chain.write_mode, companions=chain.ensure_companions)
     db.write(chain.table, _chain_rows(datetime.date(2026, 12, 1)), chain.write_mode)
-    db.write(chain.table, _chain_rows(datetime.date(2026, 12, 2), strikes=(6000.0, 6012.5, 6100.0)), chain.write_mode)
+    db.write(chain.table, _chain_rows(datetime.date(2026, 12, 2), strikes=(6000.0, 6015, 6100.0)), chain.write_mode)
 
     contracts = _Contracts()
     first = run_source(db, contracts, Window.everything())
@@ -104,8 +104,8 @@ def test_contracts_are_inserted_once_and_never_overlap(db):
         assert rows == {
             "OPT:CBOE:SPXW:USD:20261218:C:6000": datetime.date(2026, 12, 1),
             "OPT:CBOE:SPXW:USD:20261218:P:6000": datetime.date(2026, 12, 1),
-            "OPT:CBOE:SPXW:USD:20261218:C:6012.5": datetime.date(2026, 12, 1),
-            "OPT:CBOE:SPXW:USD:20261218:P:6012.5": datetime.date(2026, 12, 1),
+            "OPT:CBOE:SPXW:USD:20261218:C:6015": datetime.date(2026, 12, 1),
+            "OPT:CBOE:SPXW:USD:20261218:P:6015": datetime.date(2026, 12, 1),
             "OPT:CBOE:SPXW:USD:20261218:C:6100": datetime.date(2026, 12, 2),
             "OPT:CBOE:SPXW:USD:20261218:P:6100": datetime.date(2026, 12, 2),
         }

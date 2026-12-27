@@ -101,6 +101,17 @@ def test_am_settled_options_stop_trading_the_session_before():
     assert last_trading_day(d.PRODUCTS["ES"], date(2026, 12, 18)) == date(2026, 12, 18)
 
 
+def test_a_strike_no_contract_can_have_is_not_a_listed_contract():
+    # #124's strikes, on the root that is read from its first snapshot (#130): stored, they would stay for good.
+    seen = pd.DataFrame([(root, date(2027, 1, 20), "call", strike, date(2026, 12, 1)) for root, strike in (
+        ("SPXO", 7000.0), ("SPXO", 180.80), ("SPXO", 1_265_091.25), ("NVDA", 114.29), ("NVDA", 114.2857))],
+        columns=["root", "expiry", "option_type", "strike", "first_seen"])
+    rows, unknown = option_rows(seen)
+    assert unknown == 0
+    # A split's strike, given with more decimals than an OSI symbol has, is still rounded to it.
+    assert [r["occ_symbol"] for r in rows] == ["SPXO  270120C07000000", "NVDA  270120C00114290", "NVDA  270120C00114286"]
+
+
 def test_option_rows_from_the_chain():
     seen = pd.DataFrame([
         ("SPXW", date(2026, 12, 18), "call", 6000.0, date(2026, 11, 2)),
