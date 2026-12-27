@@ -18,7 +18,7 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 44.
+one source among 48.
 
 ## What it collects
 
@@ -28,6 +28,7 @@ one source among 44.
 | International equities | CAC 40, DAX, FTSE 100 and Nikkei 225: constituents and indices since 2000 | Yahoo Finance |
 | Options | Daily chain snapshots on liquid names and SPX/XSP, dividend yields; implied vols, forwards and discounts computed from them; end-of-day chain history of SPX, XSP, SPY, QQQ and IWM since 2008, and ThetaData's end-of-day chains of them every session | Yahoo Finance, ThetaData, OptionsDX, a GitHub mirror of `options-dataset-hist` |
 | Rates and macro | Treasury curve, SOFR, VIX, credit spreads by rating; EUR, GBP, CHF and JPY rates and government curves | FRED, ECB, Bank of England, SNB, Bank of Japan, Japan MoF |
+| US Treasuries | Daily prices of every bill, note, bond, TIPS and floating-rate note since 2008, and the terms and results of their auctions since 1979 (run by hand) | TreasuryDirect |
 | Traded derivatives | Swaptions, par swap curves, FX options | DTCC public dissemination |
 | Index futures | Daily settlement per contract of the E-mini and Micro S&P 500, Nasdaq-100, Russell 2000; final settlement values of index futures and options | Yahoo Finance, Cboe |
 | FX and commodities | ECB reference rates since 1999, USD pairs, commodity prices | ECB, FRED, Yahoo Finance |

@@ -24,6 +24,8 @@ consumer needs to know about each one.
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
 | `dtcc-fx-options` | `fx.dtcc_options` | upsert | `40 5 * * *` |
 | `dtcc-cds-trades` | `credit.dtcc_cds_trades` | upsert | manual, not started |
+| `treasury-prices` | `rates.treasury_prices` | upsert | manual |
+| `treasury-auctions` | `rates.treasury_auctions` | upsert | manual |
 | `rating-default-rates` | `credit.rating_default_rates` | upsert | `0 7 2 * *` |
 | `equity-raw-prices` | `prices.raw_daily` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `equity-dividends` | `prices.dividends` | upsert | `0 22 * * 1-5`, batch `us-daily` |
@@ -54,8 +56,11 @@ consumer needs to know about each one.
 | `options-chain-history-iv` | `options.chain_history_iv` | snapshot | manual |
 
 A **manual** source (`schedule = None`) has no Airflow DAG: it is run by hand
-with `ingest run <source>`, from the host, because it reads files the Airflow
-containers do not mount. The `chain-history-*` loaders are the three so far.
+with `ingest run <source>`. The `chain-history-*` loaders are, because they read
+files on the host that the Airflow containers do not mount;
+`options-chain-history-iv` is, because it takes hours; the two `treasury-*`
+sources are, because reading their site every day has not been decided
+([below](#treasury-prices-and-auctions)).
 
 The four `refdata` sources, the reference data quant-trading reads (calendars,
 contracts, dataset coverage), are described in [refdata.md](refdata.md).
@@ -211,6 +216,47 @@ SELECT md5(string_agg(
 FROM options.chain_snapshot
 WHERE ticker = 'SPY' AND date = '2026-11-18';
 ```
+
+### Treasury prices and auctions
+
+`treasury-prices` stores the reference price of every US Treasury security on
+each day since 30 May 2008; `treasury-auctions` stores what each one is and
+when it was sold. What a consumer must know is in the two modules'
+docstrings. In short:
+
+- Prices are per 100 of face value, without accrued interest. `end_of_day` is
+  for settlement the next business day, `buy` and `sell` for the same day.
+  They are the prices the Treasury uses for its federal accounts, not trades.
+- `end_of_day` of the last day is NULL until the site has it, on a later day.
+- From May to the end of August 2008, `security_type`, `coupon` and
+  `maturity` are NULL: join `rates.treasury_auctions` on `cusip`. It has no
+  bills: those months' bills have prices and nothing else.
+- `coupon` and `high_yield` are in percent a year.
+- The latest security of a maturity is found with `term`, not only
+  `original_term`: an old 5-Year can be sold again as the new 2-Year.
+
+**Not scheduled: to decide.** The prices are a page of TreasuryDirect with a
+CSV button, not a documented service. The site's
+[terms](https://www.treasurydirect.gov/legal-information/terms) allow its
+material to be downloaded for personal, non-commercial use, and say nothing of
+programs. Its `robots.txt` closes the whole site to crawlers other than its own
+search engine's. The auctions come from its
+[API](https://www.treasurydirect.gov/legal-information/developers/web-api-terms),
+which is made for programs. So both run by hand, two seconds between requests.
+Reading one page every evening means giving `treasury-prices` a `schedule`,
+once someone has decided that this use is fine.
+
+```bash
+# A trial, without the database: Parquet files.
+python scripts/fetch_treasuries.py --out data/treasuries 2026-12-18 2026-12-23
+
+ingest run treasury-auctions                                       # under a minute
+ingest run treasury-prices --since 2026-12-01 --until 2026-12-23   # about 4.5 s a day
+```
+
+A backfill that stops is started again with `--since` and the last day in its
+log. The log also warns of each weekday without a file: check that they are
+holidays.
 
 ### `options-chain-iv`
 
@@ -445,6 +491,7 @@ flagged `expiry_rejected`) when:
 | 256 | `short_maturity` | under 7 days |
 | 512 | `rate_fallback` | DF from FRED, not from the session's European parity |
 | 1024 | `spot_mismatch` | history only: the chain is of another moment than the stored close (#113, see `options-chain-history-iv`) |
+| 2048 | `off_grid_strike` | no listed contract can have this strike: the row is corrupt (see "Impossible strikes"). Always with 64: no implied vol is computed |
 
 A bit never changes meaning; new ones are added. The thresholds are starting
 values, to be fixed by WP 31's literature review (lot L0).
@@ -465,7 +512,37 @@ WHERE flags & 247 = 0
 
 `stale` (8) is never set in the history; in the snapshot it is for the
 consumer to weigh. With `rate_fallback`, DF is FRED's; with `spot_mismatch`,
-the stored close is not the chain's underlying (below).
+the stored close is not the chain's underlying (below). `off_grid_strike` needs
+no bit of its own in the filter: its quotes carry `iv_failed`.
+
+**Impossible strikes (#124).** On 2024-07-09, 4,088 ^SPX rows of the history
+have strikes such as 180.80 or 1,265,091.25, and 20 rows of 2023-08-16 have
+strikes that are not multiples of 5. Computed like the others, 2,717 of the
+first passed the filter above. The rule (`data_ingest/options/strikes.py`):
+
+| Options | A strike is a multiple of |
+|---|---|
+| roots `SPX`, `SPXW`, `SPXO`, `SPX/SPXW` | 5 |
+| root `XSP` | 0.50 |
+| every option, ETFs and stocks included | 0.001, and under 100,000: what an OSI symbol can write |
+
+A row that breaks it stays in the raw chain, as the source gave it: the loaders
+of `options.chain_history` log it and `scripts/check_chain_history.py` counts
+it. In `chain_iv` and `chain_history_iv` its quote is flagged 2048 and 64, with
+no European price and no vol, and no parity fit reads it, so the other numbers
+of the session are those of the chain without it. An index expiry left with
+under 5 pairs is rejected (`too_few_pairs`) and, as always then, has no quote
+rows at all.
+
+- **ETFs and stocks have no tighter rule**: a split or a special dividend moves
+  the strikes of real contracts off the listing grid.
+  `scripts/check_strike_grid.py` counts theirs that are not multiples of 0.50.
+- **A corrupt strike that falls on the grid is not seen.** A session with many
+  strikes off it is to be reloaded, not only filtered.
+- **Sessions computed before the rule keep their rows** until they are
+  computed again. `scripts/check_strike_grid.py` (read only) lists them for
+  every ticker of the four option tables, with the rows that still pass the
+  filter; `--files` says whether the vendor's file has them too.
 
 **Parity outliers (#114, version 7).** A European pair is one when its
 residual from the fitted line, |C − P − DF (F − K)|, exceeds
@@ -949,8 +1026,8 @@ one method across sources.
   file is read again. To force a reload, delete the loader's registry rows:
   `DELETE FROM options.chain_history_loads WHERE source = 'optionsdx'`.
 - **Acceptance checks** (#50, #51): `scripts/check_chain_history.py` counts,
-  per source and ticker, the sessions missing, the crossed quotes, the
-  monthly expiries quoted under both SPX and SPXW, and the days whose
+  per source and ticker, the sessions missing, the crossed quotes, the strikes
+  off the listed grid, the monthly expiries quoted under both SPX and SPXW, and the days whose
   put-call parity is violated beyond the spread
   (`data_ingest/options/history_checks.py`), on the files or, with `--db`,
   on the stored rows. On the American ETF options, parity is fitted on the
