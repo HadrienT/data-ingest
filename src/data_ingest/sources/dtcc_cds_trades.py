@@ -61,9 +61,9 @@ Old files leave the free archive as the other DTCC ones do (see
 read and the one of 2024-09-01 was in cold storage. `--full` asks for 740 days
 only; give `--since` to reach further.
 
-**Not scheduled yet** (`schedule = None`): it gets no DAG and `ingest run
---all` skips it. `ingest run dtcc-cds-trades --since D --dry-run` shows what a
-run would write.
+A run re-reads a week. `ingest run dtcc-cds-trades --since D --until D
+--dry-run` shows what a run would write; it holds the whole range in memory,
+so give it a few weeks at most. A real run holds one day.
 """
 
 from __future__ import annotations
@@ -216,9 +216,8 @@ class DtccCdsTrades(Source):
     name = "dtcc-cds-trades"
     description = "Single-name CDS trades (entity, maturity, coupon, upfront, spread) from DTCC's public dissemination"
     write_mode = WriteMode.UPSERT
-    # Manual until the maintainer turns it on. With the other DTCC sources, it
-    # would be "45 5 * * *": the file of a UTC day is published after midnight.
-    schedule = None
+    # The file of a UTC day is published after midnight UTC.
+    schedule = "45 5 * * *"
     lookback_days = 7
 
     table = TableSpec(

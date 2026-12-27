@@ -185,6 +185,31 @@ one of them is lost each day from about 25 December 2026:
 euro --since 2024-12-23 --until 2024-12-31
 ```
 
+## Backfilling the CDS trades
+
+`credit.dtcc_cds_trades` starts the week its schedule was turned on. DTCC's
+older files are still downloadable (on 26 December 2026, back to 2 September
+2024) and leave for cold storage over time, so load them once, soon. From
+`~/data-ingest`, once this version is deployed:
+
+```bash
+cd ~/data-ingest
+cds() { docker compose run --rm --no-deps ingest run dtcc-cds-trades "$@"; }
+cds --since 2024-09-02 --until 2024-09-06 --dry-run   # writes nothing
+cds --since 2024-09-02
+```
+
+The dry run should say "5 day(s) read: 5 with a file". It holds its whole range
+in memory: keep it to a few weeks. The real run holds one day, writes it in a
+transaction of its own, and can be stopped and run again with the same command.
+It ends with the days read and the reason of each one without a file. A few
+Sundays have none ("not published"); "in cold storage" means lost.
+
+Measured on 27 December 2026: the 30 files of September 2025 took 11 seconds to
+download and parse and gave 45,000 rows. At that pace the 850 days take five
+minutes, plus the writes, and give about 1.3 million rows: some 400 MB, then
+200 MB a year (330 bytes a row, indexes included).
+
 ## Deployment
 
 **Updating is automatic**: merging into `main` deploys. Every two minutes a
