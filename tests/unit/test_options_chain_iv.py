@@ -349,6 +349,33 @@ def test_american_vols_are_deamericanized_back_to_sigma(american_day):
     assert expiries["carry_forward_gap"].abs().max() < 0.5
 
 
+@pytest.mark.parametrize("moved", [-0.0025, 0.0025])
+def test_a_spot_that_moved_since_the_close_is_the_expirys_gap_not_its_pairs_defect(moved):
+    """#117: quotes that agree with each other, of a moment when SPY was 25 bp
+    from its stored close, several half-bands. The one pair whose call is off
+    is the only one flagged."""
+    short = date(2026, 12, 4)  # before the ex-date: the bounds are at their tightest
+    chain = spy_chain(expiries=(short, date(2027, 6, 17)))
+    broken = (chain["strike"] == 720.0) & (chain["option_type"] == "call") & (chain["expiry"] == short)
+    chain.loc[broken, ["bid", "ask"]] += 5.0
+    close = SPY_SPOT / (1.0 + moved)
+    rows, day = iv.compute(day_inputs(pd.concat([spx_chain(), chain], ignore_index=True), closes={"^GSPC": SPOT, "SPY": close}))
+    spy = day.expiries[day.expiries["ticker"] == "SPY"].set_index("expiry")
+    assert (spy["status"] == "accepted").all()
+    assert (spy["carry_forward_gap"].abs() > 3.0 * spy["parity_half_band"]).all()
+    assert (np.sign(spy["carry_forward_gap"]) == np.sign(moved)).all()
+    flagged = rows[(rows["ticker"] == "SPY") & (rows["flags"] & int(Flag.PARITY_OUTLIER) != 0)]
+    assert set(zip(flagged["expiry"], flagged["strike"])) == {(short, 720.0)}
+    assert spy["n_bound_violations"].to_dict() == {short: 1, date(2027, 6, 17): 0}
+    # At the close, as until version 9, the near pairs of the short expiry fail.
+    row = spy.loc[short]
+    at_close, _ = iv.carry_of("SPY", day_inputs(chain), close, row["implied_rate"], short)
+    _, before = iv._american_bounds(chain[chain["expiry"] == short], at_close, row["discount"], row["ttm"])
+    assert before > 5
+    implied = iv._at_implied_spot(at_close, row["ttm"], row["parity_forward"])
+    assert implied.spot == pytest.approx(SPY_SPOT, rel=3e-4) and implied.forward(row["ttm"]) == pytest.approx(row["parity_forward"], rel=1e-12)
+
+
 def test_the_stored_dividends_reproduce_the_american_forwards(american_day):
     """#41: F(T) = (S - PV(dividends <= T)) / DF(T), the PV at the expiry's
     own rate, from the stored schedule alone. Shares and premiums are paid on

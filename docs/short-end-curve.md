@@ -231,7 +231,7 @@ to 4.5 (0.5) for T+3 when rates were at 0.4 and 0.1 %, too low for this measure.
 
 ### The recompute
 
-Not launched on 26 December, and to run once: it covers both decisions and version 9 (below). After the deploy, from
+Not launched on 26 December, and to run once: it covers both decisions and versions 9 and 10 (below). After the deploy, from
 `~/data-ingest`, and with no merge during it: a deploy does not wait for a manual run. Nothing locks a day, and two runs that write the same one
 end in a duplicate key and a rollback: the daily DAG is paused first, and only one of these
 commands runs at a time. The server had 12 to 41 GB free on 23 December: look before
@@ -262,8 +262,8 @@ docker compose run --rm --no-deps ingest run options-chain-history-iv --since 20
 # 4. All three must say 0: rows of an older version, expiries without DF's days, and ETF or
 #    stock expiries without the forward's.
 docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "
-  SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 9)
-       + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 9) AS old_loads,
+  SELECT (SELECT count(*) FROM options.chain_history_iv_loads WHERE method_version < 10)
+       + (SELECT count(*) FROM options.chain_iv_loads WHERE method_version < 10) AS old_loads,
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL)
        + (SELECT count(*) FROM options.chain_iv_expiries WHERE discount IS NOT NULL AND discount_ttm IS NULL) AS no_discount_ttm,
          (SELECT count(*) FROM options.chain_history_iv_expiries WHERE exercise = '\''american'\'' AND discount IS NOT NULL AND carry_ttm IS NULL)
@@ -278,7 +278,7 @@ docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_
   2025-12-24 in the history: every ^SPX expiry of that early close is rejected (#129), so
   the ticker is never registered and each run computes that day again. A chain loaded during
   the recompute is listed too: run its year again.
-- **To resume**: the same commands. Without `--full`, a run skips what is at version 9.
+- **To resume**: the same commands. Without `--full`, a run skips what is at version 10.
 - **Duration**: the last runs took 4 h 44 for 21,823 ETF days with 12 workers and 1 h 21 for
   4,370 ^SPX days; the vacuums come on top. Extrapolated, not measured on this version; counting
   the ETFs' days adds no tree and no fit. In all, 7.5 to 8.5 hours with the snapshot.
@@ -321,6 +321,13 @@ SELECT 'snapshot', NULL, date, 'spxo' FROM options.chain_iv_expiries
 WHERE root = 'SPXO' AND rejection_reason = 'unknown_root' GROUP BY date
 ORDER BY 1, 3, 2;
 ```
+
+### What version 10 changes (27 December 2026)
+
+Bit 16 of the ETFs' and stocks' quotes and `n_bound_violations` of their expiries (#117,
+"American parity bounds" in [`sources.md`](sources.md)). No forward, vol or rejection moves,
+and nothing of ^SPX and ^XSP. Every session is due: the recompute above does it with the rest,
+at no extra cost if it was not launched before.
 
 ## In short
 

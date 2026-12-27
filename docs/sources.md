@@ -484,7 +484,7 @@ flagged `expiry_rejected`) when:
 | 2 | `wide_spread` | (ask − bid) / mid above 50 % |
 | 4 | `below_two_ticks` | mid under two ticks (SPX: 0.05/0.10; XSP, SPY, QQQ, IWM: 0.01; other equities: 0.01/0.05) |
 | 8 | `stale` | same bid and ask as the previous snapshot, no trade since its session closed |
-| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`) or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
+| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`, S the spot the expiry's quotes imply, see "American parity bounds") or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
 | 32 | `expiry_rejected` | see above |
 | 64 | `iv_failed` | no implied vol: no mid, or a price outside Black's range |
 | 128 | `not_otm` | the ITM side, kept near the forward for the call/put diagnostic only |
@@ -581,6 +581,24 @@ put mids disagree there; on 0.24 % of the expiry-days the whole neighbourhood
 of the money is off the line by more than half a half-spread, a few basis
 points of forward.
 
+**American parity bounds (#117, version 10).** S in the bounds is the spot
+whose forward is the expiry's `parity_forward`, not the stored close. The
+options and the close are quoted at different moments, and the gap (a median of
+7 to 19 bp of the spot on SPY, QQQ and IWM) is wider than the half-band on
+45 to 68 % of the accepted expiries: until version 9 the bit then fell on pairs
+whose call and put agree with each other. It now says that a pair disagrees
+with the other pairs of its expiry.
+
+- `carry_forward_gap` still holds the gap from the close. It is a property of
+  the expiry, and the bit no longer reports it.
+- The forward and the vols are unchanged: they rest on the close. Near the
+  money a gap of g (a fraction of the spot) moves a call's vol by about
+  g √(2π / T) / 2 and the put's by as much the other way: 0.44 vol point for
+  10 bp at 30 days. A consumer that needs better filters on
+  `carry_forward_gap`, or averages the two sides near the money.
+- An expiry with under 3 pairs near the money, rejected anyway, keeps the
+  bounds at the close.
+
 **Tables.**
 - `options.chain_iv`: one row per kept quote and day, keyed like the chain:
   `(date, ticker, expiry, root, option_type, strike)`. The columns are those
@@ -615,7 +633,8 @@ points of forward.
     the chain's, with the settings of `chain_snapshot_loads`;
   - `method_version`: that of the last change to the ticker's kind of chain,
     European or American (an ETF's rows stayed at 6 while version 7 changed
-    only the European chains; versions 8 and 9 change the curve, so both);
+    only the European chains; versions 8 and 9 change the curve, so both;
+    version 10 changes only the American chains, and numbers both);
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates;
@@ -964,7 +983,8 @@ repeated. CME's own files cannot be fetched by a script under its terms.
 
 `final-settlements` is the cash settlement value of each expired index
 derivative series family, `refdata.final_settlements (trading_class, expiry,
-value)`, as quant-trading reads it: the SOQ for SPX monthlies and for ES,
+value)`, as quant-trading reads it: the SOQ for SPX monthlies, for the SPXO
+expiries listed in `refdata.contracts` (#139) and for ES,
 MES, RTY and M2K quarterlies, the official close for SPXW and XSP (every
 trading day since 2022-05-16), from Cboe's published index histories; for NQ
 and MNQ quarterlies the Nasdaq-100 SOQ, Nasdaq's `XQO` read from FRED
@@ -1093,7 +1113,7 @@ version, so a stopped backfill resumes; `--full` recomputes everything and
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
 its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
 after each, and the table reuses the space instead of growing by its size (the commands of the
-recompute, version 9 included: [`short-end-curve.md`](short-end-curve.md)). On
+recompute, version 10 included: [`short-end-curve.md`](short-end-curve.md)). On
 the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
 55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
 computes n days at once in worker processes (one by default), with the same
