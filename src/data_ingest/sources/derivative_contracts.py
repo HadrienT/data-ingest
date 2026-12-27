@@ -10,6 +10,7 @@ Two origins, both stated per row in `origin`:
   the day the contract is known to be listed, not the day it was. A strike
   listed during a session is in the table only after the evening's snapshot.
   A root that is not a known class (an adjusted root such as AAPL1) is left out and counted in the log: its terms are not known.
+  A row whose strike no listed contract can have (`options/strikes.py`, #124) is left out and logged too.
 - **Futures**, from the quarterly listing rule (`_derivatives.py`), for
   every product from its `valid_from` to a little over a year ahead.
 
@@ -91,6 +92,7 @@ from psycopg import sql
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
+from ..options import strikes
 from ._derivatives import (
     LISTED_BEFORE_EXPIRY,
     OCC_MEMOS,
@@ -183,14 +185,19 @@ def option_rows(seen: pd.DataFrame, sessions: Optional[tuple] = None) -> tuple[L
     """Rows for the chain's (root, expiry, option_type, strike, first_seen),
     and how many were left out for an unknown root. With a column `until`,
     the effective date of the root's next split, the contract is closed the
-    day before it."""
-    rows, unknown = [], 0
+    day before it. A strike no listed contract can have (options/strikes.py,
+    #124) is a corrupt row, left out and logged: a contract stored here is
+    never edited."""
+    rows, unknown, corrupt = [], 0, {}
     for r in seen.itertuples(index=False):
         product = PRODUCTS.get(r.root)
         if product is None or product.sec_type != "OPT" or r.expiry < product.valid_from:
             unknown += 1
             continue
         strike = Decimal(str(round(float(r.strike), 3)))
+        if strikes.off_grid(r.root, float(strike)):
+            corrupt[r.root] = corrupt.get(r.root, 0) + 1
+            continue
         right = "C" if r.option_type == "call" else "P"
         row = _row(product, r.expiry, max(r.first_seen, product.valid_from), "chain", right, strike, sessions)
         until = getattr(r, "until", None)
@@ -199,6 +206,8 @@ def option_rows(seen: pd.DataFrame, sessions: Optional[tuple] = None) -> tuple[L
             if row["valid_to"] < row["valid_from"]:
                 continue
         rows.append(row)
+    if corrupt:
+        logger.warning("derivative-contracts: chain rows with a strike off the listed grid left out: %s", corrupt)
     return rows, unknown
 
 
