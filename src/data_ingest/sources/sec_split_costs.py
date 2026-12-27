@@ -56,8 +56,16 @@ COGS does; others include it. That is also true of the totals
 two earlier years the filing repeats; where the lines have changed since, they
 do not add up and are refused.
 
+**A tagged total can be a part.** Regeneron's 10-K for 2020 tags the cost of
+its contract manufacturing without a dimension for the two earlier years;
+American Tower and Crown Castle tag their services so, and their towers under
+another tag. In a filing that is read, a tagged total is checked the same way:
+when the statement proves a larger cost, that one is written, with the tagged
+figure in `detail`, and `fundamentals-items` prefers it.
+
 **Which filings.** The 10-Ks (and 10-K/As) of `fundamentals.sec_facts` whose
-latest fiscal year has no undimensioned cost of revenue: those filed in the
+latest fiscal year has no undimensioned cost of revenue, and those of
+`PARTIAL_TOTALS`: those filed in the
 window on a routine run, all of them with `--full` (one or two requests each,
 a few megabytes read and not kept). Quarters are not read: the signals that
 use the gross profit are annual.
@@ -67,7 +75,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from itertools import product
 from typing import Dict, Iterator, List, Optional, Tuple
@@ -151,6 +159,7 @@ BELOW_GROSS_PROFIT = _us_gaap(
 ) | {
     # Tags of the companies themselves, read in their 10-Ks on 2026-12-27
     "bkr:RestructuringImpairmentAndOther",
+    "cci:AcquisitionAndIntegrationCosts",
     "ge:BenefitCostIncomeNonoperating",
     "ge:InterestAndOtherFinancialCharges",
     "hal:SAPS4UpgradeExpense",
@@ -191,6 +200,14 @@ BELOW_GROSS_PROFIT_OF: Dict[int, frozenset] = {
     1053507: _us_gaap("OtherCostAndExpenseOperating"),
 }
 
+#: Companies whose total is a part: every 10-K of theirs is read. The tower
+#: companies tag their services as the cost of goods and services, and the
+#: cost of the towers, twenty times larger, apart.
+PARTIAL_TOTALS = (
+    1051470,  # Crown Castle, every year
+    1053507,  # American Tower, until its 10-K for 2019
+)
+
 PRODUCT_AXIS = "srt:ProductOrServiceAxis"
 
 #: The total of the costs: an equation may stop there.
@@ -229,18 +246,44 @@ def local(name: str) -> str:
 
 def split_costs(filing: FilingXbrl, cik: int) -> List[SplitCost]:
     """One result per fiscal year of the filing's income statement that has a
-    cost of revenue by line and no total."""
+    cost of revenue by line and no total, or a total proved to be a part."""
     years: Dict[Period, Figures] = defaultdict(lambda: defaultdict(dict))
     for fact in filing.facts:
         if fact.unit == "USD" and ANNUAL_DAYS[0] <= (fact.end - fact.start).days <= ANNUAL_DAYS[1]:
             years[(fact.start, fact.end)][fact.concept][fact.dimensions] = fact
     results = []
     for period, figures in sorted(years.items(), key=lambda y: (y[0][1], y[0][0])):
-        if any(() in figures.get(c, {}) for c in SPLIT_COSTS):
+        tagged = _tagged_total(figures)
+        if tagged is not None:
+            whole = _whole_cost(filing.trees, figures, period, cik, tagged)
+            if whole is not None:
+                results.append(whole)
             continue
         if any(len(d) == 1 for c in SPLIT_COSTS for d in figures.get(c, {})) and _has_statement(figures):
             results.append(_split_cost(filing.trees, figures, period, cik))
     return results
+
+
+def _tagged_total(figures: Figures) -> Optional[float]:
+    """The cost `fundamentals-items` reads from the tags without a dimension."""
+    of = {c: figures[f"us-gaap:{c}"][()].value for c in COST_TAGS if () in figures.get(f"us-gaap:{c}", {})}
+    for tags in (COST_TAGS[:1], COST_TAGS[1:2], COST_TAGS[2:4], COST_TAGS[4:]):
+        if any(t in of for t in tags):
+            return sum(of.get(t, 0.0) for t in tags)
+    return None
+
+
+def _whole_cost(trees: Dict[str, Tree], figures: Figures, period: Period, cik: int,
+                tagged: float) -> Optional[SplitCost]:
+    """The proved cost of a year whose tagged total is only a part of it, else
+    None: the total stands unless the statement contradicts it."""
+    parts = {c: {d: f for d, f in of.items() if d} if c in SPLIT_COSTS else of for c, of in figures.items()}
+    for candidate in (figures, parts):
+        result = _split_cost(trees, candidate, period, cik)
+        if result.status == "verified":
+            larger = result.value > tagged * (1 + MAX_GAP)
+            return replace(result, detail=f"tagged without a dimension: {tagged:.0f}") if larger else None
+    return None
 
 
 def _has_statement(figures: Figures) -> bool:
@@ -276,6 +319,8 @@ def _attempts(tree: Tree, figures: Figures, period: Period, cik: int) -> Iterato
             continue
         axes = sorted({d[0][0] for c, _ in children if c in SPLIT_COSTS
                        for d in figures.get(c, {}) if len(d) == 1})
+        if not axes and any(() in figures.get(c, {}) for c, _ in children if c in SPLIT_COSTS):
+            axes = [PRODUCT_AXIS]  # a tagged total: nothing to add up on an axis
         for axis in axes:
             yield _attempt(tree, parent, axis, figures, period, cik)
 
@@ -443,13 +488,14 @@ class SecSplitCosts(Source):
                 SELECT DISTINCT ON (cik, accession) cik, accession, form, filed, period_start, period_end
                 FROM annual ORDER BY cik, accession, period_end DESC, period_start
             )
-            SELECT * FROM latest l WHERE NOT EXISTS (
+            SELECT * FROM latest l WHERE cik = ANY(%(partial)s) OR NOT EXISTS (
                 SELECT 1 FROM annual a WHERE a.cik = l.cik AND a.accession = l.accession
                   AND a.period_end = l.period_end AND a.concept = ANY(%(costs)s))
             ORDER BY filed, cik, accession
         """).format(facts=sql.Identifier(*self.facts))
         return conn.execute(query, {
             "low": ANNUAL_DAYS[0], "high": ANNUAL_DAYS[1], "since": since, "costs": list(COST_TAGS),
+            "partial": list(PARTIAL_TOTALS),
             "concepts": [*COST_TAGS, "NetIncomeLoss", "ProfitLoss", "OperatingIncomeLoss"],
         }).fetchall()
 

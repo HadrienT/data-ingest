@@ -118,6 +118,13 @@ def test_only_the_10ks_without_a_total_cost_are_read(db, edgar):
         ("old", "no_split_cost", None, "no XBRL instance")]
 
 
+def test_every_10k_of_a_company_with_partial_totals_is_read(db, edgar, monkeypatch):
+    monkeypatch.setattr(sec_split_costs, "PARTIAL_TOTALS", (1,))
+    _write_facts(db, ("tagged", NEW, "10-K", {"NetIncomeLoss": 10, "CostOfRevenue": 600}))
+    run_source(db, _Splits(), Window.recent(30))
+    assert edgar[1] == ["tagged"]
+
+
 def test_a_verified_sum_gives_the_gross_profit_and_a_refused_one_nothing(db, edgar):
     filings, _ = edgar
     income = {"NetIncomeLoss": 10, "Revenues": 1000}

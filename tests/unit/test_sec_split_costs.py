@@ -156,6 +156,24 @@ def test_a_year_with_a_total_or_without_a_cost_gives_nothing():
     assert split_costs(FilingXbrl(no_cost, {"s": STATEMENT}), 1) == []
 
 
+def test_a_tagged_total_that_is_one_of_the_parts_is_replaced():
+    # Regeneron: 300 is the services' cost, tagged without its dimension too.
+    r = result([*lines(), fact(COGS, 300)], STATEMENT)
+    assert (r.status, r.value, r.detail) == ("verified", 900, "tagged without a dimension: 300")
+
+
+def test_a_total_next_to_another_cost_of_revenue_is_completed():
+    towers = "us-gaap:DirectCostsOfLeasedAndRentedPropertyOrEquipment"  # Crown Castle
+    tree = {**STATEMENT, TOTAL: [*STATEMENT[TOTAL], (towers, 1.0)]}
+    r = result([fact(REVENUE, 1000), fact(TOTAL, 650), fact(SGA, 50), fact(COGS, 40), fact(towers, 560)], tree)
+    assert (r.status, r.value) == ("verified", 600)
+
+
+def test_a_tagged_total_stands_when_nothing_is_proved():
+    facts = [fact("us-gaap:NetIncomeLoss", 1), *lines(total=1200), fact(COGS, 300)]
+    assert split_costs(FilingXbrl(facts, {"s": STATEMENT}), 1) == []
+
+
 def test_parts_with_two_dimensions_are_not_read():
     note = fact(COGS, 40, "us-gaap:ProductMember", extra=[(SEGMENT, "x:AviationMember")])
     assert result([*lines(), note], STATEMENT).value == 900

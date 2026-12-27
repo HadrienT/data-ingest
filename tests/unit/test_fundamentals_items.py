@@ -350,10 +350,11 @@ def test_a_verified_split_cost_gives_the_cost_and_the_gross_profit():
     assert (profit["value"], profit["concept"]) == (300, "Revenues - (CostOfRevenue[srt:ProductOrServiceAxis: A + B])")
 
 
-def test_a_tagged_total_comes_before_a_split_cost():
-    facts = pd.DataFrame([fact("Revenues", 1000, days=364), fact("CostOfServices", 650, days=364)])
+def test_a_split_cost_replaces_a_total_proved_to_be_a_part():
+    # sec-split-costs writes one only then.
+    facts = pd.DataFrame([fact("Revenues", 1000, days=364), fact("CostOfServices", 50, days=364)])
     out = compute_items(facts, pd.DataFrame([split(700)], columns=SPLIT_COLUMNS))
-    assert one(out, "cost_of_goods_sold")["concept"] == "CostOfServices"
+    assert one(out, "cost_of_goods_sold")["value"] == 700
 
 
 def test_a_split_cost_stays_in_its_filing():

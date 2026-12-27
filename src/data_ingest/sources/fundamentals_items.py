@@ -78,7 +78,8 @@ Income statement and cash flows (durations):
   (`sec-split-costs`), which holds only sums the filing's own income
   statement proves. `concept` then names the parts, as in
   `CostOfGoodsAndServicesSold[srt:ProductOrServiceAxis: ProductMember +
-  ServiceMember]`.
+  ServiceMember]`. That sum also replaces a tagged total that the statement
+  proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
   `GrossProfit`, else `revenue - cost_of_goods_sold` as mapped above (both
   needed, from the same filing and period).
@@ -218,7 +219,8 @@ def diff(a: str, b: str) -> Rule:
 
 
 #: Not an XBRL tag: the verified sum of `fundamentals.sec_split_costs`, read
-#: where the filing has no total. `concept` gets the formula of the sum.
+#: where the filing has no total, or tags a part as if it were the total.
+#: `concept` gets the formula of the sum.
 SPLIT_COST = "SplitCostOfRevenue"
 SPLIT_COLUMNS = ["cik", "accession", "period_end", "duration_days", "value", "formula"]
 
@@ -271,11 +273,11 @@ DURATION_ITEMS: Dict[str, Sequence[Rule]] = {
         tag("RevenuesNetOfInterestExpense"),
     ),
     "cost_of_goods_sold": (
+        tag(SPLIT_COST),  # only where there is no total, or one proved to be a part
         tag("CostOfRevenue"),
         tag("CostOfGoodsAndServicesSold"),
         Rule(("CostOfGoodsSold", "CostOfServices"), optional=("CostOfGoodsSold", "CostOfServices")),
         tag("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization"),
-        tag(SPLIT_COST),
     ),
     "net_income": (
         tag("NetIncomeLoss"),

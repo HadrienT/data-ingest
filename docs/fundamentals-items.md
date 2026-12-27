@@ -330,10 +330,8 @@ Checks, on the 517 10-Ks without a total cost that these 49 companies filed
 since 2009: 724 sums verified, a year counted once per 10-K that reports it. For
 46 fiscal years another filing of the company tags a total: 24 agree within
 0.1 % and 31 within 1 %. Ten others differ by 1.5 to 15 %, as a year restated in a
-later filing does (their causes were not checked one by one). In the last five,
-**the total is the one that is wrong**. American Tower tagged its services alone without a dimension in its 10-K for 2019, Regeneron
-its own products alone in the one for 2020: `items` holds those figures, much
-too low, and nothing corrects them.
+later filing does (their causes were not checked one by one). In the last
+five, **the tagged total is the one that is wrong** (next section).
 
 **Before 2018 almost nothing is verified**: the same companies had a tag per
 line then (`CasinoExpenses`, `DirectCostsOfHotels`,
@@ -350,6 +348,38 @@ What it adds to `share_annual`, in points, for these companies only (a
 In 2026 COGS goes from 62 to 69 % of the members and the gross profit from 63
 to 70 %. On the non-financial members, the gross profit goes from 72 % to about
 80 % (33 more of 426), against 83 % if all 46 had been accepted.
+
+### Tagged totals that are a part of the cost
+
+A tag without a dimension should be the total; some filers put it on one line.
+They were looked for on 2026-12-27 in the company facts of the 338 members of
+today that tag a cost and a revenue (4,241 10-Ks).
+
+**Proved wrong, and corrected** through `sec-split-costs`, which replaces the
+tagged figure by the sum the income statement proves:
+
+| Company | What the tag held | 10-Ks |
+|---|---|---|
+| American Tower | its services (43 million for 2019, instead of 2,217) | all until the one for 2019 |
+| Crown Castle | its services (113 million for 2025, instead of 1,105) | all; the gap is only 2 % in the 10-Ks for 2022 to 2024. Not fixed: 2024 in the 10-K for 2024, whose equation does not hold (its 10-K for 2025 gives it) |
+| Regeneron | its contract manufacturing (403 million for 2019, instead of 765) | 2018 and 2019 in the 10-K for 2020 |
+
+**Not corrected: the tag is one cost among several.** 45 companies that tag no
+gross profit have, in at least one 10-K, more than a fifth of the cost left
+unexplained by the usual overheads. The latest such 10-K of each was opened.
+American Tower and Crown Castle are two of them. For about half the rest is
+overheads under another name (Amazon, Kroger, Expedia, Gilead) and the cost
+stands. For these it is a cost of what is sold, so the gross profit computed
+is too high: CenterPoint (a cost of 4 million for a revenue of 9,357), AEP,
+Alliant, NiSource, Pinnacle West, PSEG and WEC (the energy they buy, or a part
+of it, without operations and maintenance), CVS (without the medical claims),
+Kinder Morgan, EQT and Chevron (without the operating costs), Yum (without the
+franchise costs). The rule of `sec-split-costs` refuses the same costs when
+they are split.
+
+The search finds the large cases, not a line that is 10 % too low. It cannot
+judge a year with neither an operating income nor a total of the costs (33
+companies, 17 of them for every year), and the past members were not searched.
 
 Checks on the facts, where both alternatives are tagged in one filing
 for one period (share within 1 %):
