@@ -288,7 +288,7 @@ docker compose exec airflow-scheduler airflow dags unpause ingest_options_chain_
 
 ### What version 9 changes (26 December 2026)
 
-Two fixes, on few sessions. Every row still takes the new version number, the ETFs' too,
+Three fixes, on few sessions. Every row still takes the new version number, the ETFs' too,
 since the curve is one: a recompute already made at version 8 is due again as a whole. If it
 was, the sessions below are the only ones whose numbers move, and running the two commands
 with `--since D --until D` on each is enough; the others then stay labelled 8,
@@ -302,8 +302,13 @@ and the first count of step 4 above is not 0.
 - **SPXO** (#130): the snapshot's sessions from 2026-11-27 that hold the root (33 expiry rows
   to 2026-12-22, on the expiries of 2026-12-16, 2027-01-20 and 2027-02-17), every ticker of
   the day, since the curve can gain a node. The history has no SPXO.
+- **Impossible strikes** (#124): the sessions with a strike off the listed grid. The issue
+  names two, ^SPX on 2023-08-16 and 2024-07-09, both in the history; its rows of the second still
+  pass the recommended filter until it is recomputed. The query below does not find these sessions:
+  `python scripts/check_strike_grid.py` does, for every ticker (see "Impossible strikes" in
+  [`sources.md`](sources.md)). Reload 2024-07-09 first if the vendor's file is now right.
 
-The list, read only:
+The list for the first two, read only:
 
 ```sql
 SELECT 'history' AS chain, source, date, 'fred' AS why FROM options.chain_history_iv_loads

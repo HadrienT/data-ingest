@@ -143,9 +143,11 @@ def tidy(root: Path, today: date, busy: Collection[Path] = (), max_bytes: int = 
         for (_, stem), paths in _closed_days(root, today, busy).items():
             if total <= max_bytes:
                 break
-            for path in paths:
-                total -= path.stat().st_size
-                path.unlink()
-            done["removed"] += 1
-            logger.warning("Removed the events of %s: the recordings weigh more than %d bytes", stem.name, max_bytes)
+            weights = {path: path.stat().st_size for path in paths}
+            gone = _remove(paths)
+            total -= sum(weight for path, weight in weights.items() if not path.exists())
+            if gone:
+                done["removed"] += 1
+                logger.warning("Removed the events of %s: the recordings weigh more than %d bytes",
+                               stem.name, max_bytes)
     return done

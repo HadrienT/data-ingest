@@ -111,7 +111,9 @@ the count is NULL until then, and stays so if the file cannot be read. The days
 left open by a stop, and those nobody recorded, are closed the same way by the
 housekeeping: for the former that drops a record cut short at the end of the
 file, and the zeros a power cut can leave there, as resuming it would (#126: a
-sequence number is never 0), with the record the zeros start in. A failure is a warning in the service's log.
+sequence number is never 0), with the record the zeros start in. A day already
+closed whose plain file does not hold the events its sidecar counts is closed
+again, before it is compressed. A failure is a warning in the service's log.
 
 While the service is down nobody writes the sidecar: the catalogue adds the
 time since then once it is more than a minute old. A day recorded before the
