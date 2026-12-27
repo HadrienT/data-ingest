@@ -23,7 +23,7 @@ consumer needs to know about each one.
 | `dtcc-swaptions` | `rates.dtcc_swaptions` | upsert | `30 5 * * *` |
 | `dtcc-swap-rates` | `rates.dtcc_swap_rates` | upsert | `35 5 * * *` |
 | `dtcc-fx-options` | `fx.dtcc_options` | upsert | `40 5 * * *` |
-| `dtcc-cds-trades` | `credit.dtcc_cds_trades` | upsert | manual, not started |
+| `dtcc-cds-trades` | `credit.dtcc_cds_trades` | upsert | `45 5 * * *` |
 | `treasury-prices` | `rates.treasury_prices` | upsert | manual |
 | `treasury-auctions` | `rates.treasury_auctions` | upsert | manual |
 | `rating-default-rates` | `credit.rating_default_rates` | upsert | `0 7 2 * *` |
@@ -760,8 +760,7 @@ time**, rather than `--full`, which holds two years of rows in memory at once.
 repository: the single-name credit default swaps, 500 to 3,000 messages a weekday,
 with the reference entity, maturity, coupon, upfront payment and sometimes the
 spread. Aggregate spreads by rating come from FRED; this is the only free
-source here of a spread *by issuer*. **It is not scheduled and nothing has
-been loaded**: it runs by hand, until its schedule is set in the source.
+source here of a spread *by issuer*.
 
 - What it gives on banks that issue structured notes, 11 November to 25
   December 2026, 33 weekdays, cancelled trades and repeated
@@ -792,9 +791,8 @@ been loaded**: it runs by hand, until its schedule is set in the source.
 - **A trade is not a quote**: most days an issuer trades at one or two
   maturities, mainly five years.
 - Files older than the other DTCC ones are still there (2 September 2024 on 26
-  December 2026), 100 kB a day. A backfill is
-  `ingest run dtcc-cds-trades --since D --until D`, a day per transaction; with
-  `--dry-run` it writes nothing.
+  December 2026), 100 kB a day. How to load them:
+  [operations.md](operations.md#backfilling-the-cds-trades).
 
 `rating-default-rates` stores the historical one-year default rate of each
 rating category — for S&P, Moody's and Fitch, per calendar year: how many of

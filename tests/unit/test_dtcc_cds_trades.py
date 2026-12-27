@@ -1,6 +1,6 @@
 """dtcc-cds-trades: the parser on rows recorded from the real files of
 2026-12-14 to 2026-12-18 (columns trimmed to the ones read), the source's
-contract, and that merging it starts nothing. The `network` test at the bottom
+contract and its schedule. The `network` test at the bottom
 downloads a real day."""
 
 import csv
@@ -136,12 +136,12 @@ def test_an_empty_file_gives_no_row():
     assert parsed(HEADER) == []
 
 
-def test_no_schedule_so_merging_it_runs_nothing():
+def test_runs_every_morning_in_a_dag_of_its_own_over_the_last_week():
     source = registry.get_source("dtcc-cds-trades")
-    assert source.schedule is None and not source.inputs and source.batch is None
-    assert not any(source.name == s.name for _, members in registry.dag_units() for s in members)
-    # Nor does it add a line to the consumers' freshness table.
-    assert source.datasets() == []
+    assert [s.name for s in dict(registry.dag_units())["dtcc-cds-trades"]] == ["dtcc-cds-trades"]
+    assert (source.schedule, source.schedule_timezone, source.lookback_days) == ("45 5 * * *", "UTC", 7)
+    window = source.default_window()
+    assert not window.full and (window.end - window.start).days == 7
 
 
 def test_fetch_keeps_the_latest_version_and_none_for_what_is_missing(monkeypatch):

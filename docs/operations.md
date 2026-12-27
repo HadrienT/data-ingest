@@ -185,6 +185,36 @@ one of them is lost each day from about 25 December 2026:
 euro --since 2024-12-23 --until 2024-12-31
 ```
 
+## Backfilling the CDS trades
+
+The deploy creates the DAG paused, like every new one. To start the daily run:
+
+```bash
+cd ~/data-ingest
+docker compose exec airflow-scheduler airflow dags unpause ingest_dtcc_cds_trades
+```
+
+It only looks back a week. DTCC's older files go to cold storage over time: on
+27 December 2026 they went back to 2 September 2024, with seven weekdays
+between 11 September and 1 October 2024 already lost. So load them once, soon:
+
+```bash
+cd ~/data-ingest
+cds() { docker compose run --rm --no-deps ingest run dtcc-cds-trades "$@"; }
+cds --since 2024-09-02 --until 2024-09-06 --dry-run   # writes nothing
+cds --since 2024-09-02
+```
+
+The dry run should say "5 day(s) read: 5 with a file". It holds its whole range
+in memory: keep it to a few weeks. The real run holds one day, writes it in a
+transaction of its own, and can be stopped and run again with the same command.
+It ends with the days read and the reason of each one without a file. A few
+Sundays have none ("not published"); "in cold storage" means lost.
+
+Measured on 27 December 2026: the 847 days take about four minutes to download
+and parse, plus the writes, and give 910,000 rows: some 300 MB, then 130 MB a
+year (330 bytes a row, indexes included, on a sample of 19,000).
+
 ## Deployment
 
 **Updating is automatic**: merging into `main` deploys. Every two minutes a
