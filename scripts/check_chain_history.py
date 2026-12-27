@@ -4,7 +4,7 @@ Reads either what the loaders would write (the files, through the loaders'
 own parsers: the default, no database needed) or what is stored
 (`--db`, options.chain_history), and prints, per (source, ticker), the
 counts and shares of `data_ingest.options.history_checks`: sessions present
-and missing, crossed quotes, SPX and SPXW on the monthly expiries, and the
+and missing, crossed quotes, strikes off the listed grid, SPX and SPXW on the monthly expiries, and the
 days that violate put-call parity beyond the spread. Counts only, no
 prices: the output can go in an issue.
 
@@ -97,6 +97,12 @@ def report(summaries) -> str:
             shown = ", ".join(str(d) for d in s.missing[:30])
             more = f" and {len(s.missing) - 30} more" if len(s.missing) > 30 else ""
             lines.append(f"- {s.source} {s.ticker}: missing {shown}{more}")
+    for s in summaries:
+        if s.off_grid:
+            worst = sorted(s.off_grid.items(), key=lambda item: -item[1])[:30]
+            more = f" and {len(s.off_grid) - 30} more sessions" if len(s.off_grid) > 30 else ""
+            lines.append(f"- {s.source} {s.ticker}: strikes off the listed grid on "
+                         + ", ".join(f"{d} ({n:,} rows)" for d, n in worst) + more)
     return "\n".join(lines)
 
 
