@@ -99,6 +99,7 @@ import pandas as pd
 from ..config import DATA_DIR, REFERENCE_DIR
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
+from . import sp500_membership
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +129,11 @@ def load() -> pd.DataFrame:
     """The schemes there is a file for: `sic` always, `gics` on the server."""
     frames = [read(SIC_FILE)]
     if GICS_FILE.exists():
-        frames.insert(0, read(GICS_FILE))
+        gics = read(GICS_FILE)
+        # The file is on the server: a stay withdrawn from the membership by a
+        # commit (CCEP, #109) is still in it until its next refresh there.
+        members = set(sp500_membership.load()["ticker"])
+        frames.insert(0, gics[gics["ticker"].isin(members)])
     else:
         log.warning("%s does not exist: the gics sectors are not written, those of the table stay", GICS_FILE)
     return pd.concat(frames, ignore_index=True)

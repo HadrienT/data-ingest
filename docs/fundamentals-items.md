@@ -112,7 +112,31 @@ in SQL and before it runs, from which year a signal sees enough of the
 index; it is recomputed after each run of its inputs, so it never describes
 an older state of the data than the one the backtest reads.
 
-### Measured on 2026-12-15
+### Measured on 2026-12-27, with the past members (#60)
+
+On EDGAR's company facts for the 822 companies with facts among the 830 that
+were in the index since mid-2009, loaded in a test database. `share_annual`, in
+percent of the members of the time, every other year; in brackets, the same with
+today's members only, as before #60:
+
+| Year | facts | book equity | assets | revenue | COGS | gross profit | net income | dividends | debt total | shares |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2010 | 100 (58) | 68 (45) | 71 (46) | 65 (42) | 42 (26) | 43 (26) | 71 (46) | 56 (38) | 55 (35) | 70 (46) |
+| 2012 | 100 (62) | 91 (57) | 94 (59) | 86 (54) | 57 (35) | 59 (36) | 94 (59) | 74 (48) | 76 (47) | 88 (55) |
+| 2014 | 100 (64) | 93 (60) | 96 (62) | 89 (58) | 58 (36) | 60 (37) | 96 (61) | 79 (53) | 79 (51) | 90 (57) |
+| 2016 | 100 (70) | 95 (67) | 96 (68) | 90 (64) | 58 (40) | 60 (41) | 96 (68) | 78 (57) | 79 (56) | 90 (63) |
+| 2018 | 100 (77) | 96 (73) | 98 (75) | 91 (70) | 61 (46) | 63 (47) | 98 (74) | 78 (61) | 80 (61) | 91 (70) |
+| 2020 | 100 (82) | 97 (80) | 98 (81) | 96 (79) | 64 (51) | 66 (52) | 98 (80) | 81 (67) | 81 (66) | 92 (75) |
+| 2022 | 100 (87) | 97 (85) | 99 (86) | 97 (85) | 62 (53) | 64 (54) | 99 (86) | 80 (71) | 83 (72) | 92 (81) |
+| 2024 | 100 (92) | 98 (90) | 99 (91) | 97 (90) | 62 (56) | 64 (57) | 99 (91) | 78 (73) | 83 (76) | 92 (85) |
+| 2026 | 100 (100) | 98 (98) | 99 (99) | 97 (97) | 62 (62) | 63 (63) | 99 (99) | 79 (79) | 82 (82) | 91 (91) |
+
+"facts" is rounded, and says that the company has facts, at any date. 2010 stays
+low because smaller filers had not started tagging. From 2012 on, a
+past member is about as well covered as a present one; its prices are another
+matter (`prices.raw_daily` has few delisted companies).
+
+### Measured on 2026-12-15, today's members only
 
 On EDGAR's company facts for the 524 companies `sec_facts` held that day,
 fetched with the concept list of this change (what `sec-fundamentals --full`
@@ -154,11 +178,8 @@ What it says:
 - **The universe, not the mapping, limits the early years.** Of the members
   that have facts, an annual book equity, total assets and net income are
   found for 90 to 99 % every year from 2011 (76 to 78 % in 2010, the year
-  smaller filers started tagging), revenue for 85 to 98 %. The "facts" column is the limit: `sec-fundamentals`
-  ingests today's members under today's symbols, so a member of 2010 that
-  has since left the index, or changed its symbol, has no facts. Before a
-  backtest uses the early years, that universe has to grow to the past
-  members.
+  smaller filers started tagging), revenue for 85 to 98 %. The "facts" column was the limit: `sec-fundamentals`
+  read today's members only. It reads the past ones since #60 (table above).
 - **Gross profit and COGS stop at about two thirds.** Banks, insurers and
   REITs report no cost of goods sold: 29 % of the financial companies
   (SIC 6000-6799) have a gross profit, against 93 % outside finance,

@@ -14,7 +14,8 @@ current year. On that day:
   membership's latest `as_of`); a company with two listed share classes
   counts twice, as it does in the index's list;
 - `members_with_facts`: those whose ticker belongs to a company of
-  `fundamentals.items`, matched on its `tickers` (today's symbols);
+  `fundamentals.items`: the company of its stay (`sp500-ciks`), or, for a
+  stay still open or without a CIK, the one that has its symbol in `tickers`;
 - `members_with_item`: those with a row of the item **filed on or before
   the day** for a period ended within `FRESH_DAYS` (18 months) of it: what a
   backtest could have read that day, and recent enough to use;
@@ -28,12 +29,12 @@ the question is how much of the index a signal can see.
 
 What can be wrong:
 
-- **Today's symbols.** `sec-fundamentals` ingests today's members, under
-  today's tickers. A former member is counted in `members` and has no facts,
-  and a member of the past under another symbol (FB before META) is not
-  matched. Both lower the share of the early years: it measures what the
-  stored data covers, not what EDGAR has. `members_with_facts` separates the
-  two causes.
+- **The past members have facts once `sec-fundamentals --full` has fetched
+  them** (#60): before that run the share of the early years is that of the
+  survivors. It measures what the stored data covers, not what EDGAR has;
+  `members_with_facts` separates the two causes.
+- **A company that changed registrant during its stay** (Alphabet for Google
+  in 2015) is matched on its last CIK: its earlier filings are not counted.
 - **A year's figure for the year's end.** A company that stopped filing in
   the year still counts as having the item until its last figure is older
   than `FRESH_DAYS`.
@@ -45,13 +46,14 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Iterable, Iterator, List
+from typing import Dict, Iterable, Iterator, List, Optional, Set
 
 import pandas as pd
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 from .fundamentals_items import ITEMS, FundamentalsItems
+from .sp500_ciks import load_ciks
 
 logger = logging.getLogger("data_ingest.fundamentals_item_coverage")
 
@@ -66,16 +68,34 @@ def measure_days(first_year: int, today: date) -> List[date]:
     return [min(date(year, 12, 31), today) for year in range(first_year, today.year + 1)]
 
 
-def compute_coverage(membership: pd.DataFrame, items: pd.DataFrame, days: Iterable[date]) -> pd.DataFrame:
+def companies_of(membership: pd.DataFrame, items: pd.DataFrame, ciks: Optional[pd.DataFrame]) -> List[Set[int]]:
+    """The companies of `items` each stay may be, in the order of `membership`."""
+    by_ticker: Dict[str, Set[int]] = {}
+    for cik, tickers in items[["cik", "tickers"]].drop_duplicates().itertuples(index=False):
+        for ticker in str(tickers).split():
+            by_ticker.setdefault(ticker, set()).add(int(cik))
+    stored = set(items["cik"])
+    of_stay = {} if ciks is None else {(r.ticker, r.date_added): int(r.cik) for r in ciks[ciks["cik"].notna()].itertuples()}
+    found = []
+    for stay in membership.itertuples(index=False):
+        cik = of_stay.get((stay.ticker, stay.date_added))
+        still_in = stay.date_removed is None or pd.isna(stay.date_removed)
+        companies = {cik} & stored
+        if cik is None or still_in:
+            companies |= by_ticker.get(stay.ticker, set())
+        found.append(companies)
+    return found
+
+
+def compute_coverage(membership: pd.DataFrame, items: pd.DataFrame, days: Iterable[date],
+                     ciks: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """Coverage rows (without `computed_at`) for each day and item.
 
     `membership`: ticker, date_added, date_removed (None for a member today).
     `items`: cik, tickers, item, period_end, duration_days, form, filed.
+    `ciks`: ticker, date_added, cik (`sp500_ciks.load_ciks`).
     """
-    ticker_cik = {}
-    for cik, tickers in items[["cik", "tickers"]].drop_duplicates().itertuples(index=False):
-        for ticker in str(tickers).split():
-            ticker_cik[ticker] = cik
+    companies = pd.Series(companies_of(membership, items, ciks), index=membership.index, dtype=object)
 
     flow = items["duration_days"] > 0
     annual = (flow & items["duration_days"].between(*ANNUAL_DAYS)) | (
@@ -84,17 +104,16 @@ def compute_coverage(membership: pd.DataFrame, items: pd.DataFrame, days: Iterab
     rows = []
     for day in days:
         inside = (membership["date_added"] <= day) & membership["date_removed"].map(lambda d: d is None or pd.isna(d) or d > day)
-        tickers = sorted(set(membership.loc[inside, "ticker"]))
-        ciks = pd.Series([ticker_cik.get(t) for t in tickers], index=tickers, dtype=object)
-        with_facts = int(ciks.notna().sum())
+        members = int(inside.sum())
+        member_companies = companies[inside].tolist()
+        with_facts = sum(map(bool, member_companies))
         known = (items["filed"] <= day) & (items["period_end"] >= day - timedelta(days=FRESH_DAYS))
         for item in ITEMS:
             of_item = known & (items["item"] == item)
             having = set(items.loc[of_item, "cik"])
             having_annual = set(items.loc[of_item & annual, "cik"])
-            n_item = int(ciks.map(lambda c: c in having).sum())
-            n_annual = int(ciks.map(lambda c: c in having_annual).sum())
-            members = len(tickers)
+            n_item = sum(not having.isdisjoint(c) for c in member_companies)
+            n_annual = sum(not having_annual.isdisjoint(c) for c in member_companies)
             rows.append({
                 "year": day.year,
                 "item": item,
@@ -161,7 +180,7 @@ class FundamentalsItemCoverage(Source):
             logger.warning("%s: nothing to measure", self.name)
             return
         days = measure_days(min(items["filed"]).year, datetime.now(timezone.utc).date())
-        frame = compute_coverage(membership, items, days)
+        frame = compute_coverage(membership, items, days, load_ciks())
         frame["computed_at"] = datetime.now(timezone.utc)
         logger.info("%s: %d years x %d items", self.name, len(days), len(ITEMS))
         yield frame[self.table.column_names]

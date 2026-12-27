@@ -31,6 +31,7 @@ consumer needs to know about each one.
 | `equity-dividends` | `prices.dividends` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `equity-splits` | `prices.splits` | upsert | `0 22 * * 1-5`, batch `us-daily` |
 | `sp500-membership` | `prices.sp500_membership` | upsert | `10 6 * * 1` |
+| `sp500-ciks` | `prices.sp500_ciks` | upsert | `15 6 * * 1` |
 | `sp500-delistings` | `prices.sp500_delistings` | upsert | `0 6 * * 0` |
 | `sp500-sectors` | `prices.sp500_sectors` | snapshot | `20 6 * * 1` |
 | `french-factors` | `factors.french_daily` | versioned | `0 9 * * 6` |
@@ -45,6 +46,7 @@ consumer needs to know about each one.
 | `crypto-daily` | `prices.crypto_daily` | upsert | `15 0 * * *` |
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
+| `cboe-strategy-indices` | `prices.cboe_strategy_indices` | upsert | `35 22 * * 1-5` |
 | `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
 | `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` and `equity-splits` |
@@ -699,7 +701,9 @@ independently; one being down costs only its own series.
 
 `sec-fundamentals` and `sec-filings` read SEC EDGAR for the S&P 500 (no key,
 but `SEC_USER_AGENT` must name you with a contact address, or EDGAR answers
-403). The first stores ~80 chosen XBRL concepts from every 10-K and 10-Q —
+403). `sec-fundamentals` covers every member since XBRL began in mid-2009, those
+that have left included ([below](#past-members-in-sec-fundamentals)); `sec-filings`
+covers today's. The first stores ~80 chosen XBRL concepts from every 10-K and 10-Q —
 income statement, balance sheet, debt, cash flows — under their raw XBRL
 names, one row per fact *and filing*: a 10-K restates prior years, and keeping
 each filing's figure with its `filed` date keeps the table point-in-time.
@@ -720,6 +724,24 @@ the value. `fundamentals-item-coverage` measures, per year, the share of the
 S&P 500 members of the time that have each item, as a backtest could have
 read it. The mapping, the measured coverage and what can be wrong are in
 [fundamentals-items.md](fundamentals-items.md).
+
+#### Past members in `sec-fundamentals`
+
+`sec-fundamentals --full` asks EDGAR for the company of every stay of
+`sp500-membership` that reaches 2009-06-15 (`sp500-ciks`); before #60 it asked
+for today's members only, so that a backtest of 2012 saw the survivors. A
+routine run asks for today's members and for those that left in the last two
+years, and logs how many past members have no facts yet: **run `--full` once
+after deploying this change**, then `fundamentals-items` and
+`fundamentals-item-coverage` follow. Measured on 2026-12-27 on a test
+database: 330 past companies, of which 8 have no XBRL facts at EDGAR (gone in
+2009-2010), 1.4 million of the 4.4 million facts of `sec_facts`, whose size
+goes to 1.4 GB, and `items` to 0.4 GB, indexes included.
+
+**Join on `cik`, not on `tickers`**, for a past date: `prices.sp500_ciks` gives
+the CIK of each stay (query in its docstring). A symbol two companies had is on
+the latest one only; nine past companies have an empty `tickers` for that
+reason (Dow Chemical, the first Dell...).
 
 `dtcc-swaptions` and `dtcc-swap-rates` read the interest-rate file that
 DTCC's swap data repository publishes every day under the CFTC's public
@@ -840,6 +862,15 @@ the survivorship bias**: Yahoo has no prices for a delisted company, so 531
 of the 1,214 tickers that were ever in the index have prices, and 186 of the
 491 members of January 2000. The ETFs have none.
 
+The file corrects its base on three stays, reviewed by hand in the script:
+Coca-Cola Enterprises was there twice in 2016 (`CCE`, and a false `CCEP`), and
+Michael Kors twice from 2016 to 2018 (`KORS`, and `CPRI` before the symbol
+existed). A run deletes from `sp500_membership`, `sp500_ciks` and
+`sp500_delistings` the stays the file no longer has.
+
+`sp500-ciks` is the SEC number (CIK) of the company of each stay, and how it was
+found: the key from a past member to its filings.
+
 `sp500-delistings` says, for each stay of the membership that has ended,
 whether the company stopped trading and why, from SEC EDGAR: the Form 25 /
 25-NSE that removes a class from its exchange (its rule provision is the
@@ -949,7 +980,8 @@ currencies and Treasury yields) writes `factors.tsmom`, both monthly and
 daily and **in decimal**. They are replications, with a survivorship bias
 for BAB and a thin, partly proxied universe for TSMOM; the method and every
 departure from the papers are in [replicated-factors.md](replicated-factors.md).
-QMJ is not rebuilt: it needs the accounting items of past members (#60).
+QMJ is not rebuilt; the accounting items of past members it needs are there
+since #60.
 
 `index-futures-daily` stores the daily settlement of each quarterly
 contract of the E-mini and Micro E-mini S&P 500, Nasdaq-100 and Russell 2000
@@ -973,6 +1005,13 @@ that exact trading day and it is plausible; otherwise no row, and
 quant-trading stops the day.
 The rules are in the module's docstring. The choice of a source for an option
 chain history is [`option-history.md`](option-history.md).
+
+`cboe-strategy-indices` stores the daily closing levels of Cboe's PutWrite (PUT)
+and BuyWrite (BXM) indices, the benchmarks of quant-backtest's option
+strategies, as published, with the address read in `source`. Cboe's free files
+are daily **from 2002-03-22 for BXM and 2007-01-03 for PUT**, not from the late
+1980s: PUT's seven isolated earlier levels are not stored. Both are total return
+indices.
 
 ### The option chain history (`options.chain_history`, #51)
 

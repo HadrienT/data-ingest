@@ -133,11 +133,11 @@ What can be wrong:
   most companies but has been used for one line of a multi-line revenue;
   `CostOfRevenue` may include depreciation for one firm and not another.
   The preference order picks the usual meaning, it does not check it.
-- **The universe is `sec-fundamentals`'** (today's S&P 500, under today's
-  symbols): a former member has no facts, hence no items, and a company
-  that joined the index after the last `sec-fundamentals --full` has only
-  the filings of the routine runs since. `fundamentals.item_coverage`
-  measures it; docs/fundamentals-items.md has the measured shares.
+- **The universe is `sec-fundamentals`'**: every S&P 500 member since XBRL
+  began, once its `--full` has fetched the past ones. Join a member of a past
+  day on the `cik` of its stay (`prices.sp500_ciks`), not on `tickers`: a
+  symbol two companies had is only on the latest. `fundamentals.item_coverage`
+  measures the universe; docs/fundamentals-items.md has the measured shares.
 - **Banks have no cost of goods sold** and often no `Revenues`: their gross
   profit is missing, which is right, not a gap to fill. So do utilities,
   REITs, railroads, airlines and others that report expenses by nature: 65

@@ -66,6 +66,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from ._cboe import CBOE_URL, Series, parse_history
 from ._expiries import monthly_expiry, nyse_sessions
 from ._intl_providers import _get
 from ..core.source import Source, Window
@@ -73,7 +74,6 @@ from ..core.spec import Column, TableSpec, WriteMode
 
 logger = logging.getLogger("data_ingest.final_settlements")
 
-CBOE_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
 #: Cboe symbols read: SOQs, and the closes they are checked against.
 CBOE_SYMBOLS = ("SET", "RLS", "SPX", "XSP", "RUT")
@@ -105,34 +105,6 @@ DAILY_SINCE = date(2022, 5, 16)
 XSP_TOLERANCE = Decimal("0.01")
 
 NEW_YORK = ZoneInfo("America/New_York")
-
-Series = Dict[date, Decimal]
-
-
-def parse_history(text: str) -> Series:
-    """Date -> value of a Cboe history CSV: the `<SYMBOL>` column, or CLOSE
-    when the file has OHLC. A day given twice with two values is dropped
-    (logged): which one is right cannot be told."""
-    reader = csv.DictReader(io.StringIO(text))
-    fields = reader.fieldnames or []
-    column = "CLOSE" if "CLOSE" in fields else (fields[-1] if fields else None)
-    values: Series = {}
-    conflicting = set()
-    for row in reader:
-        try:
-            day = datetime.strptime(row["DATE"].strip(), "%m/%d/%Y").date()
-            value = Decimal(row[column].strip())
-        except (KeyError, ValueError, InvalidOperation, AttributeError):
-            continue
-        if not value.is_finite() or value <= 0:
-            continue
-        if day in values and values[day] != value:
-            conflicting.add(day)
-        values[day] = value
-    for day in conflicting:
-        logger.error("final-settlements: %s on %s is given twice with two values, not used", column, day)
-        values.pop(day)
-    return values
 
 
 def parse_fred(text: str) -> Series:

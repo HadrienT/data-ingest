@@ -108,6 +108,8 @@ def test_restatements_are_separate_rows_and_filed_since_filters():
 
 
 def test_fetch_builds_a_frame_matching_the_table(monkeypatch):
+    monkeypatch.setenv("SEC_TICKERS", "AAPL")
+
     class FakeClient:
         def __init__(self, *a, **k):
             pass
@@ -128,6 +130,8 @@ def test_fetch_builds_a_frame_matching_the_table(monkeypatch):
 def test_a_company_without_stored_history_gets_all_of_it_on_a_routine_run(monkeypatch):
     """A company that joined the index since the last --full: a routine run
     keeps its every filing, not only the window's."""
+    monkeypatch.setenv("SEC_TICKERS", "AAPL")
+
     class FakeClient:
         def __init__(self, *a, **k):
             pass
@@ -251,3 +255,63 @@ def test_live_edgar(monkeypatch):
     monkeypatch.setenv("SEC_TICKERS", "AAPL")
     frame = SecFundamentals().fetch(Window(start=date(2023, 1, 1), end=date.today()))
     assert isinstance(frame, pd.DataFrame) and (frame["concept"] == "Assets").any()
+
+
+STAYS = pd.DataFrame(
+    [
+        ("FB", date(2013, 12, 23), date(2022, 6, 9), 1326801),
+        ("META", date(2022, 6, 9), None, 1326801),
+        ("DOW", date(1996, 1, 2), date(2017, 9, 1), 29915),  # Dow Chemical
+        ("DOW", date(2019, 4, 1), None, 1751788),
+        ("LEHMQ", date(1998, 1, 12), date(2008, 9, 17), 806085),  # gone before XBRL
+        ("SNDK", date(2006, 4, 20), date(2016, 5, 13), 1000180),
+        ("XYZ", date(2010, 1, 4), date(2016, 5, 13), None),
+        ("GONE", date(2012, 1, 3), date(2026, 3, 2), 77),
+    ],
+    columns=["ticker", "date_added", "date_removed", "cik"],
+)
+
+
+def test_past_companies_are_there_and_a_ticker_names_one_company_only():
+    companies = sec.past_companies({1326801: "META", 1751788: "DOW"}, STAYS)
+    assert companies == {1326801: "FB META", 1751788: "DOW", 29915: "", 1000180: "SNDK", 77: "GONE"}
+
+
+@pytest.fixture
+def fake_universe(monkeypatch):
+    asked = []
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_json(self, url):
+            asked.append(int(url.rsplit("CIK", 1)[1].split(".")[0]))
+            return {**FACTS, "cik": asked[-1]}
+
+    monkeypatch.delenv("SEC_TICKERS", raising=False)
+    monkeypatch.setattr(sec_fundamentals, "SecClient", FakeClient)
+    monkeypatch.setattr(sec_fundamentals, "resolve_ciks", lambda client, tickers: {1326801: "META", 1751788: "DOW"})
+    monkeypatch.setattr(sec_fundamentals.sp500_membership, "load", lambda: STAYS.drop(columns="cik"))
+    monkeypatch.setattr(sec_fundamentals, "load_ciks", lambda: STAYS[["ticker", "date_added", "cik"]])
+    return asked
+
+
+def test_a_full_run_fetches_the_past_members_in_parts(fake_universe, monkeypatch):
+    monkeypatch.setattr(sec_fundamentals, "COMPANIES_PER_FRAME", 2)
+    source = SecFundamentals()
+    frames = list(source.frames(None, Window.everything()))
+    assert [f["cik"].nunique() for f in frames] == [2, 2, 1]
+    assert sorted(fake_universe) == [77, 29915, 1000180, 1326801, 1751788]
+
+
+def test_a_routine_run_leaves_the_past_members_without_history_to_a_full_one(fake_universe, caplog):
+    caplog.set_level("INFO")
+    window = Window(start=date(2026, 11, 27), end=date(2026, 12, 27))
+    SecFundamentals().fetch(window, with_history={1326801, 1751788, 1000180})
+    assert sorted(fake_universe) == [1326801, 1751788]
+    assert "2 past members have no facts stored" in caplog.text
+    # One that left in the last two years is read on, once its history is there.
+    fake_universe.clear()
+    SecFundamentals().fetch(window, with_history={1326801, 1751788, 1000180, 77})
+    assert sorted(fake_universe) == [77, 1326801, 1751788]
