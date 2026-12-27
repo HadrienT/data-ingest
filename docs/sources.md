@@ -47,6 +47,7 @@ consumer needs to know about each one.
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 | `cboe-strategy-indices` | `prices.cboe_strategy_indices` | upsert | `35 22 * * 1-5` |
+| `borrow-fees` | `prices.borrow_fees` | upsert | `5 9,18 * * 1-5`, New York |
 | `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
 | `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` and `equity-splits` |
@@ -77,6 +78,10 @@ republishes (`NASDAQXQO`). Decided on 2026-12-11 (#44): these sources are
 used on that basis, and **their values do not leave the machine**, not in a
 public repository, an export, a public page or an online demo. A consumer
 that would publish them needs a licensed source first.
+
+Interactive Brokers publishes its short stock files with a download link and no
+terms of their own that we found (page read on 2026-12-27): the fees are used on
+the same basis, internally, and not redistributed.
 
 Kenneth French's data library allows use and forbids redistribution "in any
 form". The q-factor library (global-q.org) states no terms and no licence
@@ -1012,6 +1017,17 @@ strategies, as published, with the address read in `source`. Cboe's free files
 are daily **from 2002-03-22 for BXM and 2007-01-03 for PUT**, not from the late
 1980s: PUT's seven isolated earlier levels are not stored. Both are total return
 indices.
+
+`borrow-fees` stores what Interactive Brokers asks to lend each S&P 500 member,
+from its public file of shortable stocks: the fee and the rebate in percent per
+year, and the shares available, one row per member and session. `date` is
+the first session that opens after the file was written, so a row may be read
+for a decision at that open. A NULL fee has a `status` that says why: only
+`no_supply` means that the stock cannot be borrowed; `not_covered` and
+`fee_unpublished` do not. **There is no history**: the file is the present, a day
+not collected is lost, and the table starts with the first run (500 rows a day,
+some 20 MB a year). The longer free histories looked for do not exist: FINRA's
+public loan data (SLATE) is due on 2029-03-29 (#91).
 
 ### The option chain history (`options.chain_history`, #51)
 
