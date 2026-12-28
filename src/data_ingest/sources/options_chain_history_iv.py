@@ -70,16 +70,19 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
-from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+import threading
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 import psycopg
 from psycopg import sql
 
+from ..config import LOG_FORMAT
+from ..core import binary_copy
+from ..core.database import Database
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 from . import options_chain_iv as iv
@@ -136,6 +139,10 @@ LOAD_COLUMNS = (
 LOAD_KEY = ("source", "ticker", "date")
 
 
+#: What one worker computes: a source, a session and its tickers.
+_Item = Tuple[str, date, Tuple[str, ...]]
+
+
 class OptionsChainHistoryIV(Source):
     name = "options-chain-history-iv"
     description = "Implied vols, forwards and discounts of the option chain history, SPX first (manual, computed)"
@@ -152,11 +159,8 @@ class OptionsChainHistoryIV(Source):
         snapshot_key=("source", "ticker", "date"),
     )
 
-    def __init__(self) -> None:
-        self._pending: Optional[Tuple[str, iv._Day, Dict[str, object], Optional[str]]] = None
-
     def fetch(self, window: Window) -> pd.DataFrame:
-        raise TypeError(f"{self.name} is computed from stored tables: run it through frames(db, window)")
+        raise TypeError(f"{self.name} is computed from stored tables: run it through run(db, window)")
 
     # ------------------------------------------------------------ tables
 
@@ -173,23 +177,38 @@ class OptionsChainHistoryIV(Source):
                     conn.execute(sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS " + column.ddl()).format(
                         self._qualified(name)))
 
-    def after_write(self, cur: psycopg.Cursor, frame: pd.DataFrame) -> None:
-        """Writes the day's expiries and registry rows with its quotes, for
-        one source. A ticker that kept no quote loses the rows and registry
-        row an earlier run stored for it."""
-        if self._pending is None:
-            return
-        source, pending, inputs_loaded, curve_input = self._pending
+    def write_day(self, conn: psycopg.Connection, source: str, quotes: pd.DataFrame, pending: iv._Day,
+                  inputs_loaded: Dict[str, object], curve_input: Optional[str]) -> int:
+        """Replaces what is stored of one (source, day) by its quotes, expiries,
+        dividends and registry rows, in the caller's transaction. A ticker that
+        kept no quote loses the rows and registry row an earlier run stored for
+        it. Returns the quotes written.
+
+        The quotes go straight to the table, not through the staging table of
+        `Database.write`: they are one source and one day, so nothing has to
+        be staged to know which rows they replace."""
         tickers = [load["ticker"] for load in pending.loads] + list(pending.unusable) + list(pending.withheld)
-        written = set(frame["ticker"].unique()) if "ticker" in frame else set()
-        empty = [t for t in tickers if t not in written]
-        if empty:
-            for name in (self.table.name, LOADS_TABLE):
+        kept = set(quotes["ticker"]) if "ticker" in quotes else set()
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("DELETE FROM {} WHERE source = %s AND date = %s AND ticker = ANY(%s)").format(
+                    self._qualified(self.table.name)),
+                (source, pending.day, sorted(kept.union(tickers))),
+            )
+            empty = [t for t in tickers if t not in kept]
+            if empty:
                 cur.execute(
                     sql.SQL("DELETE FROM {} WHERE source = %s AND date = %s AND ticker = ANY(%s)").format(
-                        self._qualified(name)),
+                        self._qualified(LOADS_TABLE)),
                     (source, pending.day, empty),
                 )
+            if not quotes.empty:
+                binary_copy.write(cur, self._qualified(self.table.name), self.table.columns, quotes.assign(source=source))
+            self._write_companions(cur, source, pending, tickers)
+            self._record_loads(cur, source, pending, inputs_loaded, curve_input)
+        return len(quotes)
+
+    def _write_companions(self, cur: psycopg.Cursor, source: str, pending: iv._Day, tickers: List[str]) -> None:
         for name, columns, rows in ((EXPIRIES_TABLE, EXPIRY_COLUMNS, pending.expiries),
                                     (DIVIDENDS_TABLE, DIVIDEND_COLUMNS, pending.dividends)):
             cur.execute(
@@ -198,7 +217,6 @@ class OptionsChainHistoryIV(Source):
                 (source, pending.day, tickers),
             )
             self._copy(cur, name, columns, rows.assign(source=source))
-        self._record_loads(cur, source, pending, inputs_loaded, curve_input)
 
     def _copy(self, cur: psycopg.Cursor, name: str, columns, frame: pd.DataFrame) -> None:
         if frame.empty:
@@ -283,36 +301,82 @@ class OptionsChainHistoryIV(Source):
         return [(source, day, _european(source) if european_only else SCOPE[source])
                 for source, day, european_only in rows]
 
-    def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
+    def compute_and_write(self, conn: psycopg.Connection, item: _Item) -> int:
+        """One (source, day), from its stored chain to its stored rows, written
+        in one transaction. The tables are known to exist: adding a column
+        locks a whole table, even when it is there already, and two workers
+        would block each other. Returns the quotes written."""
+        source, day, tickers = item
+        inputs, loaded, curve_input = load_inputs(conn, source, day, self.table.schema, tickers)
+        conn.commit()
+        quotes, pending = iv.compute(inputs)
+        accepted = int((pending.expiries["status"] == "accepted").sum()) if not pending.expiries.empty else 0
+        logger.info(
+            "%s %s %s: %d quotes, %d expiries (%d accepted), curve %s from %s", self.name, source, day,
+            len(quotes), len(pending.expiries), accepted,
+            pending.loads[0]["curve_source"] if pending.loads else None, curve_input,
+        )
+        written = self.write_day(conn, source, quotes, pending, loaded, curve_input)
+        conn.commit()
+        return written
+
+    def run(self, db, window: Window) -> Optional[int]:
+        """The days are computed and written by `CHAIN_HISTORY_IV_WORKERS`
+        processes, a day by one of them and in one transaction. They finish in
+        any order: a stopped run resumes from the load registry, not from a
+        date."""
+        workers = workers_from_environment()
         with db.connect() as conn:
             days = self.days_to_compute(conn, window)
-        workers = workers_from_environment()
-        logger.info("%s: %d (source, day) to compute, %d process(es)", self.name, len(days), workers)
-        for source, day, _, (quotes, pending, loaded, curve_input) in computed(db.dsn, self.table.schema, days, workers):
-            self._pending = (source, pending, loaded, curve_input)
-            accepted = int((pending.expiries["status"] == "accepted").sum()) if not pending.expiries.empty else 0
-            logger.info(
-                "%s %s %s: %d quotes, %d expiries (%d accepted), curve %s from %s", self.name, source, day,
-                len(quotes), len(pending.expiries), accepted,
-                pending.loads[0]["curve_source"] if pending.loads else None, curve_input,
-            )
-            if quotes.empty:
-                # The runner writes nothing for an empty frame: clear what an
-                # earlier computation stored, in a transaction of its own.
+        logger.info("%s: %d (source, day) to compute, %d processes", self.name, len(days), workers)
+        if not days:
+            return 0
+        # Before the workers, which would all create the tables at once.
+        db.ensure_table(self.table, self.write_mode, companions=self.ensure_companions)
+        written = 0
+        if workers == 1:
+            for item in days:
                 with db.connect() as conn:
-                    if iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
-                        self.ensure_companions(conn)
-                        with conn.cursor() as cur:
-                            self.after_write(cur, quotes)
-                continue
-            yield quotes.assign(source=source)
-        self._pending = None
+                    written += self.compute_and_write(conn, item)
+            return written
+        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), _start_worker, (logger.getEffectiveLevel(),)) as pool:
+            try:
+                futures = [pool.submit(_compute_and_write, db.dsn, self.table, item) for item in days]
+                for done, future in enumerate(as_completed(futures), start=1):
+                    written += future.result()
+                    if done % 100 == 0 or done == len(days):
+                        logger.info("%s: %d of %d done, %d rows", self.name, done, len(days), written)
+            except BaseException:
+                # The days in hand end before the caller goes on; the others do not start.
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+        return written
 
 
-#: Environment variable: how many processes compute days at once. One by
-#: default; a backfill sets more (an ETF day takes 15 to 55 s on one core,
-#: most of it in the Leisen-Reimer tree). The days are written in order, one
-#: at a time, by the calling process.
+def _start_worker(level: int) -> None:
+    """A spawned process starts with no logging set up, and outlives a parent
+    that is killed: it would go on writing days beside the run that resumes."""
+    logging.basicConfig(level=level, format=LOG_FORMAT)
+    logging.getLogger("numba").setLevel(logging.WARNING)
+    parent = multiprocessing.parent_process()
+
+    def end_with_the_parent() -> None:
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=end_with_the_parent, daemon=True).start()
+
+
+def _compute_and_write(dsn: str, table: TableSpec, item: _Item) -> int:
+    """What a worker runs."""
+    source = OptionsChainHistoryIV()
+    source.table = table
+    with Database(dsn).connect() as conn:
+        return source.compute_and_write(conn, item)
+
+
+#: Environment variable: how many processes compute and write days at once.
+#: One by default; a backfill sets more.
 WORKERS_VARIABLE = "CHAIN_HISTORY_IV_WORKERS"
 
 
@@ -329,38 +393,6 @@ def workers_from_environment() -> int:
 
 def _european(source: str) -> Tuple[str, ...]:
     return tuple(t for t in SCOPE[source] if t in iv.EUROPEAN_UNDERLYING)
-
-
-def compute_one(dsn: str, schema: str, source: str, day: date, tickers: Tuple[str, ...]):
-    """The `tickers` of one (source, day) from the database to their rows: what
-    a worker runs."""
-    with psycopg.connect(dsn) as conn:
-        inputs, loaded, curve_input = load_inputs(conn, source, day, schema, tickers)
-    quotes, pending = iv.compute(inputs)
-    return quotes, pending, loaded, curve_input
-
-
-def computed(dsn: str, schema: str, days: List[Tuple[str, date, Tuple[str, ...]]], workers: int):
-    """(source, day, tickers, result) of each of `days`, in their order. With more than
-    one worker, at most twice as many days are in flight as there are
-    workers, so memory stays bounded however long the backfill."""
-    if workers == 1:
-        for item in days:
-            yield (*item, compute_one(dsn, schema, *item))
-        return
-    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        pending: deque = deque()
-        queue = iter(days)
-        for item in queue:
-            pending.append((item, pool.submit(compute_one, dsn, schema, *item)))
-            if len(pending) >= 2 * workers:
-                break
-        while pending:
-            item, future = pending.popleft()
-            nxt = next(queue, None)
-            if nxt is not None:
-                pending.append((nxt, pool.submit(compute_one, dsn, schema, *nxt)))
-            yield (*item, future.result())
 
 
 def load_inputs(conn: psycopg.Connection, source: str, day: date,
@@ -401,13 +433,25 @@ def load_inputs(conn: psycopg.Connection, source: str, day: date,
 
 
 def _history_chain(conn: psycopg.Connection, schema: str, source: str, tickers: List[str], day: date) -> pd.DataFrame:
-    return iv._read(
-        conn,
-        sql.SQL("SELECT date, ticker, expiry, root, option_type, strike, bid, ask, last_trade_date "
-                "FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s").format(
-            sql.Identifier(schema), sql.Identifier(INPUT_TABLE)),
-        (source, tickers, day),
-    )
+    """The quotes of one (source, day), a missing bid or ask as NaN. Postgres
+    sends each (ticker, expiry, root, side) as one row whose strikes, bids and
+    asks are strings of big-endian doubles: some three hundred rows to convert
+    instead of sixty thousand."""
+    keys = ["ticker", "expiry", "root", "option_type"]
+    with conn.cursor(binary=True) as cur:
+        rows = cur.execute(
+            sql.SQL("SELECT ticker, expiry, root, option_type, string_agg(float8send(strike), ''), "
+                    "string_agg(float8send(coalesce(bid, 'NaN')), ''), string_agg(float8send(coalesce(ask, 'NaN')), '') "
+                    "FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s GROUP BY 1, 2, 3, 4").format(
+                sql.Identifier(schema), sql.Identifier(INPUT_TABLE)),
+            (source, tickers, day),
+        ).fetchall()
+    columns = {name: np.frombuffer(b"".join(row[at] for row in rows), dtype=">f8").astype(float)
+               for at, name in enumerate(("strike", "bid", "ask"), start=len(keys))}
+    sizes = [len(row[len(keys)]) // 8 for row in rows]
+    names = {name: pd.Series(np.repeat(np.array([row[at] for row in rows], dtype=object), sizes), dtype=object)
+             for at, name in enumerate(keys)}
+    return pd.DataFrame({**names, **columns})
 
 
 def raw_closes(conn: psycopg.Connection, tickers: List[str], session: date) -> Dict[str, float]:

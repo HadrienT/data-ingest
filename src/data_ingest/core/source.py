@@ -143,6 +143,13 @@ class Source(ABC):
         """
         yield self.fetch(window)
 
+    def run(self, db: "Database", window: Window) -> Optional[int]:
+        """A whole run by the source itself, which returns the rows it wrote;
+        None, the default, to have the runner write what `frames` yields. For
+        a source that writes from several processes at once
+        (`options-chain-history-iv`)."""
+        return None
+
     def plan(self, db: "Database", window: Window) -> str:
         """What a run over `window` would compute, read without writing:
         `ingest run --dry-run`, which passes a read-only `db`. By default

@@ -49,8 +49,13 @@ def routine_window(db: Database, source: Source) -> Window:
 
 def run_source(db: Database, source: Source, window: Window) -> int:
     """Fetches the window and writes it, one transaction per frame the
-    source yields (see `Source.frames`). Returns the rows written."""
+    source yields (see `Source.frames`), unless the source does the whole run
+    itself (`Source.run`). Returns the rows written."""
     logger.info("[%s] fetching %s", source.name, window)
+    own = source.run(db, window)
+    if own is not None:
+        logger.info("[%s] %s rows written to %s", source.name, own, source.table.qualified)
+        return own
     written, ready = 0, False
     for frame in source.frames(db, window):
         if frame.empty:

@@ -31,8 +31,6 @@ from typing import Sequence, Tuple
 
 import numpy as np
 
-from . import black
-
 #: Tree steps (odd, as Leisen-Reimer requires).
 STEPS = 201
 #: The fixed point stops when sigma moves less than this...
@@ -57,6 +55,14 @@ class Carry:
         """Present value at time `after` of the dividends paid in (after, ttm]."""
         return float(sum(a * np.exp(-self.rate * (t - after)) for t, a in self.dividends if after < t <= ttm))
 
+    def dividends_pv_at(self, ttm: float, after: np.ndarray) -> np.ndarray:
+        """`dividends_pv` at each time of `after`."""
+        total = np.zeros(len(after))
+        for t, amount in self.dividends:
+            if t <= ttm:
+                total += np.where(after < t, amount * np.exp(-self.rate * (t - after)), 0.0)
+        return total
+
     def forward(self, ttm: float) -> float:
         escrowed = self.spot - self.dividends_pv(ttm)
         return escrowed * np.exp((self.rate - self.dividend_yield) * ttm)
@@ -65,56 +71,26 @@ class Carry:
         return float(np.exp(-self.rate * ttm))
 
 
-def _peizer_pratt(z: np.ndarray, n: int) -> np.ndarray:
-    """Peizer-Pratt method 2: the binomial probability matching N(z)."""
-    x = z / (n + 1.0 / 3.0 + 0.1 / (n + 1.0))
-    return 0.5 + np.sign(z) * np.sqrt(np.maximum(0.25 - 0.25 * np.exp(-x * x * (n + 1.0 / 6.0)), 0.0))
-
-
 def tree_prices(carry: Carry, ttm: float, strike, vol, is_call, steps: int = STEPS):
     """American and European prices of each quote of one expiry on one
-    Leisen-Reimer tree, vectorised over the quotes (strike, vol, is_call
-    arrays of one length). Returns (american, european)."""
-    strike = np.asarray(strike, dtype=float)
-    vol = np.asarray(vol, dtype=float)
-    is_call = np.asarray(is_call, dtype=bool)
-    if steps % 2 == 0:
-        steps += 1
-    dt = ttm / steps
-    r, q = carry.rate, carry.dividend_yield
-    escrowed = carry.spot - carry.dividends_pv(ttm)
+    Leisen-Reimer tree (strike, vol, is_call arrays of one length). Returns
+    (american, european)."""
+    from . import _kernels
 
-    sd = vol * np.sqrt(ttm)
-    d1 = (np.log(escrowed / strike) + (r - q + 0.5 * vol * vol) * ttm) / sd
-    d2 = d1 - sd
-    p = _peizer_pratt(d2, steps)
-    p_star = _peizer_pratt(d1, steps)
-    growth = np.exp((r - q) * dt)
-    up = growth * p_star / p
-    down = (growth - p * up) / (1.0 - p)
-    log_up, log_down = np.log(up), np.log(down)
-    discount = np.exp(-r * dt)
+    return _kernels.trees(*_drift(carry, ttm), np.asarray(strike, dtype=float), np.asarray(vol, dtype=float),
+                          np.asarray(is_call, dtype=bool), _later_dividends(carry, ttm, steps))
 
-    def node_spot(i: int) -> np.ndarray:
-        """Escrowed spot at step i, shape (quotes, i + 1)."""
-        j = np.arange(i + 1)
-        return escrowed * np.exp(i * log_down[:, None] + j[None, :] * (log_up - log_down)[:, None])
 
-    def payoff(spot: np.ndarray) -> np.ndarray:
-        k = strike[:, None]
-        return np.where(is_call[:, None], np.maximum(spot - k, 0.0), np.maximum(k - spot, 0.0))
+def _drift(carry: Carry, ttm: float) -> Tuple[float, float, float, float]:
+    """The escrowed spot, the rate, the yield and the time of the tree."""
+    return float(carry.spot - carry.dividends_pv(ttm)), float(carry.rate), float(carry.dividend_yield), float(ttm)
 
-    terminal = payoff(node_spot(steps))
-    american, european = terminal, terminal.copy()
-    p_col = p[:, None]
-    for i in range(steps - 1, -1, -1):
-        american = discount * (p_col * american[:, 1:] + (1.0 - p_col) * american[:, :-1])
-        european = discount * (p_col * european[:, 1:] + (1.0 - p_col) * european[:, :-1])
-        # Exercise on the full spot: the escrowed spot plus the dividends
-        # still to come.
-        spot = node_spot(i) + carry.dividends_pv(ttm, after=i * dt)
-        american = np.maximum(american, payoff(spot))
-    return american[:, 0], european[:, 0]
+
+def _later_dividends(carry: Carry, ttm: float, steps: int) -> np.ndarray:
+    """At each step, the present value of the dividends still to come. The
+    number of steps is made odd."""
+    steps += steps % 2 == 0
+    return carry.dividends_pv_at(ttm, np.arange(steps) * (ttm / steps))
 
 
 @dataclass(frozen=True)
@@ -128,31 +104,11 @@ class Deamericanized:
 def deamericanize(mid, strike, is_call, carry: Carry, ttm: float, steps: int = STEPS) -> Deamericanized:
     """The European-equivalent price and implied vol of American mids of one
     expiry, by the fixed point described in the module docstring."""
-    mid = np.asarray(mid, dtype=float)
-    strike = np.asarray(strike, dtype=float)
-    is_call = np.asarray(is_call, dtype=bool)
-    forward, discount = carry.forward(ttm), carry.discount(ttm)
+    from . import _kernels
 
-    vol = black.implied_vol(mid, forward, strike, ttm, discount, is_call)
-    premium = np.zeros_like(mid)
-    converged = np.zeros(mid.shape, dtype=bool)
-    live = np.isfinite(vol)
-    for _ in range(MAX_ITERATIONS):
-        if not live.any():
-            break
-        idx = np.flatnonzero(live)
-        american, european = tree_prices(carry, ttm, strike[idx], vol[idx], is_call[idx], steps)
-        premium[idx] = np.maximum(american - european, 0.0)
-        new = black.implied_vol(mid[idx] - premium[idx], forward, strike[idx], ttm, discount, is_call[idx])
-        done = np.isfinite(new) & (np.abs(new - vol[idx]) < TOLERANCE)
-        failed = ~np.isfinite(new)
-        vol[idx] = new
-        converged[idx[done]] = True
-        live[idx[done | failed]] = False
-    vol[~converged] = np.nan
-    return Deamericanized(
-        price_european=mid - premium,
-        early_exercise_premium=premium,
-        implied_vol=vol,
-        converged=converged,
-    )
+    mid = np.asarray(mid, dtype=float)
+    premium, vol, converged = _kernels.deamericanize(
+        mid, np.asarray(strike, dtype=float), np.asarray(is_call, dtype=bool), float(carry.forward(ttm)),
+        carry.discount(ttm), *_drift(carry, ttm), _later_dividends(carry, ttm, steps), TOLERANCE, MAX_ITERATIONS)
+    return Deamericanized(price_european=mid - premium, early_exercise_premium=premium, implied_vol=vol,
+                          converged=converged)

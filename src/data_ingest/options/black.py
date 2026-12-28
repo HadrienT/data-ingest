@@ -15,7 +15,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from py_lets_be_rational import implied_volatility_from_a_transformed_rational_guess as _lbr_implied_vol
 from scipy.special import ndtr
 
 
@@ -52,24 +51,11 @@ def implied_vol(option_price, forward, strike, ttm, discount, is_call) -> np.nda
     precision in two iterations everywhere else, wings included (Jäckel
     2015), so no tolerance or fallback is needed.
     """
+    from . import _kernels
+
     args = np.broadcast_arrays(
         *(np.asarray(a, dtype=float) for a in (option_price, forward, strike, ttm, discount)),
         np.asarray(is_call, dtype=bool),
     )
-    out = np.full(args[0].shape, np.nan)
-    for i, (p, f, k, t, df, call) in enumerate(zip(*(a.ravel() for a in args))):
-        if not (np.isfinite(p) and np.isfinite(f) and np.isfinite(k) and np.isfinite(t) and np.isfinite(df)):
-            continue
-        if p <= 0.0 or f <= 0.0 or k <= 0.0 or t <= 0.0 or df <= 0.0:
-            continue
-        undiscounted = p / df
-        intrinsic = max(f - k, 0.0) if call else max(k - f, 0.0)
-        upper = f if call else k
-        if not (intrinsic < undiscounted < upper):
-            continue
-        vol = _lbr_implied_vol(undiscounted, f, k, t, 1 if call else -1)
-        # Outside its domain the library returns a sentinel (+/-DBL_MAX,
-        # a negative value) rather than raising.
-        if np.isfinite(vol) and 0.0 < vol < 100.0:
-            out.flat[i] = vol
-    return out
+    flat = [np.array(a).ravel() for a in args]  # copies: numba warns of what broadcasting returns
+    return _kernels.implied_vols(*flat).reshape(args[0].shape)

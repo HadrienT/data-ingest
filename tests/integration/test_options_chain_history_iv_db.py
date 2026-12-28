@@ -250,15 +250,58 @@ def test_a_source_out_of_scope_is_not_computed(db, clean):
 
 
 def test_parallel_workers_write_what_one_process_writes(db, clean, monkeypatch):
-    """CHAIN_HISTORY_IV_WORKERS changes the speed of a backfill, not a number."""
+    """CHAIN_HISTORY_IV_WORKERS changes the speed of a backfill, not a number:
+    neither the quotes, the expiries, nor what the run says it wrote."""
+
+    def expiries():
+        with db.connect() as conn:
+            return conn.execute(f'SELECT * FROM "{SCHEMA}".{hiv.EXPIRIES_TABLE} ORDER BY 1, 2, 3, 4, 5').fetchall()
+
     days = [DAY - datetime.timedelta(days=k) for k in range(3)]
     for day in days:
         _store_history(db, "optionsdx", day)
-    run_source(db, _HistoryIV(), Window(start=days[-1], end=DAY))
-    serial = {key: value[1:3] for key, value in _loads(db).items()}
+    written = run_source(db, _HistoryIV(), Window(start=days[-1], end=DAY))
+    serial, stored = {key: value[1:3] for key, value in _loads(db).items()}, expiries()
     monkeypatch.setenv(hiv.WORKERS_VARIABLE, "2")
-    run_source(db, _HistoryIV(), Window.everything())
+    assert run_source(db, _HistoryIV(), Window.everything()) == written > 0
     assert {key: value[1:3] for key, value in _loads(db).items()} == serial
+    assert expiries() == stored
+    assert run_source(db, _HistoryIV(), Window(start=days[-1], end=DAY)) == 0
+
+
+def test_a_worker_changes_no_table(db, clean, monkeypatch):
+    """Two workers adding the columns of the companion tables, already there or
+    not, block each other: the run does it once, before them."""
+    _store_history(db, "optionsdx", DAY)
+    run_source(db, _HistoryIV(), Window(start=DAY, end=DAY))
+    chain = spx_chain().query("root == 'SPX'").assign(bid=0.0, ask=0.0)  # a day that keeps no quote
+    _store_history(db, "optionsdx", DAY, chain=chain)
+
+    def refuse(*_):
+        raise AssertionError("a worker altered a table")
+
+    monkeypatch.setattr(hiv.OptionsChainHistoryIV, "ensure_companions", refuse)
+    assert hiv._compute_and_write(db.dsn, _HistoryIV.table, ("optionsdx", DAY, hiv.SCOPE["optionsdx"])) == 0
+    assert _loads(db) == {}
+
+
+def test_a_failing_day_stops_a_parallel_run_which_then_resumes(db, clean, monkeypatch):
+    """The error reaches the caller, the day that failed stores nothing, and
+    the next run computes it."""
+    before = DAY - datetime.timedelta(days=1)
+    for day in (before, DAY):
+        _store_history(db, "optionsdx", day)
+    monkeypatch.setenv(hiv.WORKERS_VARIABLE, "2")
+    run_source(db, _HistoryIV(), Window(start=before, end=before))
+    with db.connect() as conn:
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.LOADS_TABLE} ADD CONSTRAINT refused CHECK (date <> %s) NOT VALID' % f"'{DAY}'")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        run_source(db, _HistoryIV(), Window(start=before, end=DAY))
+    with db.connect() as conn:
+        assert conn.execute(f'SELECT DISTINCT date FROM "{SCHEMA}".chain_history_iv').fetchall() == [(before,)]
+        conn.execute(f'ALTER TABLE "{SCHEMA}".{hiv.LOADS_TABLE} DROP CONSTRAINT refused')
+    assert run_source(db, _HistoryIV(), Window(start=before, end=DAY)) > 0
+    assert {key[2] for key in _loads(db)} == {before, DAY}
 
 
 def test_an_etf_of_the_mirror_takes_the_curve_of_another_source(db, clean):
@@ -272,3 +315,17 @@ def test_an_etf_of_the_mirror_takes_the_curve_of_another_source(db, clean):
     with db.connect() as conn:
         _, _, curve_input = hiv.load_inputs(conn, "github-mirror", DAY, SCHEMA)
     assert curve_input == "optionsdx"
+
+
+def test_the_chain_read_is_the_chain_stored(db, clean):
+    """Every quote once, on its contract, a missing bid as NaN."""
+    chain = spx_chain().sample(frac=1.0, random_state=1).reset_index(drop=True)
+    chain.loc[::9, "bid"] = float("nan")
+    _store_history(db, "optionsdx", chain=chain)
+    key = ["ticker", "expiry", "root", "option_type", "strike"]
+    with db.connect() as conn:
+        read = hiv._history_chain(conn, SCHEMA, "optionsdx", ["^SPX"], DAY)
+        assert hiv._history_chain(conn, SCHEMA, "optionsdx", ["SPY"], DAY).empty
+    ours, theirs = (f[key + ["bid", "ask"]].sort_values(key, ignore_index=True)
+                    for f in (read, chain[chain["ticker"] == "^SPX"]))
+    pd.testing.assert_frame_equal(ours, theirs, check_dtype=False, check_exact=True)

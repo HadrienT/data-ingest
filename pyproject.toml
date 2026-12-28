@@ -21,6 +21,8 @@ dependencies = [
     # inversion (pure Python, vollib; pinned, its two helper packages are new)
     "scipy",
     "py_lets_be_rational==1.1.2",
+    # options-chain-iv: compiles the American options' tree (options/american.py)
+    "numba",
 ]
 
 [project.optional-dependencies]

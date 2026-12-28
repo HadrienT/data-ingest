@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .config import (CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, DERIBIT_BOARDS_MAX_GB, DERIBIT_DIR,
-                     DERIBIT_TRADES_MAX_GB, LOG_LEVEL, dsn)
+                     DERIBIT_TRADES_MAX_GB, LOG_FORMAT, LOG_LEVEL, dsn)
 from .core.database import Database, read_only
 from .core.runner import routine_window, run_order, run_source
 from .core.source import Window
@@ -268,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=LOG_LEVEL, format=LOG_FORMAT)
 
     if args.command == "run" and not args.source and not args.all:
         parser.error("name at least one source, or pass --all")
