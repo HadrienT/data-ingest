@@ -269,6 +269,22 @@ def test_parallel_workers_write_what_one_process_writes(db, clean, monkeypatch):
     assert run_source(db, _HistoryIV(), Window(start=days[-1], end=DAY)) == 0
 
 
+def test_a_worker_changes_no_table(db, clean, monkeypatch):
+    """Two workers adding the columns of the companion tables, already there or
+    not, block each other: the run does it once, before them."""
+    _store_history(db, "optionsdx", DAY)
+    run_source(db, _HistoryIV(), Window(start=DAY, end=DAY))
+    chain = spx_chain().query("root == 'SPX'").assign(bid=0.0, ask=0.0)  # a day that keeps no quote
+    _store_history(db, "optionsdx", DAY, chain=chain)
+
+    def refuse(*_):
+        raise AssertionError("a worker altered a table")
+
+    monkeypatch.setattr(hiv.OptionsChainHistoryIV, "ensure_companions", refuse)
+    assert hiv._compute_and_write(db.dsn, _HistoryIV.table, ("optionsdx", DAY, hiv.SCOPE["optionsdx"])) == 0
+    assert _loads(db) == {}
+
+
 def test_a_failing_day_stops_a_parallel_run_which_then_resumes(db, clean, monkeypatch):
     """The error reaches the caller, the day that failed stores nothing, and
     the next run computes it."""

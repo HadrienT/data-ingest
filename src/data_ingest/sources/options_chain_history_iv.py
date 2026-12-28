@@ -70,6 +70,7 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
+import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
@@ -294,7 +295,10 @@ class OptionsChainHistoryIV(Source):
         logger.info("%s: %d (source, day) to compute, one process", self.name, len(days))
         yield from self._computed(db, days)
 
-    def _computed(self, db, days: Sequence[_Item]) -> Iterator[pd.DataFrame]:
+    def _computed(self, db, days: Sequence[_Item], tables_ready: bool = False) -> Iterator[pd.DataFrame]:
+        """The rows of each of `days`. With `tables_ready`, the companion tables
+        are known to be up to date: adding a column locks a whole table, even
+        when it is there already, and two workers would block each other."""
         for source, day, tickers in days:
             with db.connect() as conn:
                 inputs, loaded, curve_input = load_inputs(conn, source, day, self.table.schema, tickers)
@@ -311,7 +315,8 @@ class OptionsChainHistoryIV(Source):
                 # earlier computation stored, in a transaction of its own.
                 with db.connect() as conn:
                     if iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
-                        self.ensure_companions(conn)
+                        if not tables_ready:
+                            self.ensure_companions(conn)
                         with conn.cursor() as cur:
                             self.after_write(cur, quotes)
                 continue
@@ -334,7 +339,7 @@ class OptionsChainHistoryIV(Source):
         # Before the workers, which would all create the tables at once.
         db.ensure_table(self.table, self.write_mode, companions=self.ensure_companions)
         written = 0
-        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), _log_as, (logger.getEffectiveLevel(),)) as pool:
+        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), _start_worker, (logger.getEffectiveLevel(),)) as pool:
             try:
                 futures = [pool.submit(_compute_and_write, db.dsn, self.table, item) for item in days]
                 for done, future in enumerate(as_completed(futures), start=1):
@@ -342,14 +347,24 @@ class OptionsChainHistoryIV(Source):
                     if done % 100 == 0 or done == len(days):
                         logger.info("%s: %d of %d done, %d rows", self.name, done, len(days), written)
             except BaseException:
-                pool.shutdown(wait=False, cancel_futures=True)
+                # The days in hand end before the caller goes on; the others do not start.
+                pool.shutdown(wait=True, cancel_futures=True)
                 raise
         return written
 
 
-def _log_as(level: int) -> None:
-    """A spawned process starts with no logging set up."""
+def _start_worker(level: int) -> None:
+    """A spawned process starts with no logging set up, and outlives a parent
+    that is killed: it would go on writing days beside the run that resumes."""
     logging.basicConfig(level=level, format=LOG_FORMAT)
+    logging.getLogger("numba").setLevel(logging.WARNING)
+    parent = multiprocessing.parent_process()
+
+    def end_with_the_parent() -> None:
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=end_with_the_parent, daemon=True).start()
 
 
 def _compute_and_write(dsn: str, table: TableSpec, item: _Item) -> int:
@@ -358,7 +373,7 @@ def _compute_and_write(dsn: str, table: TableSpec, item: _Item) -> int:
     db, source = Database(dsn), OptionsChainHistoryIV()
     source.table = table
     return sum(db.write(table, frame, source.write_mode, after_write=source.after_write)
-               for frame in source._computed(db, [item]))
+               for frame in source._computed(db, [item], tables_ready=True))
 
 
 #: Environment variable: how many processes compute and write days at once.

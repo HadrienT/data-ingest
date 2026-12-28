@@ -58,7 +58,7 @@ def implied_vol(option_price, forward, strike, ttm, discount, is_call) -> np.nda
         *(np.asarray(a, dtype=float) for a in (option_price, forward, strike, ttm, discount)),
         np.asarray(is_call, dtype=bool),
     )
-    flat = [np.ascontiguousarray(a.ravel()) for a in args]
+    flat = [np.array(a).ravel() for a in args]  # copies: numba warns of what broadcasting returns
     return _compiled_inversion()(*flat).reshape(args[0].shape)
 
 
@@ -79,6 +79,8 @@ def _compiled_inversion():
     operations, same bits (`test_the_compiled_inversion_is_the_package_s`)."""
     import numba
 
+    # Dividing by zero gives an infinity, as numpy's scalars do, not an error.
+    compiled = numba.njit(error_model="numpy")
     # Not `import a.b as m`: the packages give functions the names of modules.
     modules = [importlib.import_module(name) for name in _LBR_MODULES]
     namespace = {"__name__": "lets_be_rational_compiled", "__builtins__": __builtins__}
@@ -87,10 +89,10 @@ def _compiled_inversion():
     for module in modules:
         for name, value in vars(module).items():
             if isinstance(value, types.FunctionType) and value.__module__ == module.__name__:
-                namespace[name] = numba.njit(types.FunctionType(value.__code__, namespace, name, value.__defaults__))
+                namespace[name] = compiled(types.FunctionType(value.__code__, namespace, name, value.__defaults__))
     lbr_implied_vol = namespace["implied_volatility_from_a_transformed_rational_guess"]
 
-    @numba.njit
+    @compiled
     def invert(price, forward, strike, ttm, discount, is_call):
         out = np.full(len(price), np.nan)
         for i in range(len(price)):

@@ -32,6 +32,21 @@ def test_the_compiled_inversion_is_the_package_s():
     assert np.isnan(ours[~inside]).all()
 
 
+def test_a_vanishing_price_at_the_money_has_a_vol_or_none_but_no_error():
+    vol = black.implied_vol([1e-150, 1e-170, 1e-300], 100.0, 100.0, 0.5, 1.0, True)
+    assert ((vol >= 0) | np.isnan(vol)).all()
+
+
+def test_the_pairs_are_the_strikes_quoted_on_both_sides():
+    chain = pd.DataFrame([("put", 110.0, 9.0, 9.5), ("call", 100.0, 2.0, 2.2), ("call", 110.0, 0.5, 0.6),
+                          ("put", 100.0, 1.0, 1.1), ("call", 90.0, 9.0, 9.1), ("put", 90.0, 0.0, 0.1),
+                          ("call", 80.0, np.nan, 20.0), ("put", 80.0, 0.1, 0.2)],
+                         columns=["option_type", "strike", "bid", "ask"])
+    expected = pd.DataFrame({"bid_c": [2.0, 0.5], "ask_c": [2.2, 0.6], "bid_p": [1.0, 9.0], "ask_p": [1.1, 9.5]},
+                            index=pd.Index([100.0, 110.0], name="strike"))
+    pd.testing.assert_frame_equal(parity.pairs(chain), expected)
+
+
 def test_round_trip_to_1e_12_over_the_whole_grid():
     """Black price -> our IV -> price, over |k| <= 3 and T from one day to
     five years, wherever the price carries any time value to invert."""

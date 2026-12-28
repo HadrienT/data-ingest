@@ -73,12 +73,16 @@ class ParityFit:
 
 def pairs(chain: pd.DataFrame) -> pd.DataFrame:
     """One row per strike where both sides have a two-sided quote: the
-    columns bid_c, ask_c, bid_p, ask_p, indexed by strike."""
-    quoted = chain[(chain["bid"] > 0) & (chain["ask"] > 0) & (chain["ask"] >= chain["bid"])]
-    calls = quoted[quoted["option_type"] == "call"].set_index("strike")[["bid", "ask"]]
-    puts = quoted[quoted["option_type"] == "put"].set_index("strike")[["bid", "ask"]]
-    both = calls.add_suffix("_c").join(puts.add_suffix("_p"), how="inner")
-    return both.sort_index()
+    columns bid_c, ask_c, bid_p, ask_p, indexed by strike, in its order.
+    `chain` holds one root and one expiry, so a contract once."""
+    bid, ask = chain["bid"].to_numpy(dtype=float), chain["ask"].to_numpy(dtype=float)
+    quoted = (bid > 0) & (ask > 0) & (ask >= bid)
+    kind, strike = chain["option_type"].to_numpy(), chain["strike"].to_numpy(dtype=float)
+    calls, puts = np.flatnonzero(quoted & (kind == "call")), np.flatnonzero(quoted & (kind == "put"))
+    both, c, p = np.intersect1d(strike[calls], strike[puts], return_indices=True)
+    calls, puts = calls[c], puts[p]
+    return pd.DataFrame({"bid_c": bid[calls], "ask_c": ask[calls], "bid_p": bid[puts], "ask_p": ask[puts]},
+                        index=pd.Index(both, name="strike"))
 
 
 def _mid_diff(both: pd.DataFrame) -> np.ndarray:

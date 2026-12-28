@@ -1501,17 +1501,17 @@ def _american_diagnostics(rows: pd.DataFrame, forward: float, discount: float) -
            "parity_half_band": None, "n_pairs": 0}
     if rows.empty:
         return out
-    priced = rows[np.isfinite(rows["price_european"]) & rows["bid"].gt(0) & rows["ask"].gt(0)]
-    calls = priced[priced["option_type"] == "call"].set_index("strike")
-    puts = priced[priced["option_type"] == "put"].set_index("strike")
-    columns = ["price_european", "bid", "ask"]
-    both = calls[columns].add_suffix("_c").join(puts[columns].add_suffix("_p"), how="inner")
-    out["n_pairs"] = len(both)
-    if both.empty:
+    price, bid, ask, all_strikes = (rows[c].to_numpy(dtype=float) for c in ("price_european", "bid", "ask", "strike"))
+    priced = np.isfinite(price) & (bid > 0) & (ask > 0)
+    kind = rows["option_type"].to_numpy()
+    calls, puts = np.flatnonzero(priced & (kind == "call")), np.flatnonzero(priced & (kind == "put"))
+    strike, c, p = np.intersect1d(all_strikes[calls], all_strikes[puts], return_indices=True)
+    calls, puts = calls[c], puts[p]
+    out["n_pairs"] = len(strike)
+    if not len(strike):
         return out
-    strike = both.index.to_numpy(dtype=float)
-    implied = strike + (both["price_european_c"] - both["price_european_p"]).to_numpy() / discount
-    half = (((both["ask_c"] - both["bid_c"]) + (both["ask_p"] - both["bid_p"])) / 2.0).to_numpy() / discount
+    implied = strike + (price[calls] - price[puts]) / discount
+    half = ((ask[calls] - bid[calls]) + (ask[puts] - bid[puts])) / 2.0 / discount
     center = float(np.median(implied))
     out["parity_forward"] = center
     out["carry_forward_gap"] = center - forward
