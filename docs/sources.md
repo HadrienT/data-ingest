@@ -638,7 +638,8 @@ are right and are unchanged.
 - *For a consumer.* The `forward` of an expiry rejected on `parity_dispersion`
   can be used; its quotes only with a tolerance above their spread. Do not drop
   the sessions below from a backtest: they are often the violent ones. For
-  SPY and QQQ, take the mirror's chain on those days.
+  SPY and QQQ, take the mirror's chain on those days; it has none to compare
+  for SPY's two sessions of 2010 and five of June 2016.
 
 The sessions of #83, by month and day:
 
