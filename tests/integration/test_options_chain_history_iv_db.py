@@ -4,6 +4,7 @@ recomputes only what is new, reloaded or of another method version (#51)."""
 
 import dataclasses
 import datetime
+from pathlib import Path
 
 import pandas as pd
 import psycopg
@@ -329,3 +330,75 @@ def test_the_chain_read_is_the_chain_stored(db, clean):
     ours, theirs = (f[key + ["bid", "ask"]].sort_values(key, ignore_index=True)
                     for f in (read, chain[chain["ticker"] == "^SPX"]))
     pd.testing.assert_frame_equal(ours, theirs, check_dtype=False, check_exact=True)
+
+
+def _indexes(db, schema=SCHEMA):
+    with db.connect() as conn:
+        rows = conn.execute("SELECT indexdef FROM pg_indexes WHERE schemaname = %s AND tablename = 'chain_history_iv'",
+                            (schema,)).fetchall()
+    return [definition for (definition,) in rows]
+
+
+NEW_KEY = "(source, ticker, date, expiry, root, option_type, strike)"
+
+
+def test_one_index_answers_a_ticker_s_days_and_refuses_a_duplicate(db, clean):
+    _store_history(db, "optionsdx")
+    run_source(db, _HistoryIV(), Window(start=DAY, end=DAY))
+    (index,) = _indexes(db)
+    assert index.startswith("CREATE UNIQUE INDEX") and index.endswith(NEW_KEY)
+    with db.connect() as conn, pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute(f'INSERT INTO "{SCHEMA}".chain_history_iv SELECT * FROM "{SCHEMA}".chain_history_iv LIMIT 1')
+
+
+def test_the_checksum_follows_every_stored_value(db, clean):
+    """It does not depend on the order of the rows, and any value changes it."""
+    _store_history(db, "optionsdx")
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    first = _loads(db)[("optionsdx", "^SPX", DAY)][2]
+    assert first.startswith("h1:")
+    columns = ", ".join(f'c."{name}"' for name in iv._CHECKSUM_COLUMNS)
+    query = f"SELECT 'h1:' || sum(hash_record_extended(ROW({columns}), 0)) FROM \"{SCHEMA}\".chain_history_iv c"
+    with db.connect() as conn:
+        assert conn.execute(query).fetchone()[0] == first
+        for name in ("implied_vol", "bid", "flags"):
+            with conn.transaction(force_rollback=True):
+                changed = conn.execute(
+                    f'UPDATE "{SCHEMA}".chain_history_iv SET {name} = {name} + 1 WHERE ctid = '
+                    f'(SELECT min(ctid) FROM "{SCHEMA}".chain_history_iv WHERE {name} IS NOT NULL)').rowcount
+                assert changed == 1 and conn.execute(query).fetchone()[0] != first
+
+
+def test_a_day_stored_short_is_refused(db, clean, monkeypatch):
+    """The registry never vouches for rows that were computed and not stored."""
+    _store_history(db, "optionsdx")
+    write = hiv.binary_copy.write
+    monkeypatch.setattr(hiv.binary_copy, "write",
+                        lambda cur, table, columns, frame: write(cur, table, columns, frame.iloc[1:]))
+    with pytest.raises(Exception, match="rows stored"):
+        run_source(db, _HistoryIV(), Window(start=DAY, end=DAY))
+    assert _count(db, "chain_history_iv") == 0 and _loads(db) == {}
+
+
+def test_the_table_of_before_gets_the_new_key(db, clean):
+    """scripts/reorder_chain_history_iv_key.sql, on a table with the date first:
+    the same rows, one index, and the routine run leaves it alone."""
+    script = (Path(__file__).parents[2] / "scripts" / "reorder_chain_history_iv_key.sql").read_text()
+    old = dataclasses.replace(
+        _HistoryIV.table, primary_key=("source", "date", "ticker", "expiry", "root", "option_type", "strike"),
+        indexes=(("source", "ticker", "date"),))
+    db.ensure_table(old, hiv.OptionsChainHistoryIV.write_mode)
+    assert len(_indexes(db)) == 2
+    _store_history(db, "optionsdx")
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    run_source(db, source, window)
+    rows = _count(db, "chain_history_iv")
+    statements = "\n".join(line for line in script.splitlines() if not line.startswith(("--", "\\")))
+    with psycopg.connect(dsn(), autocommit=True) as conn:
+        for statement in statements.replace("options.", f"{SCHEMA}.").split(";"):
+            if statement.strip():
+                conn.execute(statement)
+    run_source(db, source, window)
+    (index,) = _indexes(db)
+    assert "UNIQUE" in index and index.endswith(NEW_KEY) and _count(db, "chain_history_iv") == rows > 0

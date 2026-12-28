@@ -139,6 +139,11 @@ LOAD_COLUMNS = (
 LOAD_KEY = ("source", "ticker", "date")
 
 
+#: Half the WAL of a write is whole pages, which compress well. Only a superuser
+#: may set it, on a server built with lz4: nothing changes for another.
+_COMPRESS_WAL = ("SELECT set_config('wal_compression', 'lz4', true) FROM pg_settings WHERE name = 'wal_compression' "
+                 "AND 'lz4' = ANY(enumvals) AND current_setting('is_superuser') = 'on'")
+
 #: What one worker computes: a source, a session and its tickers.
 _Item = Tuple[str, date, Tuple[str, ...]]
 
@@ -154,8 +159,10 @@ class OptionsChainHistoryIV(Source):
         schema="options",
         name="chain_history_iv",
         columns=(SOURCE_COLUMN, *iv.OptionsChainIV.table.columns),
-        primary_key=("source", *iv.OptionsChainIV.table.primary_key),
-        indexes=(("source", "ticker", "date"),),
+        # A ticker's days first: the one index then answers a ticker's days, a
+        # day's chain and a contract, and refuses a contract stored twice. With
+        # the date first, a second index was needed for the same reads.
+        primary_key=("source", "ticker", "date", "expiry", "root", "option_type", "strike"),
         snapshot_key=("source", "ticker", "date"),
     )
 
@@ -190,6 +197,7 @@ class OptionsChainHistoryIV(Source):
         tickers = [load["ticker"] for load in pending.loads] + list(pending.unusable) + list(pending.withheld)
         kept = set(quotes["ticker"]) if "ticker" in quotes else set()
         with conn.cursor() as cur:
+            cur.execute(_COMPRESS_WAL)
             cur.execute(
                 sql.SQL("DELETE FROM {} WHERE source = %s AND date = %s AND ticker = ANY(%s)").format(
                     self._qualified(self.table.name)),
@@ -205,7 +213,8 @@ class OptionsChainHistoryIV(Source):
             if not quotes.empty:
                 binary_copy.write(cur, self._qualified(self.table.name), self.table.columns, quotes.assign(source=source))
             self._write_companions(cur, source, pending, tickers)
-            self._record_loads(cur, source, pending, inputs_loaded, curve_input)
+            counts = quotes["ticker"].value_counts().to_dict() if len(quotes) else {}
+            self._record_loads(cur, source, pending, inputs_loaded, curve_input, counts)
         return len(quotes)
 
     def _write_companions(self, cur: psycopg.Cursor, source: str, pending: iv._Day, tickers: List[str]) -> None:
@@ -229,11 +238,12 @@ class OptionsChainHistoryIV(Source):
                 copy.write_row(row)
 
     def _record_loads(self, cur: psycopg.Cursor, source: str, pending: iv._Day, inputs_loaded,
-                      curve_input: Optional[str]) -> None:
-        cur.execute("SET LOCAL extra_float_digits = 1")
-        cur.execute("SET LOCAL DateStyle = 'ISO, MDY'")
-        cur.execute("SET LOCAL TimeZone = 'UTC'")
-        row = sql.SQL("ROW({})::text").format(
+                      curve_input: Optional[str], counts: Dict[str, int]) -> None:
+        """The registry rows, whose count and checksum Postgres reads back from
+        what it stored. The checksum is the sum of a 64-bit hash of each row's
+        values: whatever their order, and without writing out seventeen
+        doubles a row as text, which took a third of the write."""
+        row = sql.SQL("ROW({})").format(
             sql.SQL(", ").join(sql.SQL("c.{}").format(sql.Identifier(n)) for n in iv._CHECKSUM_COLUMNS)
         )
         for load in pending.loads:
@@ -243,8 +253,7 @@ class OptionsChainHistoryIV(Source):
                     "method_version, valuation_time, curve_source, curve_date, spot_date, spot_gap_bp, curve_input_source, "
                     "dividend_date, dividend_source, dividend_count) "
                     "SELECT %(source)s, %(ticker)s, %(date)s, now(), %(input_loaded_at)s, count(c.*), "
-                    "md5(string_agg({row}, '|' ORDER BY c.expiry, c.root COLLATE \"C\", "
-                    "c.option_type COLLATE \"C\", c.strike)), "
+                    "'h1:' || sum(hash_record_extended({row}, 0)), "
                     "%(method_version)s, %(valuation_time)s, %(curve_source)s, %(curve_date)s, %(spot_date)s, "
                     "%(spot_gap_bp)s, "
                     "%(curve_input_source)s, %(dividend_date)s, %(dividend_source)s, %(dividend_count)s "
@@ -256,11 +265,16 @@ class OptionsChainHistoryIV(Source):
                     "curve_date = EXCLUDED.curve_date, spot_date = EXCLUDED.spot_date, "
                     "spot_gap_bp = EXCLUDED.spot_gap_bp, "
                     "curve_input_source = EXCLUDED.curve_input_source, dividend_date = EXCLUDED.dividend_date, "
-                    "dividend_source = EXCLUDED.dividend_source, dividend_count = EXCLUDED.dividend_count"
+                    "dividend_source = EXCLUDED.dividend_source, dividend_count = EXCLUDED.dividend_count "
+                    "RETURNING row_count"
                 ).format(loads=self._qualified(LOADS_TABLE), row=row, chain=self._qualified(self.table.name)),
                 dict(load, source=source, input_loaded_at=inputs_loaded[load["ticker"]],
                      curve_input_source=curve_input if load["curve_source"] != "fred" else None),
             )
+            stored = cur.fetchone()[0]
+            if stored != counts.get(load["ticker"], 0):
+                raise RuntimeError(f"{self.name} {source} {load['ticker']} {load['date']}: {stored} rows stored, "
+                                   f"{counts.get(load['ticker'], 0)} computed")
 
     # -------------------------------------------------------------- days
 

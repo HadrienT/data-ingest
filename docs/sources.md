@@ -1238,7 +1238,12 @@ and `chain_history_iv_loads`. They have the columns of their `chain_iv`
 counterparts, plus `source` at the head of every key, so each `(source,
 date)` is its own computation. The load row's `input_loaded_at` is the
 `chain_history_loads.loaded_at` it read, and `curve_input_source` the source
-whose ^SPX chain gave the curve. Scope: ^SPX, SPY, QQQ and IWM wherever a
+whose ^SPX chain gave the curve. Its `checksum` is `'h1:' ||
+sum(hash_record_extended(ROW(...), 0))` over the columns of `chain_iv_loads`'
+own, whatever the order of the rows; one without the prefix was written before
+January 2027 and is the md5 `chain_iv_loads` uses. Compare two of the same
+prefix, on the same major version of Postgres, which does not promise the hash
+from one to the next. Scope: ^SPX, SPY, QQQ and IWM wherever a
 source has them (`SCOPE`). Differences from the snapshot:
 
 - the curve comes from the chain's own ^SPX; the GitHub mirror, which has no
@@ -1253,6 +1258,21 @@ source has them (`SCOPE`). Differences from the snapshot:
 - **a session that fails the `spot_mismatch` check is kept** (#113), every
   ^SPX quote flagged 1024, its expiries accepted or rejected on their own
   parity.
+
+**The key of the history's vols.** `chain_history_iv` has one index, its primary key
+`(source, ticker, date, expiry, root, option_type, strike)`: a ticker's days, a day's
+chain and a contract are read through it, and it refuses a contract stored twice. Until
+the end of 2026 the date came before the ticker and a second index `(source, ticker, date)`
+stood next to it: 16.6 GB and 0.9 GB for 19 GB of rows on 28 December 2026.
+`scripts/reorder_chain_history_iv_key.sql` goes from one to the other, once, on a table
+that exists already. Measured on a local Postgres 16 with 26.2 M rows of the same shape
+(28 December 2026, not on the server):
+
+- a freshly built key takes 65 bytes a row. Built for the 84 M rows, that is 5.5 GB, with
+  as much again in temporary files while it is built and up to 2 GB of WAL;
+- a recompute deletes and inserts each day, and its pages fill to a third to a half: up to
+  190 bytes a row once every day has been rewritten. After a whole recompute,
+  `REINDEX INDEX CONCURRENTLY options.chain_history_iv_pkey` gives the space back.
 
 **Sessions of another moment than the close.** On 27 `(source, session)`
 of ^SPX, 10 of OptionsDX and 17 of ThetaData, the chain puts the index 50 to
