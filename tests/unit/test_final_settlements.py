@@ -53,6 +53,22 @@ def test_nasdaq_futures_settle_on_xqo_checked_against_the_close():
     assert not any(cls == "NQ" for cls, _ in by_class(fs.settlement_rows(far, SEP, SEP)))
 
 
+def test_spxo_settles_on_the_soq_of_its_listed_expiries(caplog):
+    """#139: a Wednesday no rule gives, a third Friday shared with SPX, one
+    past the window and one that is not a session."""
+    wednesday, sunday = date(2026, 11, 18), date(2026, 11, 15)
+    h = history(SET={wednesday: 7101.5, NOV: 7160.81, sunday: 7000.0}, SPX={wednesday: 7110.0, NOV: 6910.39})
+    listed = {"SPXO": [NOV, wednesday, wednesday, sunday, date(2026, 12, 16)]}
+    rows = by_class(fs.settlement_rows(h, date(2026, 11, 9), NOV, listed))
+    assert {k: v for k, v in rows.items() if k[0] == "SPXO"} == {
+        ("SPXO", wednesday): Decimal("7101.5"), ("SPXO", NOV): Decimal("7160.81")}
+    assert rows[("SPX", NOV)] == rows[("SPXO", NOV)] and ("SPX", wednesday) not in rows
+    assert "2026-11-15, not a trading day" in caplog.text
+    # The checks of the other SOQs hold: far from the close, no row.
+    far = history(SET={wednesday: 9000.0}, SPX={wednesday: 7110.0})
+    assert not [r for r in fs.settlement_rows(far, wednesday, wednesday, listed) if r["trading_class"] == "SPXO"]
+
+
 def test_parse_fred_skips_empty_days():
     text = "observation_date,NASDAQXQO\n2026-09-18,29613.68\n2026-09-21,\n"
     assert fs.parse_fred(text) == {SEP: Decimal("29613.68")}
@@ -98,7 +114,7 @@ def test_no_row_before_a_product_was_listed():
     assert classes == {"SPX", "ES"}
 
 
-def test_fetch_reads_cboe_and_fred_and_frames_the_rows():
+def test_a_run_reads_cboe_and_fred_and_frames_the_rows():
     files = {
         "SET": "DATE,SET\n09/18/2026,7657.350000\n",
         "RLS": "DATE,RLS\n09/18/2026,2873.230000\n",
@@ -115,7 +131,7 @@ def test_fetch_reads_cboe_and_fred_and_frames_the_rows():
         return files[url.rsplit("/", 1)[1].split("_")[0]]
 
     source = fs.FinalSettlements(get=get)
-    frame = source.fetch(Window(start=SEP, end=SEP))
+    frame = source._rows(*source._span(Window(start=SEP, end=SEP)), {})
     assert list(frame.columns) == ["trading_class", "expiry", "value"]
     assert sorted(frame["trading_class"]) == ["ES", "M2K", "MES", "MNQ", "NQ", "RTY", "SPX", "SPXW", "XSP"]
 

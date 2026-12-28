@@ -484,7 +484,7 @@ flagged `expiry_rejected`) when:
 | 2 | `wide_spread` | (ask − bid) / mid above 50 % |
 | 4 | `below_two_ticks` | mid under two ticks (SPX: 0.05/0.10; XSP, SPY, QQQ, IWM: 0.01; other equities: 0.01/0.05) |
 | 8 | `stale` | same bid and ask as the previous snapshot, no trade since its session closed |
-| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`) or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
+| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`, S the spot the expiry's quotes imply, see "American parity bounds") or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
 | 32 | `expiry_rejected` | see above |
 | 64 | `iv_failed` | no implied vol: no mid, or a price outside Black's range |
 | 128 | `not_otm` | the ITM side, kept near the forward for the call/put diagnostic only |
@@ -581,6 +581,85 @@ put mids disagree there; on 0.24 % of the expiry-days the whole neighbourhood
 of the money is off the line by more than half a half-spread, a few basis
 points of forward.
 
+**American parity bounds (#117, version 10).** S in the bounds is the spot
+whose forward is the expiry's `parity_forward`, not the stored close. The
+options and the close are quoted at different moments, and the gap (a median of
+7 to 19 bp of the spot on SPY, QQQ and IWM) is wider than the half-band on
+45 to 68 % of the accepted expiries: until version 9 the bit then fell on pairs
+whose call and put agree with each other. It now says that a pair disagrees
+with the other pairs of its expiry.
+
+- `carry_forward_gap` still holds the gap from the close. It is a property of
+  the expiry, and the bit no longer reports it.
+- The forward and the vols are unchanged: they rest on the close. Near the
+  money a gap of g (a fraction of the spot) moves a call's vol by about
+  g √(2π / T) / 2 and the put's by as much the other way: 0.44 vol point for
+  10 bp at 30 days. A consumer that needs better filters on
+  `carry_forward_gap`, or averages the two sides near the money.
+- An expiry with under 3 pairs near the money, rejected anyway, keeps the
+  bounds at the close.
+
+Measured on the stored history on 2026-12-28 (`scripts/diagnose_parity.py
+--section bounds`, one session in 63, quotes within 2 % of the forward of the
+accepted expiries):
+
+| Source | IWM, before → after | QQQ | SPY |
+|---|---|---|---|
+| ThetaData | 16.8 → 0.2 % | 17.6 → 0.6 % | 14.6 → 0.2 % |
+| GitHub mirror | 26.8 → 0.3 % | 29.4 → 0.8 % | 24.2 → 0.6 % |
+| OptionsDX | | 14.1 → 2.1 % | 13.0 → 2.8 % |
+
+The bit is still no check of the smile. Before, it was set on 20 to 37 % of the
+quotes off their neighbours' smile by more than their half-spread, but on 13 to
+29 % of all quotes: little better than chance. Now it finds 0.4 to 3.9 % of them.
+
+**What the OptionsDX rejections of 2019-2021 are (#83, #120).** Same script,
+2026-12-28. The vendor's quotes are noisier than their own spreads; the checks
+are right and are unchanged.
+
+- *SPY and QQQ (#83).* 53 and 23 sessions violate parity. On them the median
+  dispersion is 3.4 and 4.0 bp of the forward, against 0.2 and 0.3 bp in the
+  GitHub mirror on the same contracts, with half-bands alike. The calls and the
+  puts are both 3 to 5 half-spreads from the mirror's. No leg is left from the
+  session before, and few expiries span an ex-date. Ordinary OptionsDX sessions
+  are noisier than the mirror too (1.3 bp): these are the tail. Many are
+  violent sessions or month ends, which suggests legs quoted at different
+  moments; nothing stored proves it, since the file has one time per session.
+- *Two of them are not a defect*: SPY on 2018-09-19 and 2019-09-19, when every
+  expiry spans the ex-date and the mirror is as dispersed.
+- *^SPX (#120).* 390 expiries of 14 days to one year are rejected on
+  `parity_dispersion` from June 2020 to January 2021. Their forwards are as good
+  as the accepted ones' (1.4 bp from the line between their neighbours, 4.1 at
+  the 90th percentile, both the same). Their quotes are not: 40 % of the OTM
+  quotes are off their neighbours' smile by more than their half-spread, against
+  16 % on the accepted expiries of the same sessions and none (median) on the
+  other sessions. A dispersion counted in each pair's own half-spread would take
+  back 187 of the 390, whose quotes are off the smile 35 % of the time.
+- *For a consumer.* The `forward` of an expiry rejected on `parity_dispersion`
+  can be used; its quotes only with a tolerance above their spread. Do not drop
+  the sessions below from a backtest: they are often the violent ones. For
+  SPY and QQQ, take the mirror's chain on those days; it has none to compare
+  for SPY's two sessions of 2010 and five of June 2016.
+
+The sessions of #83, by month and day:
+
+- SPY 2010: 03-03, 03-18.
+- SPY 2016: 06-02, 06-03, 06-06, 06-07, 06-08.
+- SPY 2018: 04-27, 06-27, 09-19.
+- SPY 2019: 06-27, 07-19, 08-07, 08-23, 09-19, 10-07, 10-17, 10-28, 10-30, 12-05, 12-30.
+- SPY 2020: 02-27, 03-06, 03-25, 03-31, 04-30, 05-29, 06-29, 08-24, 08-31, 09-14, 10-02,
+  10-29, 11-02, 11-09, 11-30, 12-03, 12-09, 12-23, 12-30.
+- SPY 2021: 01-15, 01-21, 01-27, 01-28, 01-29, 02-01, 02-08, 02-10, 02-18, 03-01, 03-03,
+  03-05.
+- SPY 2023: 08-15.
+- QQQ 2012: 08-31.
+- QQQ 2016: 09-07.
+- QQQ 2017: 03-06.
+- QQQ 2019: 06-03, 08-05, 08-23, 10-07, 11-07.
+- QQQ 2020: 08-24, 09-09, 10-14, 10-29, 10-30, 11-03, 11-10, 11-16, 11-30.
+- QQQ 2021: 01-29, 02-19, 03-04.
+- QQQ 2023: 01-04, 07-31, 12-29.
+
 **Tables.**
 - `options.chain_iv`: one row per kept quote and day, keyed like the chain:
   `(date, ticker, expiry, root, option_type, strike)`. The columns are those
@@ -615,7 +694,8 @@ points of forward.
     the chain's, with the settings of `chain_snapshot_loads`;
   - `method_version`: that of the last change to the ticker's kind of chain,
     European or American (an ETF's rows stayed at 6 while version 7 changed
-    only the European chains; versions 8 and 9 change the curve, so both);
+    only the European chains; versions 8 and 9 change the curve, so both;
+    version 10 changes only the American chains, and numbers both);
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates;
@@ -964,7 +1044,8 @@ repeated. CME's own files cannot be fetched by a script under its terms.
 
 `final-settlements` is the cash settlement value of each expired index
 derivative series family, `refdata.final_settlements (trading_class, expiry,
-value)`, as quant-trading reads it: the SOQ for SPX monthlies and for ES,
+value)`, as quant-trading reads it: the SOQ for SPX monthlies, for the SPXO
+expiries listed in `refdata.contracts` (#139) and for ES,
 MES, RTY and M2K quarterlies, the official close for SPXW and XSP (every
 trading day since 2022-05-16), from Cboe's published index histories; for NQ
 and MNQ quarterlies the Nasdaq-100 SOQ, Nasdaq's `XQO` read from FRED
@@ -1093,7 +1174,7 @@ version, so a stopped backfill resumes; `--full` recomputes everything and
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
 its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
 after each, and the table reuses the space instead of growing by its size (the commands of the
-recompute, version 9 included: [`short-end-curve.md`](short-end-curve.md)). On
+recompute, version 10 included: [`short-end-curve.md`](short-end-curve.md)). On
 the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
 55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
 computes n days at once in worker processes (one by default), with the same
