@@ -432,8 +432,8 @@ the operating income of every fiscal year, except Cadence's 2008, where some
 50 million of 2,612 is left without a tag.
 
 **Past members** (2026-12-28). The same search on the 323 companies that left the
-index and have annual figures: 226 have a cost and a revenue. 2,416 fiscal years
-could be judged (a 10-K repeats two or three) that tag no gross profit; 35
+index and have annual figures: 226 have a cost and a revenue. Some 2,400 fiscal
+years could be judged (a 10-K repeats two or three) that tag no gross profit; 35
 companies have more than a fifth of the cost left unexplained in at least one. They were read in the company facts, not in the 10-Ks. Twenty are
 overheads or one-off charges under another name, and the cost stands (Celgene,
 Cerner, Nielsen, Tripadvisor...). The other 15 had one cost among several of
@@ -441,7 +441,7 @@ what they sell:
 
 | Company | Tagged alone, or first | Now |
 |---|---|---|
-| DISH | satellites and transmission (1,456 million for 2016, instead of 10,504); from November 2020, all but the equipment | the lines added up; no row in the filings from 2018 to August 2020, which do not tag the subscribers' costs |
+| DISH | satellites and transmission (1,456 million for 2016, instead of 10,504); from November 2020, all but the equipment | the lines added up; no row in the filings from November 2018 to August 2020, which do not tag the subscribers' costs |
 | International Game Technology (old) | products (382 million for fiscal 2014, instead of 844) | the lines added up |
 | Sprint | services, from the 10-K of fiscal 2017 (7,861 million for fiscal 2016, instead of 14,938) | the two lines added up, else no row |
 | Frontier | network access, until March 2021 (975 million for 2020; its 10-K for 2022 gives 2,701) | no row until then, 2020 in the 10-K for 2022 included |

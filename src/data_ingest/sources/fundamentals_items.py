@@ -311,8 +311,8 @@ COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
         Rule(("CostOfServices", "DirectCostsOfLeasedAndRentedPropertyOrEquipment")),
     )),
     # DISH: subscribers, satellites and transmission, equipment and other. From
-    # November 2020 the first two are one tag; the filings of 2018 to August 2020
-    # do not tag the subscribers' (eight times the satellites'), so no row.
+    # November 2020 the first two are one tag; the filings from November 2018
+    # to August 2020 do not tag the subscribers' (eight times the satellites'), so no row.
     1001082: (None, (
         Rule(("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
               "OtherCostOfOperatingRevenue")),
