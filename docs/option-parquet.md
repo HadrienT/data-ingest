@@ -16,7 +16,11 @@ it, and Postgres used one process with today's key:
 | up to 60 days, strikes within 10 % | 0.5 s, 448 MB | 30 to 35 s |
 
 The memory is the whole Python process's. For one session, Postgres is as good.
-Size, extrapolated from sampled sessions: about 5.5 GB for both tables.
+
+The first whole copy, the same evening: 47 minutes, 2,567 files, 53,451
+sessions, 253.9 M rows, 5.54 GB. Every session was compared as it was written,
+then one in ten once more against Postgres, with the row counts of both tables:
+no difference.
 
 ## The files
 

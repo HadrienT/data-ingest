@@ -24,7 +24,7 @@ with DAG(
     start_date=pendulum.datetime(2025, 1, 1, tz="America/New_York"),
     catchup=False,
     max_active_runs=1,
-    # The whole copy is under an hour; a day's is seconds.
+    # The whole copy took 47 minutes (28 December 2026); a day writes a few files.
     default_args={"retries": 1, "retry_delay": timedelta(minutes=10), "execution_timeout": timedelta(hours=2)},
     tags=["data-ingest", "options"],
 ) as dag:
