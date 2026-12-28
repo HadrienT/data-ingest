@@ -167,6 +167,8 @@ COMPANY_CONCEPTS: Dict[int, Tuple[Tuple[str, str], ...]] = {
         813672: ("TechnologyServicesCosts", "CostOfServicesMaintenanceCosts"),  # Cadence
         1478242: ("CostOfReimbursableExpense",),  # IQVIA
         1034054: ("DirectCostsOfLeasedAndRentedPropertyOrEquipment",),  # SBA
+        1001082: ("CostOfGoodsSoldSubscription", "OtherCostOfOperatingRevenue"),  # DISH
+        353944: ("OtherCostOfServices", "CostOfServicesLicensesAndServices"),  # Int. Game Technology
     }.items()
 }
 

@@ -81,10 +81,10 @@ Income statement and cash flows (durations):
   ServiceMember]`. That sum also replaces a tagged total that the statement
   proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
   Where the statement shows other costs of what is sold and the whole cannot
-  be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 18
-  companies, #148), unless the filing tags its own `GrossProfit`. Four
-  companies tagged each line of their cost apart in their older filings: their
-  lines are added up, up to a date (`COMPANY_COSTS`, #156).
+  be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 30
+  companies, #148, #156), unless the filing tags its own `GrossProfit`. Eight
+  companies tagged the lines of their cost apart, most in their older filings
+  only: their lines are added up, or there is no row (`COMPANY_COSTS`, #156).
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
   `GrossProfit`, else `revenue - cost_of_goods_sold` as mapped above (both
   needed, from the same filing and period).
@@ -257,14 +257,28 @@ PARTIAL_COSTS: Dict[int, Optional[date]] = {
     40545: None,  # General Electric: insurance losses
     1543151: None,  # Uber: operations and support
     1559720: None,  # Airbnb: operations and support
+    # Past members (#156).
+    1054833: None,  # Coventry: medical claims
+    1279363: None,  # WellCare: medical claims
+    1066107: None,  # El Paso: operation and maintenance
+    1004155: None,  # AGL Resources: operation and maintenance
+    916863: None,  # Integrys: operation and maintenance
+    72207: None,  # Noble Energy: lease operating expense
+    717423: None,  # Murphy Oil: lease operating expense
+    315852: None,  # Range Resources: lease operating expense, transportation
+    1361658: None,  # Wyndham Destinations: operating expenses
+    1301063: None,  # Alpha Natural Resources: freight and handling, cost of other revenues
+    96223: date(2013, 1, 1),  # Leucadia: compensation of Jefferies, bought in 2013
+    101830: date(2018, 1, 1),  # Sprint: equipment (see also `COMPANY_COSTS`)
 }
 
 
 #: Companies that tagged each line of their cost of revenue apart, where the
-#: order of `DURATION_ITEMS` reads one line only: the last period end concerned,
-#: and the rules that replace it until then. No rule applies: no row, not one line.
+#: order of `DURATION_ITEMS` reads one line only: the last period end concerned
+#: (None: all), and the rules that replace it until then. No rule applies: no row,
+#: not one line.
 #: Checked against the other lines of the statement (docs/fundamentals-items.md, #156).
-COMPANY_COSTS: Dict[int, Tuple[date, Sequence[Rule]]] = {
+COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
     # C.H. Robinson: products sold, and purchased transportation (nine times
     # larger), a tag of its own that the company facts leave out. They are all
     # its costs but two, the personnel and the other overheads. Only where the
@@ -294,6 +308,28 @@ COMPANY_COSTS: Dict[int, Tuple[date, Sequence[Rule]]] = {
         tag("CostOfGoodsAndServicesSold"),
         Rule(("CostOfServices", "DirectCostsOfLeasedAndRentedPropertyOrEquipment")),
     )),
+    # DISH: subscribers, satellites and transmission, equipment and other. From
+    # the 10-K of 2020 the first two are one tag; the filings of 2018 and 2019 do
+    # not tag the subscribers' (eight times the satellites'), so no row.
+    1001082: (None, (
+        Rule(("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
+              "OtherCostOfOperatingRevenue")),
+        Rule(("CostOfGoodsAndServicesSold", "CostOfGoodsSoldSubscription", "OtherCostOfOperatingRevenue")),
+    )),
+    # International Game Technology: products, gaming operations, interactive.
+    353944: (None, (
+        Rule(("CostOfGoodsSold", "OtherCostOfServices", "CostOfServicesLicensesAndServices")),
+        Rule(("CostOfGoodsSold", "CostOfServices", "CostOfServicesLicensesAndServices")),
+        Rule(("CostOfGoodsSold", "CostOfServices")),
+    )),
+    # Sprint: equipment and services. From the 10-K of fiscal 2017 on, only the
+    # services are tagged, for the earlier years it repeats too.
+    101830: (date(2017, 12, 31), (
+        tag("CostOfGoodsAndServicesSold"),
+        Rule(("CostOfGoodsSold", "CostOfServices")),
+    )),
+    # Frontier: the network access costs only, until its reorganisation of April 2021.
+    20520: (date(2021, 3, 31), ()),
 }
 
 
@@ -503,7 +539,7 @@ def _company_costs(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> 
     ciks = wide.index.get_level_values("cik")
     ends = pd.to_datetime(wide.index.get_level_values("period_end"))
     for cik, (until, rules) in COMPANY_COSTS.items():
-        concerned = (ciks == cik) & (ends <= pd.Timestamp(until))
+        concerned = (ciks == cik) & (until is None or ends <= pd.Timestamp(until))
         if concerned.any():
             v, c = _coalesce(wide, (tag(SPLIT_COST), *rules))
             value, concept = value.where(~concerned, v), concept.where(~concerned, c)
