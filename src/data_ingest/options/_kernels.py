@@ -88,7 +88,7 @@ def implied_vols(price, forward, strike, ttm, discount, is_call):
 _REACH = 4.5
 
 #: A gap between the American and European prices that is rounding, over the strike.
-_NO_PREMIUM = 1e-12
+_NO_PREMIUM = 1e-14
 
 # Unsigned indices: with signed ones numba allows for v[-1] at every access, and
 # the loops of `_call_step` and `_put_step` no longer run on several nodes at once.
