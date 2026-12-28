@@ -225,6 +225,16 @@ def test_client_retries_then_succeeds_and_maps_404_to_none(monkeypatch):
     assert client.get_json("u") is None
 
 
+def test_client_waits_longer_after_each_failure_then_gives_up(monkeypatch):
+    waits = []
+    monkeypatch.setattr(sec, "MIN_INTERVAL", 0)
+    monkeypatch.setattr(sec.time, "sleep", waits.append)
+    client = sec.SecClient("x", _Session([_Response(502)] * sec.MAX_RETRIES))
+    with pytest.raises(sec.EdgarUnavailable):
+        client.get_bytes("u")
+    assert waits == [2, 4, 8, 16, 32]
+
+
 def test_client_asks_for_the_beginning_of_a_document_only(monkeypatch):
     monkeypatch.setattr(sec.time, "sleep", lambda s: None)
     session = _Session([_Response(206), _Response(206)])

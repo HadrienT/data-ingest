@@ -818,8 +818,12 @@ cost, and writes the sum of the parts only when the filing's own income
 statement proves it, with the reason when it does not
 ([details](fundamentals-items.md#costs-split-by-product-92)).
 `fundamentals-items` then has a `cost_of_goods_sold` and a gross profit for
-that year. A routine run reads the 10-Ks of the last 30 days; **run `--full`
-once after deploying it**, one or two requests per 10-K without a total cost.
+that year. A routine run reads the 10-Ks of the last 30 days and those never
+read, one or two requests per 10-K without a total cost. The first run reads
+them all, some 4,100 on 2026-12-28: start it by hand, a scheduled run has 30
+minutes. A 10-K EDGAR does not serve is skipped, logged and read by the next
+run. **To resume a run that stopped, run it again without `--full`**; `--full`
+reads everything again, after a change of the rules.
 
 #### Past members in `sec-fundamentals`
 
