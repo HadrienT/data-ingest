@@ -20,6 +20,7 @@ from data_ingest.sources import dataset_coverage, derivative_contracts
 from data_ingest.sources.derivative_contracts import DerivativeContracts
 from data_ingest.sources.derivative_products import DerivativeProducts
 from data_ingest.sources.exchange_calendars import ExchangeCalendars
+from data_ingest.sources.final_settlements import FinalSettlements
 from data_ingest.sources.options_chain import OptionsChainSnapshot
 
 pytestmark = pytest.mark.postgres
@@ -86,6 +87,29 @@ def _chain_rows(day, root="SPXW", strikes=(6000.0, 6015)):
         "contract_symbol": None, "last_trade_date": None, "option_type": side, "strike": k,
         "bid": 1.0, "ask": 1.1, "last_price": None, "volume": 0, "open_interest": 0, "implied_volatility": None,
     } for k in strikes for side in ("call", "put")])
+
+
+def test_spxo_settlements_follow_the_stored_contracts(db):
+    """#139: the expiries of refdata.contracts in the window, and none when
+    the table does not exist yet."""
+    class _Settlements(FinalSettlements):
+        table = dataclasses.replace(FinalSettlements.table, schema=REF)
+        contracts = (REF, "contracts")
+
+    files = {"SET": "DATE,SET\n11/18/2026,7101.5\n", "SPX": "DATE,SPX\n11/18/2026,7110.0\n"}
+    source = _Settlements(get=lambda url: files.get(url.rsplit("/", 1)[1].split("_")[0], "DATE,X\n"))
+    day = datetime.date(2026, 11, 18)
+    window = Window(start=day, end=day)
+    assert {c for f in source.frames(db, window) for c in f["trading_class"]} == {"SPXW"}
+    with db.connect() as conn:
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {REF}")
+        conn.execute(f"CREATE TABLE {REF}.contracts (trading_class TEXT, expiry DATE)")
+        conn.execute(f"INSERT INTO {REF}.contracts VALUES ('SPXO', '2026-11-18'), ('SPXO', '2026-11-18'), "
+                     "('SPXO', '2026-12-16'), ('SPXW', '2026-11-18')")
+    assert run_source(db, source, window) == 2
+    with db.connect() as conn:
+        assert conn.execute(f"SELECT trading_class, value::text FROM {REF}.final_settlements ORDER BY 1").fetchall() == [
+            ("SPXO", "7101.5"), ("SPXW", "7110.0")]
 
 
 def test_contracts_are_inserted_once_and_never_overlap(db):

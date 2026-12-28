@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from data_ingest.sources._sp500_symbols import FORMER, symbol_on
+from data_ingest.sources._sp500_symbols import FORMER, LISTED_AS, listed_symbol, symbol_on
 
 
 @pytest.fixture(scope="module")
@@ -86,3 +86,48 @@ def test_full_text_search_asks_for_the_symbol_of_the_time(ciks, monkeypatch):
     ciks.resolve(stays(("MTLQQ", "1996-01-02", "2009-06-03"), ("MXIM", "2000-05-10", "2007-09-27")), article(),
                  NO_CHANGES, {}, filers(ciks), object())
     assert asked == ["GM", "MXIM"]
+
+
+def test_a_list_with_the_symbols_of_the_time_names_the_company_of_each_stay(ciks):
+    """FL was Venator until 1999 (as Z) and is Foot Locker's later stay."""
+    intervals = pd.DataFrame(
+        [("Z", "Venator Group", "1996-01-02", "1999-01-04"), ("FL", "Foot Locker", "2016-04-04", "2019-08-09"),
+         ("CS", "Cabletron Systems", "1996-01-02", "2001-08-06")], columns=["ticker", "company", "start_date", "end_date"])
+    named = ciks.listed_companies(stays(("FL", "1996-01-02", "1999-01-04"), ("FL", "2016-04-04", "2019-08-09"),
+                                        ("ETS", "1996-01-02", "2001-08-06"), ("XYZ", "1996-01-02", "2000-01-03")), intervals)
+    assert named == {("FL", "1996-01-02"): "Venator Group", ("FL", "2016-04-04"): "Foot Locker",
+                     ("ETS", "1996-01-02"): "Cabletron Systems"}
+    for symbols in LISTED_AS.values():
+        assert None not in [until for _, until in symbols[:-1]]
+    assert listed_symbol("LEHMQ", date(2008, 9, 1)) == "LEH"
+
+
+def test_a_name_beats_the_symbol_another_company_has_today(ciks):
+    """AIT was Ameritech; today it is Applied Industrial Technologies, which
+    filed 10-Ks in those years too. CIKs are made up."""
+    key = ("AIT", "1996-01-02")
+    known = filers(ciks, (41, "AMERITECH CORP /DE/", "1999-03-01"), (42, "APPLIED INDUSTRIAL TECHNOLOGIES INC", "1998-09-01"))
+    result = ciks.resolve(stays((*key, "1999-10-11")), article(), NO_CHANGES, {"AIT": 42}, known, None,
+                          companies={key: "Ameritech"})
+    assert result[["cik", "cik_source"]].values.tolist() == [[41, "listed"]]
+    result = ciks.resolve(stays((*key, "1999-10-11")), article(), NO_CHANGES, {"AIT": 42}, known, None,
+                          companies={key: "Ameritech"}, reviewed={key: 43})
+    assert result[["cik", "cik_source"]].values.tolist() == [[43, "reviewed"]]
+
+
+def test_a_foreign_or_late_annual_report_counts_only_when_no_10k_matches(ciks):
+    key = ("RD", "1996-01-02")
+    known = filers(ciks, (51, "ROYAL DUTCH PETROLEUM CO", "2002-04-01")).assign(is_10k=False)
+    args = (stays((*key, "2002-07-22")), article(), NO_CHANGES, {}, known, None)
+    assert ciks.resolve(*args, companies={key: "Royal Dutch Petroleum"})["cik"].tolist() == [51]
+    assert ciks.resolve(*args)["cik_source"].tolist() == ["unresolved"]
+
+
+def test_a_committed_cik_goes_only_when_something_better_contradicts_it(ciks):
+    rows = [("A", 1, "wikipedia"), ("B", 1, "edgar-ticker"), ("C", 1, "wikipedia"), ("D", None, "unresolved"), ("E", 1, "name")]
+    committed = pd.DataFrame([(t, "2000-01-03", c, s) for t, c, s in rows], columns=["ticker", "date_added", "cik", "cik_source"])
+    found = [("A", 2, "listed"), ("B", 2, "listed"), ("C", 2, "reviewed"), ("D", 2, "listed"), ("E", 1, "listed")]
+    result = pd.DataFrame([(t, "2000-01-03", c, s) for t, c, s in found], columns=committed.columns)
+    kept = ciks.keep_committed(result, committed)
+    assert kept[["ticker", "cik", "cik_source"]].values.tolist() == [
+        ["A", 1, "wikipedia"], ["B", 2, "listed"], ["C", 2, "reviewed"], ["D", 2, "listed"], ["E", 1, "name"]]

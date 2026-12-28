@@ -48,6 +48,7 @@ consumer needs to know about each one.
 | `index-futures-daily` | `prices.index_futures_daily` | upsert | `0 7 * * 2-6`, New York |
 | `final-settlements` | `refdata.final_settlements` | upsert | `30 22 * * 1-5` |
 | `cboe-strategy-indices` | `prices.cboe_strategy_indices` | upsert | `35 22 * * 1-5` |
+| `borrow-fees` | `prices.borrow_fees` | upsert | `5 9,18 * * 1-5`, New York |
 | `exchange-calendars` | `refdata.exchange_sessions` | snapshot | `30 5 * * 1` |
 | `derivative-products` | `refdata.products` | snapshot | `0 5 * * 1` |
 | `derivative-contracts` | `refdata.contracts` | append | after `options-chain-snapshot` and `equity-splits` |
@@ -78,6 +79,10 @@ republishes (`NASDAQXQO`). Decided on 2026-12-11 (#44): these sources are
 used on that basis, and **their values do not leave the machine**, not in a
 public repository, an export, a public page or an online demo. A consumer
 that would publish them needs a licensed source first.
+
+Interactive Brokers publishes its short stock files with a download link and no
+terms of their own that we found (page read on 2026-12-27): the fees are used on
+the same basis, internally, and not redistributed.
 
 Kenneth French's data library allows use and forbids redistribution "in any
 form". The q-factor library (global-q.org) states no terms and no licence
@@ -487,7 +492,7 @@ flagged `expiry_rejected`) when:
 | 2 | `wide_spread` | (ask − bid) / mid above 50 % |
 | 4 | `below_two_ticks` | mid under two ticks (SPX: 0.05/0.10; XSP, SPY, QQQ, IWM: 0.01; other equities: 0.01/0.05) |
 | 8 | `stale` | same bid and ask as the previous snapshot, no trade since its session closed |
-| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`) or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
+| 16 | `parity_outlier` | its strike's pair breaks parity: the bid/ask bounds (American: `S e^{−qT} − PV(D) − K ≤ C − P ≤ S − K DF`, S the spot the expiry's quotes imply, see "American parity bounds") or, European, a residual far from the fitted line in units of the pair's half-spread (see "Parity outliers") |
 | 32 | `expiry_rejected` | see above |
 | 64 | `iv_failed` | no implied vol: no mid, or a price outside Black's range |
 | 128 | `not_otm` | the ITM side, kept near the forward for the call/put diagnostic only |
@@ -584,6 +589,85 @@ put mids disagree there; on 0.24 % of the expiry-days the whole neighbourhood
 of the money is off the line by more than half a half-spread, a few basis
 points of forward.
 
+**American parity bounds (#117, version 10).** S in the bounds is the spot
+whose forward is the expiry's `parity_forward`, not the stored close. The
+options and the close are quoted at different moments, and the gap (a median of
+7 to 19 bp of the spot on SPY, QQQ and IWM) is wider than the half-band on
+45 to 68 % of the accepted expiries: until version 9 the bit then fell on pairs
+whose call and put agree with each other. It now says that a pair disagrees
+with the other pairs of its expiry.
+
+- `carry_forward_gap` still holds the gap from the close. It is a property of
+  the expiry, and the bit no longer reports it.
+- The forward and the vols are unchanged: they rest on the close. Near the
+  money a gap of g (a fraction of the spot) moves a call's vol by about
+  g √(2π / T) / 2 and the put's by as much the other way: 0.44 vol point for
+  10 bp at 30 days. A consumer that needs better filters on
+  `carry_forward_gap`, or averages the two sides near the money.
+- An expiry with under 3 pairs near the money, rejected anyway, keeps the
+  bounds at the close.
+
+Measured on the stored history on 2026-12-28 (`scripts/diagnose_parity.py
+--section bounds`, one session in 63, quotes within 2 % of the forward of the
+accepted expiries):
+
+| Source | IWM, before → after | QQQ | SPY |
+|---|---|---|---|
+| ThetaData | 16.8 → 0.2 % | 17.6 → 0.6 % | 14.6 → 0.2 % |
+| GitHub mirror | 26.8 → 0.3 % | 29.4 → 0.8 % | 24.2 → 0.6 % |
+| OptionsDX | | 14.1 → 2.1 % | 13.0 → 2.8 % |
+
+The bit is still no check of the smile. Before, it was set on 20 to 37 % of the
+quotes off their neighbours' smile by more than their half-spread, but on 13 to
+29 % of all quotes: little better than chance. Now it finds 0.4 to 3.9 % of them.
+
+**What the OptionsDX rejections of 2019-2021 are (#83, #120).** Same script,
+2026-12-28. The vendor's quotes are noisier than their own spreads; the checks
+are right and are unchanged.
+
+- *SPY and QQQ (#83).* 53 and 23 sessions violate parity. On them the median
+  dispersion is 3.4 and 4.0 bp of the forward, against 0.2 and 0.3 bp in the
+  GitHub mirror on the same contracts, with half-bands alike. The calls and the
+  puts are both 3 to 5 half-spreads from the mirror's. No leg is left from the
+  session before, and few expiries span an ex-date. Ordinary OptionsDX sessions
+  are noisier than the mirror too (1.3 bp): these are the tail. Many are
+  violent sessions or month ends, which suggests legs quoted at different
+  moments; nothing stored proves it, since the file has one time per session.
+- *Two of them are not a defect*: SPY on 2018-09-19 and 2019-09-19, when every
+  expiry spans the ex-date and the mirror is as dispersed.
+- *^SPX (#120).* 390 expiries of 14 days to one year are rejected on
+  `parity_dispersion` from June 2020 to January 2021. Their forwards are as good
+  as the accepted ones' (1.4 bp from the line between their neighbours, 4.1 at
+  the 90th percentile, both the same). Their quotes are not: 40 % of the OTM
+  quotes are off their neighbours' smile by more than their half-spread, against
+  16 % on the accepted expiries of the same sessions and none (median) on the
+  other sessions. A dispersion counted in each pair's own half-spread would take
+  back 187 of the 390, whose quotes are off the smile 35 % of the time.
+- *For a consumer.* The `forward` of an expiry rejected on `parity_dispersion`
+  can be used; its quotes only with a tolerance above their spread. Do not drop
+  the sessions below from a backtest: they are often the violent ones. For
+  SPY and QQQ, take the mirror's chain on those days; it has none to compare
+  for SPY's two sessions of 2010 and five of June 2016.
+
+The sessions of #83, by month and day:
+
+- SPY 2010: 03-03, 03-18.
+- SPY 2016: 06-02, 06-03, 06-06, 06-07, 06-08.
+- SPY 2018: 04-27, 06-27, 09-19.
+- SPY 2019: 06-27, 07-19, 08-07, 08-23, 09-19, 10-07, 10-17, 10-28, 10-30, 12-05, 12-30.
+- SPY 2020: 02-27, 03-06, 03-25, 03-31, 04-30, 05-29, 06-29, 08-24, 08-31, 09-14, 10-02,
+  10-29, 11-02, 11-09, 11-30, 12-03, 12-09, 12-23, 12-30.
+- SPY 2021: 01-15, 01-21, 01-27, 01-28, 01-29, 02-01, 02-08, 02-10, 02-18, 03-01, 03-03,
+  03-05.
+- SPY 2023: 08-15.
+- QQQ 2012: 08-31.
+- QQQ 2016: 09-07.
+- QQQ 2017: 03-06.
+- QQQ 2019: 06-03, 08-05, 08-23, 10-07, 11-07.
+- QQQ 2020: 08-24, 09-09, 10-14, 10-29, 10-30, 11-03, 11-10, 11-16, 11-30.
+- QQQ 2021: 01-29, 02-19, 03-04.
+- QQQ 2023: 01-04, 07-31, 12-29.
+
 **Tables.**
 - `options.chain_iv`: one row per kept quote and day, keyed like the chain:
   `(date, ticker, expiry, root, option_type, strike)`. The columns are those
@@ -618,7 +702,8 @@ points of forward.
     the chain's, with the settings of `chain_snapshot_loads`;
   - `method_version`: that of the last change to the ticker's kind of chain,
     European or American (an ETF's rows stayed at 6 while version 7 changed
-    only the European chains; versions 8 and 9 change the curve, so both);
+    only the European chains; versions 8 and 9 change the curve, so both;
+    version 10 changes only the American chains, and numbers both);
   - `valuation_time`;
   - the curve's source and date;
   - the spot and dividend dates;
@@ -870,8 +955,21 @@ members for the SEC sources, and for the price sources those that left in
 the last two years as well, so that nobody has a ticker list to keep. The file is committed (`sources/data/sp500_membership.csv`) and
 regenerated by `scripts/refresh_sp500_membership.py`. **It does not remove
 the survivorship bias**: Yahoo has no prices for a delisted company, so 531
-of the 1,214 tickers that were ever in the index have prices, and 186 of the
-491 members of January 2000. The ETFs have none.
+of the 1,214 tickers the file had before #96 have prices, and 186 of the
+members of January 2000. The ETFs have none. No free source closes that
+gap; the paid ones were compared, and none bought, on 2026-12-27 (#88).
+
+**Two companies, one symbol** (#96). The base file writes an old stay under the
+company's last symbol, and one that took the symbol of the member it bought
+hid it: Tyco under `JCI`, ACE under `CB`, Chase under `JPM`. The index had 487
+members in 1996. Twenty-four stays were added, under the symbol the company had
+while the other held the shared one (`TYC`, `ACE`, `WPI` then `ACT`, `CMB`...),
+and the shared symbol has one stay per company, cut the day it changed hands:
+500 members on the first of every month from 1996 to 2014, when Google's second
+share class came in. **Prices do not know that**: Yahoo files under `JPM` the
+history of Chase, so before 2001 `prices.raw_daily` has Chase's bars where
+the member was J.P. Morgan & Co. Eighteen symbols are in that case, `HANDED_OVER`
+in the script, before the day it gives.
 
 The file corrects its base on three stays, reviewed by hand in the script:
 Coca-Cola Enterprises was there twice in 2016 (`CCE`, and a false `CCEP`), and
@@ -880,7 +978,12 @@ existed). A run deletes from `sp500_membership`, `sp500_ciks` and
 `sp500_delistings` the stays the file no longer has.
 
 `sp500-ciks` is the SEC number (CIK) of the company of each stay, and how it was
-found: the key from a past member to its filings.
+found: the key from a past member to its filings. Every stay has one but those of
+First Republic and Signature Bank, which filed with the FDIC. The names of the
+companies since 1996 come from [fja05680/sp500](https://github.com/fja05680/sp500)
+(MIT), matched to EDGAR's index of annual reports, and 55 are reviewed by hand.
+They also showed 18 CIKs to be of another company that has the symbol today
+(`AIT` was Ameritech, `MD` McDonnell Douglas), corrected on 2026-12-27.
 
 `sp500-delistings` says, for each stay of the membership that has ended,
 whether the company stopped trading and why, from SEC EDGAR: the Form 25 /
@@ -897,32 +1000,34 @@ here**: no free source has it (CRSP's `DLRET` is licensed), so a backtest
 applies a declared rule, Shumway (1997). What can be wrong is in the
 module's docstring.
 
-Computed on 2026-12-19 from EDGAR, with the rules of #68, on the 768 stays
-that had ended (`scripts/measure_delisting_coverage.py` measures the stored
-table):
+Computed on 2026-12-27 from EDGAR on the 808 stays that had ended
+(`scripts/measure_delisting_coverage.py` measures the stored table):
 
-| ended in   | stays | delisted | reorganised | deregistered | still trading | symbol change | not found | no CIK |
-|------------|------:|---------:|------------:|-------------:|--------------:|--------------:|----------:|-------:|
-| 1996-2000  |   174 |     0 %  |       0 %   |       1.7 %  |        9.2 %  |         0 %   |     0 %   | 89.1 % |
-| 2001-2006  |   122 |  29.5 %  |       0 %   |       9.0 %  |       21.3 %  |         0 %   |     0 %   | 40.2 % |
-| 2007-2014  |   186 |  50.0 %  |       3.2 % |       2.2 %  |       33.9 %  |         0 %   |   0.5 %   | 10.2 % |
-| 2015-today |   286 |  39.9 %  |       0.7 % |       0.7 %  |       45.1 %  |        12.2 % |     0 %   |  1.4 % |
-| all        |   768 |  31.6 %  |       1.0 % |       2.6 %  |       30.5 %  |         4.6 % |   0.1 %   | 29.6 % |
+| ended in   | stays | delisted | reorganised | deregistered | still trading | symbol change | not found |
+|------------|------:|---------:|------------:|-------------:|--------------:|--------------:|----------:|
+| 1996-2000  |   192 |     0 %  |       0 %   |      56.2 %  |       30.7 %  |         5.2 % |    7.8 %  |
+| 2001-2006  |   136 |  37.5 %  |       0 %   |      22.8 %  |       35.3 %  |         3.7 % |    0.7 %  |
+| 2007-2014  |   189 |  56.1 %  |       3.2 % |       2.6 %  |       38.1 %  |         0 %   |    0 %    |
+| 2015-today |   291 |  40.2 %  |       0.7 % |       0.7 %  |       44.7 %  |        13.4 % |    0.3 %  |
+| all        |   808 |  33.9 %  |       1.0 % |      18.1 %  |       38.2 %  |         6.7 % |    2.1 %  |
 
-So 70 % of the exits are explained (a Form 25 or 15, a company still
-reporting, a change of symbol), 30 % are not, and those are almost all
-before 2007, where no free list ties a past ticker to its company. Of the 241
-Form 25s of the `delisted`, 211 are mergers (`substituted`), 4 exchange
-decisions, 2 issuer withdrawals, 1 a redemption, 23 give no reason (filed on
-paper, or by the issuer without a box to read); 208 were filed within five
-days of the exit. Two more are banks that filed with the FDIC and failed
-(Signature, First Republic).
-Checked against Wikipedia's account of the exits that it describes as the
+So 98 % of the exits are explained (a Form 25 or 15, a company still
+reporting, a change of symbol), against 70 % before the companies that left
+before 2007 were known (#68). The 17 `not_found` have their company but no
+filing that says how it ended; 15 of them left before 2001. A `deregistered`
+stay has the date of its Form 15 and no reason: before Form 25 came to EDGAR,
+nothing there tells a merger from a failure. Of the 274 `delisted`, 221 are
+mergers (`substituted`), 11 exchange decisions, 2 issuer withdrawals, 1 a
+redemption, 37 give no reason (filed on paper, or by the issuer without a box
+to read), and 2 are banks that filed with the FDIC and failed (Signature, First
+Republic); 225 were filed within five days of the exit.
+Checked on 2026-12-19 against Wikipedia's account of the exits that it describes as the
 removed company being acquired: 78 of 82 are `delisted`, the other four
 `deregistered` or a change of symbol (Discovery into Warner Bros.
-Discovery). No change of symbol is paired before 2019, and none is missed: the
-membership's base file writes a stay of before 2019 under the later symbol
-(Anthem is `ANTM` from 2002), so it has no exit to pair. Wikipedia's history
+Discovery). The only changes of symbol paired before 2019 are 18 of the stays
+that #96 split (`CMB` into `JPM`, `TYC` into `JCI`), each checked by hand. None is
+missed: the membership's base file writes the other stays of before 2019 under
+the later symbol (Anthem is `ANTM` from 2002), so they have no exit to pair. Wikipedia's history
 shows 36 such changes from 2007 to 2018 with no exit within 60 days; the three
 that have one are mergers (MeadWestvaco, Kraft, Dow). How each CIK
 was found agrees with Wikipedia's CIK column on 595 of 599 stays (EDGAR's
@@ -944,20 +1049,17 @@ run writes `sic` alone, warns, and leaves the table's `gics` rows as they are. W
 wrong is in the module's docstring.
 
 Share of the members of the first trading days of the year whose sector is
-known (2026-12-20, printed by the script):
+known (`gics` on 2026-12-20, `sic` on 2026-12-27, printed by the script):
 
 | on 2 January | `gics` | `sic` |
 |--------------|-------:|------:|
-| 1996         |    0 % |  33 % |
-| 2000         |    0 % |  74 % |
-| 2004         |    0 % |  92 % |
+| 1996         |    0 % |  50 % |
+| 2000         |    0 % |  90 % |
+| 2004         |    0 % |  94 % |
 | 2007         |  0.4 % |  93 % |
-| 2008         |   96 % |  93 % |
+| 2008         |   96 % |  94 % |
 | 2010         |   99 % |  96 % |
-| 2011 on      |  100 % | 95 % to 99 % |
-
-The members are those of `prices.sp500_membership`: the three companies it
-lacks (#96) have no sector either.
+| 2011 on      |  100 % | 96 % to 99 % |
 
 `french-factors` stores the daily Fama-French factors from Kenneth French's
 data library: the three-factor set since 1926, the five-factor set since
@@ -1004,10 +1106,13 @@ Yahoo serves a contract only while it is listed: there is no history of
 expired contracts, and the table builds it from the first run on. No open
 interest, and the latest session's volume is sometimes the previous one
 repeated. CME's own files cannot be fetched by a script under its terms.
+`refdata.dataset_coverage` has its last day as a whole and per root,
+`index-futures-daily:MES`: when one root is late, only its own row says so.
 
 `final-settlements` is the cash settlement value of each expired index
 derivative series family, `refdata.final_settlements (trading_class, expiry,
-value)`, as quant-trading reads it: the SOQ for SPX monthlies and for ES,
+value)`, as quant-trading reads it: the SOQ for SPX monthlies, for the SPXO
+expiries listed in `refdata.contracts` (#139) and for ES,
 MES, RTY and M2K quarterlies, the official close for SPXW and XSP (every
 trading day since 2022-05-16), from Cboe's published index histories; for NQ
 and MNQ quarterlies the Nasdaq-100 SOQ, Nasdaq's `XQO` read from FRED
@@ -1023,6 +1128,17 @@ strategies, as published, with the address read in `source`. Cboe's free files
 are daily **from 2002-03-22 for BXM and 2007-01-03 for PUT**, not from the late
 1980s: PUT's seven isolated earlier levels are not stored. Both are total return
 indices.
+
+`borrow-fees` stores what Interactive Brokers asks to lend each S&P 500 member,
+from its public file of shortable stocks: the fee and the rebate in percent per
+year, and the shares available, one row per member and session. `date` is
+the first session that opens after the file was written, so a row may be read
+for a decision at that open. A NULL fee has a `status` that says why: only
+`no_supply` means that the stock cannot be borrowed; `not_covered` and
+`fee_unpublished` do not. **There is no history**: the file is the present, a day
+not collected is lost, and the table starts with the first run (500 rows a day,
+some 20 MB a year). The longer free histories looked for do not exist: FINRA's
+public loan data (SLATE) is due on 2029-03-29 (#91).
 
 ### The option chain history (`options.chain_history`, #51)
 
@@ -1143,7 +1259,7 @@ version, so a stopped backfill resumes; `--full` recomputes everything and
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
 its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
 after each, and the table reuses the space instead of growing by its size (the commands of the
-recompute, version 9 included: [`short-end-curve.md`](short-end-curve.md)). On
+recompute, version 10 included: [`short-end-curve.md`](short-end-curve.md)). On
 the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
 55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
 computes n days at once in worker processes (one by default), with the same

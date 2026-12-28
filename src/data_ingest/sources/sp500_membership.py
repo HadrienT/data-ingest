@@ -21,6 +21,11 @@ The universe a strategy may pick from on day `d` is the membership on `d`:
   whole price history under today's symbol. One exception: a company that
   went bankrupt is under the symbol it took once delisted (LEHMQ for Lehman,
   ENRNQ for Enron, MTLQQ for the General Motors of before 2009).
+- **A symbol two members had one after the other has a stay for each**, and the
+  one that took it has another before, under its own symbol of then: TYC then
+  JCI for Tyco, ACE then CB (#96). `prices.sp500_ciks` says which company each
+  stay is. Yahoo's prices do not: before the change of hands, those of `JPM`
+  are Chase's, not J.P. Morgan & Co's.
 - **Prices of delisted members are not in `prices.raw_daily`** (see
   `_equity_raw_common`): of the tickers that left the index, Yahoo still
   serves those that kept trading under the same symbol. Restricting the

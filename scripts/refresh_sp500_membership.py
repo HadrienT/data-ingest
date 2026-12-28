@@ -49,6 +49,8 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; data-ingest; +https://github.
 #: the whole history or answers 404. Moving on is a reviewed change (#108).
 BASE_COMMIT = "a2430f2"
 BASE = f"https://raw.githubusercontent.com/fja05680/sp500/{BASE_COMMIT}/sp500_ticker_start_end.csv"
+#: The same author's rebuilt history, of which HIDDEN was read.
+NAMES_COMMIT = "6dbde3d1160add8a45ce407d226929854229f8c9"
 CHANGES = "https://en.wikipedia.org/wiki/Historical_components_of_the_S%26P_500"
 CURRENT = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 
@@ -68,6 +70,8 @@ NOT_MEMBERS = {
     # Partners plc, listed when the merger closed at the end of May 2016,
     # which was never in the index (#109).
     ("CCEP", "2016-01-04"): "Coca-Cola Enterprises, already there as CCE",
+    # Times Mirror a second time, in the same daily lists under two spellings.
+    ("TMC-A", "1996-01-02"): "Times Mirror, already there as TMC",
 }
 
 #: Stays the base file dates wrongly: (ticker, date_added) -> the reviewed
@@ -80,8 +84,69 @@ CORRECTED = {
     ("CPRI", "2016-01-04"): ("2019-01-02", "2020-05-12"),
 }
 
-#: The index has had between 487 and 507 lines since 1996.
-MEMBERS = range(480, 520)
+#: Companies the base file hides. It writes a stay of before 2019 under the last
+#: symbol the company had; when a member took the symbol of another member it
+#: bought (Tyco that of Johnson Controls), both became one ticker and one of
+#: them was lost: 487 lines in 1996 for an index of 500 (#96). Each is given the
+#: symbol it had while the other company held the shared one, and the shared
+#: symbol's stay is cut the day it changed hands (HANDED_OVER).
+#: Dates and symbols: github.com/fja05680/sp500 at NAMES_COMMIT (MIT), files
+#: "S&P 500 Ticker Intervals.csv" and inputs/sp500_changes.csv, which cite a
+#: notice for most; those of Tyco, ACE and Watson were compared with the holdings
+#: index funds filed with the SEC.
+HIDDEN = [
+    ("ALD", "1996-01-02", "1999-12-02"),  # AlliedSignal, then Honeywell International (HON)
+    ("ALT", "1996-01-02", "1999-06-30"),  # Teledyne, then Allegheny Teledyne, while ATI was AirTouch
+    ("CHL", "1996-01-02", "1996-04-01"),  # Chemical Banking, then Chase Manhattan
+    ("CMB", "1996-04-01", "2001-01-02"),  # Chase Manhattan, then J.P. Morgan Chase (JPM)
+    ("DL", "1996-01-02", "1996-08-16"),  # the old Dial Corp, renamed Viad the day it left
+    ("FON", "1996-01-02", "2005-03-28"),  # Sprint, while S was Sears, Roebuck
+    ("FTU", "1996-01-02", "2001-09-04"),  # First Union, then Wachovia (WB)
+    ("IIN", "1996-01-02", "1998-02-23"),  # ITT Industries, while ITT was ITT Corporation
+    ("MAR", "1996-01-02", "1998-05-21"),  # Marriott International, before the 1998 spin-off
+    ("NB", "1996-01-02", "1998-10-01"),  # NationsBank, then Bank of America (BAC)
+    ("NOB", "1996-01-02", "1998-11-03"),  # Norwest, then Wells Fargo (WFC)
+    ("SBC", "1996-01-02", "2005-11-21"),  # SBC Communications, while T was AT&T Corp.
+    ("SPC", "1996-01-02", "1998-10-08"),  # The St. Paul Companies, while TRV was Travelers Group
+    ("CCI", "1998-10-08", "1998-11-13"),  # Citigroup, while C was Chrysler
+    ("TYC", "1996-01-02", "2009-03-17"),  # Tyco International, out when it moved to Switzerland
+    ("TYC", "2010-08-27", "2016-09-06"),  # back in, then Johnson Controls International (JCI)
+    ("VIA-B", "1996-01-02", "2006-01-03"),  # the old Viacom, then CBS Corporation (CBS)
+    ("AOL", "1999-01-04", "2001-01-12"),  # America Online, then AOL Time Warner (TWX)
+    ("FSR", "1999-01-04", "2001-02-27"),  # Firstar, then U.S. Bancorp (USB)
+    ("WPI", "1999-04-12", "2013-01-24"),  # Watson Pharmaceuticals, renamed Actavis
+    ("ACT", "2013-01-24", "2015-06-15"),  # Actavis, then Allergan plc (AGN)
+    ("ACE", "2002-01-30", "2008-07-18"),  # ACE Limited, out when it moved to Switzerland
+    ("ACE", "2010-07-15", "2016-01-15"),  # back in, then Chubb Limited (CB)
+    ("TAP-B", "2002-08-21", "2004-04-02"),  # Travelers Property Casualty, class B; TAP is Coors
+]
+
+#: (ticker, date_added in the base file) -> (the last day out of the company that
+#: had the symbol first, the first day in of the one that took it).
+HANDED_OVER = {
+    ("AGN", "1996-01-02"): ("2015-03-23", "2015-06-15"),  # Allergan Inc., Allergan plc
+    ("ATI", "1996-01-02"): ("1999-06-30", "1999-06-30"),  # AirTouch, Allegheny
+    ("BAC", "1996-01-02"): ("1998-10-01", "1998-10-01"),  # BankAmerica, Bank of America
+    ("C", "1996-01-02"): ("1998-11-13", "1998-11-13"),  # Chrysler, Citigroup
+    # The old Chubb left on 2016-01-19, but ACE was already trading as CB then.
+    ("CB", "1996-01-02"): ("2016-01-15", "2016-01-15"),  # The Chubb Corporation, Chubb Limited
+    ("CBS", "1996-01-02"): ("2000-05-04", "2006-01-03"),  # Westinghouse then CBS, the old Viacom
+    ("HON", "1996-01-02"): ("1999-12-02", "1999-12-02"),  # Honeywell Inc., Honeywell International
+    ("ITT", "1996-01-02"): ("1998-02-23", "1998-02-23"),  # ITT Corporation, ITT Industries
+    ("JCI", "1996-01-02"): ("2016-09-06", "2016-09-06"),  # Johnson Controls Inc., ... International
+    ("JPM", "1996-01-02"): ("2001-01-02", "2001-01-02"),  # J.P. Morgan & Co., J.P. Morgan Chase
+    ("MS", "1996-01-02"): ("1997-06-02", "1997-06-02"),  # Morgan Stanley Group, Dean Witter
+    ("S", "1996-01-02"): ("2005-03-28", "2005-03-28"),  # Sears, Roebuck, Sprint
+    ("T", "1996-01-02"): ("2005-11-21", "2005-11-21"),  # AT&T Corp., AT&T Inc.
+    ("TRV", "1996-01-02"): ("1998-10-08", "1998-10-08"),  # Travelers Group, St. Paul
+    ("TWX", "1996-01-02"): ("2001-01-12", "2001-01-12"),  # Time Warner, AOL Time Warner
+    ("USB", "1996-01-02"): ("2001-02-26", "2001-02-27"),  # the old U.S. Bancorp, Firstar
+    ("WB", "1996-01-02"): ("2001-09-04", "2001-09-04"),  # Wachovia, First Union
+    ("WFC", "1996-01-02"): ("1998-11-03", "1998-11-03"),  # Wells Fargo, Norwest
+}
+
+#: The index has had 500 companies, and up to 507 lines, since 1996.
+MEMBERS = range(495, 510)
 
 
 def _get(url: str) -> str:
@@ -99,7 +164,7 @@ def base() -> pd.DataFrame:
     frame = pd.read_csv(io.StringIO(_get(BASE)), dtype=str, keep_default_na=False)
     frame = frame.rename(columns={"start_date": "date_added", "end_date": "date_removed"})
     frame["ticker"] = frame["ticker"].map(_yahoo)
-    return corrected(without_false_stays(frame[["ticker", "date_added", "date_removed"]]))
+    return with_hidden(corrected(without_false_stays(frame[["ticker", "date_added", "date_removed"]])))
 
 
 def without_false_stays(frame: pd.DataFrame, false_stays: Iterable[tuple] = tuple(NOT_MEMBERS)) -> pd.DataFrame:
@@ -119,6 +184,27 @@ def corrected(frame: pd.DataFrame, corrections: Mapping[tuple, tuple] = CORRECTE
         if not row.any() or tuple(frame.loc[row, ["date_added", "date_removed"]].iloc[0]) == dates:
             raise RuntimeError(f"the base file no longer has {ticker} as of {added}: remove it from CORRECTED")
         frame.loc[row, ["date_added", "date_removed"]] = dates
+    return frame
+
+
+def with_hidden(frame: pd.DataFrame, hidden: Iterable[tuple] = tuple(HIDDEN),
+                handed_over: Mapping[tuple, tuple] = HANDED_OVER) -> pd.DataFrame:
+    """The stays of HIDDEN added, and those of HANDED_OVER cut in two."""
+    frame = frame.copy()
+    second = []
+    for (ticker, added), (out, in_) in handed_over.items():
+        row = (frame["ticker"] == ticker) & (frame["date_added"] == added)
+        removed = frame.loc[row, "date_removed"].tolist()
+        if len(removed) != 1 or (removed[0] != "" and removed[0] <= in_):
+            raise RuntimeError(f"the base file no longer has {ticker} from {added} past {in_}: review HANDED_OVER")
+        frame.loc[row, "date_removed"] = out
+        second.append((ticker, in_, removed[0]))
+    more = pd.DataFrame([*second, *hidden], columns=["ticker", "date_added", "date_removed"])
+    frame = pd.concat([frame, more], ignore_index=True).sort_values(["ticker", "date_added"]).reset_index(drop=True)
+    after = frame.groupby("ticker")["date_added"].shift(-1)
+    clash = frame[after.notna() & ((frame["date_removed"] == "") | (frame["date_removed"] > after))]
+    if len(clash):
+        raise RuntimeError(f"two companies under one symbol at once: {clash.values.tolist()}")
     return frame
 
 

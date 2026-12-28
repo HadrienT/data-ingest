@@ -38,7 +38,9 @@ Per day, in this order:
    a diagnostic: its gap from the carry forward measures the spot's
    asynchrony (SPY's options close at 16:15, its stored close is 16:00's), and
    its dispersion rejects an expiry with inconsistent quotes (SPY's
-   end-of-quarter expiries).
+   end-of-quarter expiries). The parity bounds of each pair are taken at the
+   spot that forward implies, not at the close: the gap is the expiry's, and
+   not a defect of its quotes (#117).
 5. **Per quote**: one side per strike, the OTM one (puts below F, calls at or
    above it), both within |ln K/F| < 0.02 for the call/put diagnostic, the
    side not used flagged `not_otm`. The ITM side outside that band is not
@@ -114,7 +116,7 @@ from __future__ import annotations
 
 import enum
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time as clock, timedelta
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
@@ -140,13 +142,15 @@ logger = logging.getLogger("data_ingest.options_chain_iv")
 #: Version 9 reads on FRED only what was published by the close (#131) and
 #: computes SPXO, whose expiries add nodes to the curve (#130), and leaves the
 #: strikes no listed contract can have out of every fit (#124).
-METHOD_VERSION = 9
+#: Version 10 (#117) takes the American parity bounds at the spot the expiry's
+#: own quotes imply: bit 16 and `n_bound_violations` of the American chains.
+METHOD_VERSION = 10
 #: The last version that changed a number of an American ticker. Their rows
 #: carry it, so a change of the European chains alone does not send the ETFs'
 #: history, hours of trees, through a recomputation that gives the same rows.
 #: A change that alters an American number sets it to METHOD_VERSION: the
 #: curve is one, so any change of it does. They jumped from 6 to 8 (#111).
-AMERICAN_METHOD_VERSION = 9
+AMERICAN_METHOD_VERSION = 10
 
 #: Tickers whose options are European, with the close standing for their
 #: underlying in prices.sp500_daily and its scale.
@@ -277,7 +281,7 @@ class Flag(enum.IntFlag):
     WIDE_SPREAD = 2        # (ask - bid) / mid above WIDE_SPREAD
     BELOW_TWO_TICKS = 4    # mid under two ticks of its product
     STALE = 8              # same bid and ask as the previous snapshot, no trade since
-    PARITY_OUTLIER = 16    # its strike's pair breaks parity (parity.outliers; American: the bounds)
+    PARITY_OUTLIER = 16    # its strike's pair breaks parity (parity.outliers; American: _american_bounds)
     EXPIRY_REJECTED = 32   # its expiry failed the parity checks (chain_iv_expiries says why)
     IV_FAILED = 64         # no implied vol: price outside Black's range, or no mid
     NOT_OTM = 128          # the ITM side, kept within BOTH_SIDES_BAND for the diagnostic only
@@ -1382,10 +1386,13 @@ def compute(inputs: DayInputs) -> Tuple[pd.DataFrame, _Day]:
         carry, dividend_dates[ticker] = carry_of(ticker, inputs, spot, rate, expiry, lag)
         forward = carry.forward(ttm)
 
-        outliers, violations = _american_bounds(group[listed[group.index]], carry, discount, ttm)
-        exp = _Expiry(ttm, forward, discount, "american", "carry", fallback, outliers, carry)
+        exp = _Expiry(ttm, forward, discount, "american", "carry", fallback, np.array([]), carry)
         rows = quote_rows(group, exp, stale[group.index].to_numpy(), band=AMERICAN_PARITY_BAND)
         diag = _american_diagnostics(rows, forward, discount)
+        at = _at_implied_spot(carry, ttm, diag["parity_forward"]) if diag["n_pairs"] >= AMERICAN_MIN_PAIRS else carry
+        outliers, violations = _american_bounds(group[listed[group.index]], at, discount, ttm)
+        if not rows.empty:
+            rows["flags"] |= np.where(rows["strike"].isin(outliers), int(Flag.PARITY_OUTLIER), 0)
         reason = None
         if diag["n_pairs"] < AMERICAN_MIN_PAIRS:
             reason = "too_few_pairs"
@@ -1457,10 +1464,23 @@ def _dividend_rows(inputs: DayInputs, expiries: pd.DataFrame, tickers: List[str]
     return pd.DataFrame(rows, columns=[c.name for c in DIVIDEND_COLUMNS])
 
 
+def _at_implied_spot(carry: american.Carry, ttm: float, parity_forward: float) -> american.Carry:
+    """`carry` at the spot whose forward is `parity_forward`: the underlying
+    at the moment of the option quotes, as they give it.
+
+    The close is of another moment. SPY's half-band near the money is 5 to 9 bp
+    of the spot and the median gap 7 to 9 bp, so at the close the bounds failed
+    pairs whose two quotes agree with each other (#117). An error of the
+    projected dividends or of the rate is in the gap too, and is taken out of
+    the bounds with it."""
+    escrowed = parity_forward * np.exp(-(carry.rate - carry.dividend_yield) * ttm)
+    return replace(carry, spot=float(escrowed + carry.dividends_pv(ttm)))
+
+
 def _american_bounds(group: pd.DataFrame, carry: american.Carry, discount: float, ttm: float):
     """The strikes whose pair breaks the American parity bounds,
     S exp(-qT) - PV(D) - K <= C - P <= S - K DF, beyond its bid/ask, and
-    how many there are."""
+    how many there are. S is `carry`'s spot (see `_at_implied_spot`)."""
     both = parity.pairs(group)
     if both.empty:
         return np.array([]), 0

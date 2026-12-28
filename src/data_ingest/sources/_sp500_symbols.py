@@ -83,9 +83,78 @@ FORMER: Dict[str, List[Tuple[str, Optional[str]]]] = {
 }
 
 
+#: The same for the stays that the article, which starts in 2007, never listed or
+#: lists otherwise: ticker of the membership -> [(the symbol when its stay ended,
+#: the day after which the ticker is another company's stay)]. Matched on the
+#: dates of the stay with github.com/fja05680/sp500 (MIT), whose symbols are
+#: those of the time, and read one by one.
+LISTED_AS: Dict[str, List[Tuple[str, Optional[str]]]] = {
+    "AAMRQ": [("AMR", None)],
+    "ACKH": [("ACK", None)],
+    "AFS-A": [("AFS", None)],
+    "AZA-A": [("AZA", None)],
+    "BCO": [("PZS", None)],
+    "BHMSQ": [("BS", None)],
+    "BMGCA": [("BMG", None)],
+    "CAL": [("BG", None)],
+    "CAR": [("CD", None)],
+    "CIT-A": [("CIT", None)],
+    "COC-B": [("COC", None)],
+    "CNW": [("CNF", None)],
+    # Ogden, later Covanta Energy, and not the Covidien of 2007.
+    "COV": [("OG", "1996-08-17")],
+    "CPNLQ": [("CPN", None)],
+    "DALRQ": [("DAL", None)],
+    "DCNAQ": [("DCN", None)],
+    "DPHIQ": [("DPH", None)],
+    "EHC": [("HRC", None)],
+    "ENRNQ": [("ENE", None)],
+    "ETS": [("CS", None)],
+    # Venator, and not the Foot Locker of 2016.
+    "FL": [("Z", "1999-01-05")],
+    "FLMIQ": [("FLM", None)],
+    "FLTWQ": [("FLE", None)],
+    "FTL-A": [("FTL", None)],
+    "FWLT": [("FWC", None)],
+    "GAPTQ": [("GAP", None)],
+    "HDLM": [("HDL", None)],
+    "INCLF": [("N", None)],
+    "LDW-B": [("LDW", None)],
+    "MWI": [("MCL", None)],
+    "MZIAQ": [("MZ", None)],
+    # General Instrument, which was NextLevel Systems for six months of its stay.
+    "NLV": [("GIC", None)],
+    "NRTLQ": [("NT", None)],
+    "OWENQ": [("OWC", None)],
+    "PAS": [("WH", None)],
+    "PTC": [("PMTC", "2007-01-04")],
+    "RDS-A": [("RD", None)],
+    "RYI": [("IAD", None)],
+    "SCI": [("SRV", None)],
+    "SFS": [("SFR", None)],
+    "SGID": [("SGI", None)],
+    "SXCL": [("ADPT", None)],
+    "THY": [("CMY", None)],
+    "UAWGQ": [("U", None)],
+    "VSTNQ": [("VC", None)],
+    "WCOEQ": [("WCOM", None)],
+    "WNDXQ": [("WIN", None)],
+    "YRCW": [("YELL", None)],
+}
+
+
 def symbol_on(ticker: str, day: date) -> str:
     """The symbol in use on `day` for a ticker of the membership."""
     for symbol, until in FORMER.get(ticker, ()):
         if until is None or day < date.fromisoformat(until):
             return symbol
     return ticker
+
+
+def listed_symbol(ticker: str, day: date) -> str:
+    """The symbol a ticker of the membership had on `day` in a list that has
+    the symbols of the time from 1996 on."""
+    for symbol, until in LISTED_AS.get(ticker, ()):
+        if until is None or day < date.fromisoformat(until):
+            return symbol
+    return symbol_on(ticker, day)

@@ -20,7 +20,8 @@ The committed file and the method are scripts/refresh_sp500_ciks.py's.
 **What can be wrong.** The CIK is the one of the last years of the stay: a
 company that changed registrant during it (Alphabet for Google in 2015) has
 its earlier filings under another CIK, which is not here. One found by name or
-by full-text search can be the wrong company.
+by full-text search can be the wrong company: 18 were, and gave way on
+2026-12-27 to the name the company had in a list of the time.
 """
 
 from __future__ import annotations
