@@ -231,7 +231,9 @@ to 4.5 (0.5) for T+3 when rates were at 0.4 and 0.1 %, too low for this measure.
 
 ### The recompute
 
-Not launched on 26 December, and to run once: it covers both decisions and versions 9 and 10 (below). After the deploy, from
+Run at version 8 before 28 December: every stored load carried that version that day
+(`scripts/diagnose_parity.py --section versions`). Version 10 makes every day due again, once,
+and covers version 9 too (both below). After the deploy, from
 `~/data-ingest`, and with no merge during it: a deploy does not wait for a manual run. Nothing locks a day, and two runs that write the same one
 end in a duplicate key and a rollback: the daily DAG is paused first, and only one of these
 commands runs at a time. The server had 12 to 41 GB free on 23 December: look before
@@ -326,8 +328,8 @@ ORDER BY 1, 3, 2;
 
 Bit 16 of the ETFs' and stocks' quotes and `n_bound_violations` of their expiries (#117,
 "American parity bounds" in [`sources.md`](sources.md)). No forward, vol or rejection moves,
-and nothing of ^SPX and ^XSP. Every session is due: the recompute above does it with the rest,
-at no extra cost if it was not launched before.
+and nothing of ^SPX and ^XSP. Every session with an ETF is due, so the short list of version 9
+is no longer enough: the recompute above runs again as a whole.
 
 ## In short
 
