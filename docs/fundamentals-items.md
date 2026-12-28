@@ -17,7 +17,7 @@ the summary, how to read the tables, and what was measured.
 | `deferred_taxes` | Compustat TXDITC | `DeferredIncomeTaxLiabilitiesNet`, `DeferredTaxLiabilitiesNoncurrent`, each plus `AccumulatedDeferredInvestmentTaxCredit` when tagged |
 | `preferred_stock` | redemption, else liquidating, else par value | `PreferredStockRedemptionAmount`, `PreferredStockLiquidationPreferenceValue`, `PreferredStockValue`, `PreferredStockValueOutstanding` |
 | `book_equity` | Fama-French: SEQ + TXDITC - PS | needs `stockholders_equity`; the other two count as zero when not tagged |
-| `revenue` | Compustat REVT | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueGoodsNet + SalesRevenueServicesNet`, `RevenuesNetOfInterestExpense` |
+| `revenue` | Compustat REVT | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueGoodsNet + SalesRevenueServicesNet`, `RevenuesNetOfInterestExpense`; a later tag when the filing shows it is the total ([below](#a-revenue-tag-on-a-part-of-the-revenue-160)) |
 | `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else, for a fiscal year, the verified sum of `fundamentals.sec_split_costs` ([below](#costs-split-by-product-92)); the rules of their own of eight companies ([below](#one-tag-per-cost-line-156)) |
 | `gross_profit` | Novy-Marx (2013): REVT - COGS | `GrossProfit`, else `revenue - cost_of_goods_sold` |
 | `net_income` | attributable to the parent | `NetIncomeLoss`, `NetIncomeLossAvailableToCommonStockholdersBasic`, `ProfitLoss` |
@@ -420,9 +420,7 @@ lines of costs. It equals the revenue net of transportation and products the
 company publishes for 2014 to 2017, and, for 2025, the split cost its 10-K
 proves (13,503). It is not derived for the filings that do not tag the cost of
 the products, from August 2018: its 10-Qs of August and November 2018 tag the net
-revenue as `Revenues` (574 for 3,710), read before the total they tag as
-`RevenueFromContractWithCustomerExcludingAssessedTax`, so their `revenue` item is
-too low. The later filings that repeat 2016 to early 2018 have the right revenue
+revenue as `Revenues` (574 for 3,710), which #160 corrects ([below](#a-revenue-tag-on-a-part-of-the-revenue-160)). The later filings that repeat 2016 to early 2018 have the right revenue
 and no cost from this rule: their annual figures are left to the split costs.
 
 Checked on 2026-12-28 on the company facts of the four: 300 costs and as many
@@ -456,6 +454,48 @@ Of these 15, 865 costs disappear, all but six with their gross profits, over 10-
 10-Qs; 225 costs and 210 gross profits of DISH and IGT change; no other item
 moves. Alliance Data stays as it is, though its provision for loan losses could
 count as a cost.
+
+### A revenue tag on a part of the revenue (#160)
+
+A few filings put `Revenues` on a segment, the parent alone, related parties or
+zero, and the total on a later tag. The later tag is read where the filing shows
+that it is the total, and only if it is the larger:
+
+1. it equals `CostsAndExpenses + OperatingIncomeLoss`, or a cost of revenue plus
+   `GrossProfit`, within 1 %, and is closer to it than the first tag, which misses it by more
+   than 0.1 % (a small gain in the operating income can make a wrong tag match:
+   Coterra, 2024); or
+2. nothing of the kind holds for the first tag, which is below a cost, the
+   operating income or the net income, and below half the later tag. The half
+   keeps the loss-makers, whose revenue may be just under their cost (Leucadia,
+   June 2012, the only such case found). This shows that the first tag is wrong,
+   not that the later one is the total: every case was looked at.
+
+Four companies need a rule of their own (`COMPANY_REVENUES`), because their
+filings do not all prove it. J.C. Penney and Targa: the larger tag is the total.
+Zions: the same, and no row in the filings since November 2024, which tag only
+the fees (639 million for 2024, without the interest). General Electric: neither
+tag is the total in the quarters its 10-Ks for 2010, 2012 and 2016 give (2,771 and
+28,150 million for the second quarter of 2016, 33,494 in the 10-Q), so no row;
+the `GrossProfit` they tag for these quarters stays, and seems to be the
+industrial businesses' only.
+
+Measured on 2026-12-28 on the company facts of the 826 companies in the index
+since 2009: 554 revenues of 38 companies change (240 in 10-Ks), all upwards, 415
+of them by more than 5 %; 54 disappear (General Electric 24, Zions 30); 182 gross
+profits change, of which 98 were negative and none is now. Procter & Gamble's
+10-K for 2014 read 29,400 million for 83,062, Dow's and Eaton's zero. C.H.
+Robinson's two 10-Qs of 2018 have their gross revenue.
+
+Not corrected: a filing where no tag read holds the total (Avalonbay, Duke
+Realty, UDR, HollyFrontier, DXC), or where nothing tells which figure
+is the total (BlackRock, 2022 to 2024). Many of the other gaps between two
+revenue tags are no error: excise taxes (Philip Morris, Brown-Forman), interest
+(American Express, Interactive Brokers), derivatives (EQT, Williams).
+
+A `GrossProfit` tag is read as it is, even where it is wrong: International Game
+Technology's 10-K of November 2012 (81 million for fiscal 2012, for some 1,238)
+and NiSource's 10-Ks for 2017 to 2019 (the total revenue).
 
 ### What the search does not find
 

@@ -825,7 +825,8 @@ read it. The mapping, the measured coverage and what can be wrong are in
 [fundamentals-items.md](fundamentals-items.md).
 
 Six companies tagged the lines of their cost apart (#156), in tags
-`sec-fundamentals` now stores for them. **Once after deploying this change**,
+`sec-fundamentals` now stores for them, and `CostsAndExpenses` is stored for every
+company (#160). **Once after deploying this change**,
 fetch the history, then compute the items again:
 `ingest run sec-fundamentals --full`, then
 `ingest run fundamentals-items --full` and

@@ -537,3 +537,97 @@ def test_a_split_cost_stays_in_its_filing():
     facts = pd.DataFrame([fact("Revenues", 1000, days=364)])
     out = compute_items(facts, pd.DataFrame([split(700, accession="acc-2")], columns=SPLIT_COLUMNS))
     assert set(out["item"]) == {"revenue"}
+
+
+# ─────────────────────────────── a revenue tag on a part of the revenue (#160) ──────
+
+ASC606 = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+def revenue_of(**tags):
+    row = one(items_of(*(fact(c, v, days=364) for c, v in tags.items())), "revenue")
+    return row["value"], row["concept"]
+
+
+@pytest.mark.parametrize("tags, expected", [
+    # C.H. Robinson, 10-Q of August 2018 (a second quarter): the costs and the operating income give the total.
+    ({"Revenues": 574, ASC606: 3710, "CostsAndExpenses": 3528, "OperatingIncomeLoss": 182}, (3710, ASC606)),
+    # Mohawk: the cost of revenue and the gross profit do; zero, or below, is no revenue.
+    (dict(Revenues=-91, SalesRevenueGoodsNet=5788, CostOfGoodsSold=4300, GrossProfit=1488),
+     (5788, "SalesRevenueGoodsNet")),
+    # Procter & Gamble, 2014: the first tag is below the cost of what is sold.
+    (dict(Revenues=29400, SalesRevenueNet=83062, CostOfGoodsSold=42460, NetIncomeLoss=11643),
+     (83062, "SalesRevenueNet")),
+    # The cost of revenue and the gross profit are enough: the first tag is above every cost and income.
+    (dict(Revenues=60, SalesRevenueNet=100, CostOfGoodsSold=40, GrossProfit=60), (100, "SalesRevenueNet")),
+    # Within 1 % of the statement, not further.
+    (dict(Revenues=150, SalesRevenueNet=1009, CostsAndExpenses=900, OperatingIncomeLoss=100), (1009, "SalesRevenueNet")),
+    (dict(Revenues=960, SalesRevenueNet=1011, CostsAndExpenses=900, OperatingIncomeLoss=100), (960, "Revenues")),
+    # Boston Scientific, 2013: both are within 1 %, the later one is exact.
+    (dict(Revenues=7072, SalesRevenueNet=7143, CostOfGoodsAndServicesSold=2174, GrossProfit=4969),
+     (7143, "SalesRevenueNet")),
+    # Coterra, 2024: the first tag is the total, a gain of 3 in the operating income hides it.
+    ({"Revenues": 5458, ASC606: 5461, "CostsAndExpenses": 4072, "OperatingIncomeLoss": 1389}, (5458, "Revenues")),
+    # Just over 0.1 % away, it is not.
+    (dict(Revenues=9985, SalesRevenueNet=10000, CostsAndExpenses=9000, OperatingIncomeLoss=1000),
+     (10000, "SalesRevenueNet")),
+    # Both close, the first closer.
+    (dict(Revenues=998, SalesRevenueNet=1003, CostsAndExpenses=900, OperatingIncomeLoss=100), (998, "Revenues")),
+    # The total of the statement comes before a larger part, whatever their order.
+    ({"Revenues": 10, ASC606: 50, "SalesRevenueNet": 100, "CostsAndExpenses": 70, "OperatingIncomeLoss": 30},
+     (100, "SalesRevenueNet")),
+    # Below the operating income; below half the later tag, or not.
+    (dict(Revenues=49, SalesRevenueNet=100, OperatingIncomeLoss=50), (100, "SalesRevenueNet")),
+    (dict(Revenues=51, SalesRevenueNet=100, OperatingIncomeLoss=52), (51, "Revenues")),
+    # The statement adds up to the first tag: a net income above it changes nothing.
+    (dict(Revenues=40, SalesRevenueNet=100, CostsAndExpenses=30, OperatingIncomeLoss=10, NetIncomeLoss=60),
+     (40, "Revenues")),
+    # Alaska Air: below the net income.
+    (dict(Revenues=0, SalesRevenueNet=5598, NetIncomeLoss=842), (5598, "SalesRevenueNet")),
+])
+def test_the_total_the_statement_shows_is_read_instead_of_a_part(tags, expected):
+    assert revenue_of(**tags) == expected
+
+
+@pytest.mark.parametrize("tags", [
+    # The first tag is the total of the statement.
+    dict(Revenues=100, SalesRevenueNet=150, CostsAndExpenses=80, OperatingIncomeLoss=20),
+    # Nothing tells which one is the total.
+    dict(Revenues=100, SalesRevenueNet=150),
+    dict(Revenues=100, SalesRevenueNet=150, CostsAndExpenses=95, OperatingIncomeLoss=20),
+    # Never a smaller figure, even the one the gross profit is computed on (Caterpillar's sales).
+    dict(Revenues=100, SalesRevenueNet=90, CostOfGoodsSold=60, GrossProfit=30),
+    # A loss: a revenue just under its cost is one (Leucadia, June 2012).
+    dict(Revenues=1746, SalesRevenueGoodsNet=1914, CostOfGoodsSold=1881, NetIncomeLoss=-197),
+    # The later tag does not cover the cost either.
+    dict(Revenues=10, SalesRevenueNet=50, CostOfGoodsSold=60),
+])
+def test_the_first_revenue_tag_stays_without_such_a_proof(tags):
+    assert revenue_of(**tags) == (tags["Revenues"], "Revenues")
+
+
+@pytest.mark.parametrize("cik, end, tags, expected", [
+    (1166126, 2019, {"Revenues": 10716, ASC606: 11167}, 11167),  # J.C. Penney
+    (1166126, 2012, {"Revenues": 17260}, 17260),
+    (1166126, 2018, {"Revenues": 10, ASC606: 50, "SalesRevenueNet": 100}, 100),  # the largest of three
+    (1389170, 2016, {"Revenues": 5587, ASC606: 6691}, 6691),  # Targa, then the other way round
+    (1389170, 2020, {"Revenues": 8260, ASC606: 6874}, 8260),
+    (109380, 2020, {"Revenues": 549, "RevenuesNetOfInterestExpense": 2791}, 2791),  # Zions
+    (109380, 2024, {"Revenues": 639, ASC606: 513}, None),
+    (109380, 2017, {"Revenues": 639}, 639),
+    (109380, date(2018, 3, 31), {"Revenues": 639}, None),
+    (40545, date(2016, 6, 30), dict(Revenues=2771, SalesRevenueNet=28150, NetIncomeLoss=2908), None),  # GE: 33,494
+    (40545, 2016, dict(Revenues=123693, SalesRevenueNet=113676), 123693),
+    (1, 2019, {"Revenues": 10716, ASC606: 11167}, 10716),
+])
+def test_the_revenue_of_the_companies_known_to_tag_a_part(cik, end, tags, expected):
+    end = end if isinstance(end, date) else date(end, 12, 31)
+    out = compute_items(of_company(cik, *(fact(c, v, end=end, days=364) for c, v in tags.items())))
+    assert list(out[out["item"] == "revenue"]["value"]) == ([] if expected is None else [expected])
+
+
+def test_the_gross_profit_uses_the_revenue_of_the_statement():
+    out = items_of(*(fact(c, v, days=364) for c, v in dict(
+        Revenues=29400, SalesRevenueNet=83062, CostOfGoodsSold=42460).items()))
+    profit = one(out, "gross_profit")
+    assert (profit["value"], profit["concept"]) == (40602, "SalesRevenueNet - CostOfGoodsSold")

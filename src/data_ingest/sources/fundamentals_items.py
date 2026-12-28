@@ -67,7 +67,10 @@ Income statement and cash flows (durations):
   `RevenueFromContractWithCustomerIncludingAssessedTax`, else
   `SalesRevenueGoodsNet + SalesRevenueServicesNet` (what is tagged of the
   two; before 2018, for companies that split their sales), else
-  `RevenuesNetOfInterestExpense` (banks and brokers).
+  `RevenuesNetOfInterestExpense` (banks and brokers). A few filings put the
+  first tag on a part of the revenue (a segment, the parent alone, related
+  parties) and a later one on the total: the later one is read where the
+  filing's own statement shows it (`_stated_revenue`, #160).
 - `cost_of_goods_sold` (Compustat COGS): `CostOfRevenue` (the total, of
   which `CostOfGoodsAndServicesSold` is usually a part), else
   `CostOfGoodsAndServicesSold`, else `CostOfGoodsSold + CostOfServices`
@@ -285,8 +288,9 @@ COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
     # larger), a tag of its own that the company facts leave out. They are all
     # its costs but two, the personnel and the other overheads. Only where the
     # products are tagged: of its later filings that repeat these periods, two
-    # 10-Qs tag as `Revenues` the revenue net of the transportation, and the
-    # gross profit would be negative. The others have no row either.
+    # 10-Qs tag as `Revenues` the revenue net of the transportation. Their
+    # revenue is corrected since #160, so a cost could be derived there: not done.
+    # The others have no row either.
     1043277: (date(2018, 3, 31), (
         Rule(("CostsAndExpenses",), ("LaborAndRelatedExpense", "OtherSellingGeneralAndAdministrativeExpense"),
              requires=("CostOfGoodsSold",)),
@@ -333,6 +337,19 @@ COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
     # Frontier: the network access costs only, until its reorganisation of April 2021.
     # The 10-K for 2022 has the whole for 2020 again: given up, a rule knows the period only.
     20520: (date(2021, 3, 31), ()),
+}
+
+
+#: Companies whose `Revenues` is known to be a part of the revenue where a larger
+#: revenue is tagged, though their filings do not all prove it: the first period
+#: end concerned (None: all), whether that larger one is the total, and whether
+#: the first tag is read where it is alone. Else, no row.
+#: (docs/fundamentals-items.md, #160)
+COMPANY_REVENUES: Dict[int, Tuple[Optional[date], bool, bool]] = {
+    1166126: (None, True, True),  # J.C. Penney: the net sales, without the credit income, from 2018
+    1389170: (None, True, True),  # Targa: the sales of commodities, without the fees, in the filings of 2018 and 2019
+    109380: (date(2018, 1, 1), True, False),  # Zions: the fees, without the interest; alone from November 2024
+    40545: (None, False, True),  # General Electric: neither is the total, in the quarters of some 10-Ks
 }
 
 
@@ -417,7 +434,7 @@ ITEMS: Tuple[str, ...] = (
 
 def usd_concepts_read() -> List[str]:
     """The XBRL concepts the mapping reads in USD."""
-    names = {"GrossProfit", "DebtLongtermAndShorttermCombinedAmount"}
+    names = {"GrossProfit", "CostsAndExpenses", "OperatingIncomeLoss", "DebtLongtermAndShorttermCombinedAmount"}
     for rules in (*INSTANT_ITEMS.values(), *DEBT_CURRENT_PARTS, *DURATION_ITEMS.values(),
                   *(rules for _, rules in COMPANY_COSTS.values())):
         for rule in rules:
@@ -559,6 +576,60 @@ def _company_costs(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> 
     return value, concept
 
 
+#: A revenue is the total of a statement within this share of it (rounding, a small line left out).
+STATEMENT_TOLERANCE = 0.01
+#: Closer than this, the first tag is the total: a small gain in the operating
+#: income can make a later tag match better (Coterra, 2024).
+EXACT_TOLERANCE = 0.001
+
+
+def _stated_revenue(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    """The revenue, where the filing shows that the first tag is only a part of
+    it and that a later one is the total (#160): the later one is closer to the
+    costs plus the operating income, or to a cost of revenue plus the gross
+    profit, and equal to it within the tolerance, where the first is not exact; or the first is below a cost,
+    an operating income or a net income the later covers, and below half of it
+    (a loss can put the revenue just under its cost). The companies of
+    `COMPANY_REVENUES` need no such proof. The value is never replaced by a
+    smaller one, nor by one that is not tagged."""
+    def read(name: str) -> pd.Series:
+        return wide[name] if name in wide.columns else pd.Series(np.nan, index=wide.index)
+
+    totals = [read("CostsAndExpenses") + read("OperatingIncomeLoss")]
+    totals += [read(cost) + read("GrossProfit") for cost in COST_TAGS]
+    floor = pd.concat([read(c) for c in (*COST_TAGS, "OperatingIncomeLoss", "NetIncomeLoss")], axis=1).max(axis=1)
+
+    def distance(v: pd.Series) -> pd.Series:
+        """To the closest total of the statement, as a share of it."""
+        return pd.concat([(v - t).abs() / t.where(t > 0) for t in totals], axis=1).min(axis=1)
+
+    first, from_first = value, distance(value).fillna(np.inf)
+    candidates = [_apply(wide, rule) for rule in DURATION_ITEMS["revenue"]]
+    largest = pd.concat([v for v, _ in candidates], axis=1).max(axis=1)
+    ciks = wide.index.get_level_values("cik")
+    ends = pd.to_datetime(wide.index.get_level_values("period_end"))
+    listed = pd.Series(False, index=wide.index)
+    for cik, (since, _, _) in COMPANY_REVENUES.items():
+        listed |= (ciks == cik) & (since is None or ends >= pd.Timestamp(since))
+
+    done = value.isna()
+    for shown in (
+        lambda v: listed & (v == largest),
+        lambda v: ~listed & (from_first > EXACT_TOLERANCE)
+        & (distance(v) <= STATEMENT_TOLERANCE) & (distance(v) < from_first),
+        lambda v: ~listed & (from_first > STATEMENT_TOLERANCE) & (first < floor) & (v >= floor) & (first < v / 2),
+    ):
+        for v, c in candidates:
+            take = ~done & (v > first.clip(lower=0)) & shown(v)
+            value, concept, done = value.where(~take, v), concept.where(~take, c), done | take
+    for cik, (_, larger, alone) in COMPANY_REVENUES.items():
+        read_wrongly = done if not larger else pd.Series(False, index=wide.index)
+        read_wrongly = read_wrongly | (~done if not alone else False)
+        dropped = listed & (ciks == cik) & read_wrongly
+        value, concept = value.where(~dropped), concept.where(~dropped, None)
+    return value, concept
+
+
 def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> List[pd.DataFrame]:
     """The items read in USD, one frame per item (none when no row)."""
     if facts.empty:
@@ -580,7 +651,9 @@ def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> Li
         results[item] = (v.where(instant), c.where(instant))
     for item, rules in DURATION_ITEMS.items():
         v, c = _coalesce(wide, rules)
-        if item == "cost_of_goods_sold":
+        if item == "revenue":
+            v, c = _stated_revenue(wide, v, c)
+        elif item == "cost_of_goods_sold":
             v, c = _company_costs(wide, v, c)
             if formulas is not None:
                 c = c.where(c != SPLIT_COST, formulas)
