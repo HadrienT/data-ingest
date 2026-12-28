@@ -67,7 +67,10 @@ Income statement and cash flows (durations):
   `RevenueFromContractWithCustomerIncludingAssessedTax`, else
   `SalesRevenueGoodsNet + SalesRevenueServicesNet` (what is tagged of the
   two; before 2018, for companies that split their sales), else
-  `RevenuesNetOfInterestExpense` (banks and brokers).
+  `RevenuesNetOfInterestExpense` (banks and brokers). A few filings put the
+  first tag on a part of the revenue (a segment, the parent alone, related
+  parties) and a later one on the total: the later one is read where the
+  filing's own statement shows it (`_stated_revenue`, #160).
 - `cost_of_goods_sold` (Compustat COGS): `CostOfRevenue` (the total, of
   which `CostOfGoodsAndServicesSold` is usually a part), else
   `CostOfGoodsAndServicesSold`, else `CostOfGoodsSold + CostOfServices`
@@ -81,8 +84,11 @@ Income statement and cash flows (durations):
   ServiceMember]`. That sum also replaces a tagged total that the statement
   proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
   Where the statement shows other costs of what is sold and the whole cannot
-  be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 18
-  companies, #148), unless the filing tags its own `GrossProfit`.
+  be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 30
+  companies, #148, #156), unless the filing tags its own `GrossProfit`
+  and the two make up its revenue. Eight
+  companies tagged the lines of their cost apart, most in their older filings
+  only: their lines are added up, or there is no row (`COMPANY_COSTS`, #156).
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
   `GrossProfit`, else `revenue - cost_of_goods_sold` as mapped above (both
   needed, from the same filing and period).
@@ -208,11 +214,13 @@ CIKS_PER_FRAME = 50
 class Rule:
     """One way of getting an item: the tags it adds and subtracts. Every tag
     in `plus` and `minus` must be present, except those in `optional`, which
-    count as zero when absent. `concept` names the tags actually used."""
+    count as zero when absent. Those in `requires` must be present too, and are
+    not added. `concept` names the tags actually used."""
 
     plus: Tuple[str, ...]
     minus: Tuple[str, ...] = ()
     optional: Tuple[str, ...] = ()
+    requires: Tuple[str, ...] = ()
 
 
 def tag(name: str) -> Rule:
@@ -232,8 +240,9 @@ SPLIT_COLUMNS = ["cik", "accession", "period_end", "duration_days", "value", "fo
 
 #: Companies whose tagged cost is one cost among several of what they sell, and
 #: the first period end concerned (None: all). Not read, unless the filing tags
-#: its own GrossProfit. The line left out is named; it was found in the company
-#: facts or the 10-Ks of every year concerned (docs/fundamentals-items.md, #148).
+#: its own GrossProfit and the two make up its revenue. The line left out is
+#: named; it was found in the company facts or the 10-Ks of every year concerned
+#: (docs/fundamentals-items.md, #148).
 PARTIAL_COSTS: Dict[int, Optional[date]] = {
     4904: None,  # American Electric Power: operations and maintenance
     1130310: None,  # CenterPoint: operations and maintenance, gas purchased
@@ -253,6 +262,94 @@ PARTIAL_COSTS: Dict[int, Optional[date]] = {
     40545: None,  # General Electric: insurance losses
     1543151: None,  # Uber: operations and support
     1559720: None,  # Airbnb: operations and support
+    # Past members (#156).
+    1054833: None,  # Coventry: medical claims
+    1279363: None,  # WellCare: medical claims
+    1066107: None,  # El Paso: operation and maintenance
+    1004155: None,  # AGL Resources: operation and maintenance
+    916863: None,  # Integrys: operation and maintenance
+    72207: None,  # Noble Energy: lease operating expense
+    717423: None,  # Murphy Oil: lease operating expense
+    315852: None,  # Range Resources: lease operating expense, transportation
+    1361658: None,  # Wyndham Destinations: operating expenses
+    1301063: None,  # Alpha Natural Resources: freight and handling, cost of other revenues
+    96223: date(2013, 1, 1),  # Leucadia: compensation of Jefferies, bought in 2013
+    101830: date(2018, 1, 1),  # Sprint: equipment (see also `COMPANY_COSTS`)
+}
+
+
+#: Companies that tagged each line of their cost of revenue apart, where the
+#: order of `DURATION_ITEMS` reads one line only: the last period end concerned
+#: (None: all), and the rules that replace it until then. No rule applies: no row,
+#: not one line.
+#: Checked against the other lines of the statement (docs/fundamentals-items.md, #156).
+COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
+    # C.H. Robinson: products sold, and purchased transportation (nine times
+    # larger), a tag of its own that the company facts leave out. They are all
+    # its costs but two, the personnel and the other overheads. Only where the
+    # products are tagged: of its later filings that repeat these periods, two
+    # 10-Qs tag as `Revenues` the revenue net of the transportation. Their
+    # revenue is corrected since #160, so a cost could be derived there: not done.
+    # The others have no row either.
+    1043277: (date(2018, 3, 31), (
+        Rule(("CostsAndExpenses",), ("LaborAndRelatedExpense", "OtherSellingGeneralAndAdministrativeExpense"),
+             requires=("CostOfGoodsSold",)),
+        Rule(("CostsAndExpenses",), ("LaborAndRelatedExpense", "SellingGeneralAndAdministrativeExpense"),
+             requires=("CostOfGoodsSold",)),
+    )),
+    # Cadence: products, services, maintenance.
+    813672: (date(2012, 12, 29), (
+        Rule(("CostOfGoodsSold", "TechnologyServicesCosts", "CostOfServicesMaintenanceCosts")),
+    )),
+    # IQVIA (Quintiles): services, and the expenses its clients reimburse, which
+    # are in its revenue. `CostOfRevenue` (2013) and the last tag (from 2019) are totals.
+    1478242: (date(2017, 12, 31), (
+        Rule(("CostOfServices", "CostOfReimbursableExpense")),
+        tag("CostOfRevenue"),
+        tag("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization"),
+    )),
+    # SBA: towers and site development. Its `CostOfRevenue` is 0.2 million then;
+    # later it is the total, and `CostOfGoodsAndServicesSold` a part.
+    1034054: (date(2012, 12, 31), (
+        tag("CostOfGoodsAndServicesSold"),
+        Rule(("CostOfServices", "DirectCostsOfLeasedAndRentedPropertyOrEquipment")),
+    )),
+    # DISH: subscribers, satellites and transmission, equipment and other. From
+    # November 2020 the first two are one tag; the filings from November 2018
+    # to August 2020 do not tag the subscribers' (eight times the satellites'), so no row.
+    1001082: (None, (
+        Rule(("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
+              "OtherCostOfOperatingRevenue")),
+        Rule(("CostOfGoodsAndServicesSold", "CostOfGoodsSoldSubscription", "OtherCostOfOperatingRevenue")),
+    )),
+    # International Game Technology: products, gaming operations, interactive.
+    353944: (None, (
+        Rule(("CostOfGoodsSold", "OtherCostOfServices", "CostOfServicesLicensesAndServices")),
+        Rule(("CostOfGoodsSold", "CostOfServices", "CostOfServicesLicensesAndServices")),
+        Rule(("CostOfGoodsSold", "CostOfServices")),
+    )),
+    # Sprint: equipment and services. From the 10-K of fiscal 2017 on, only the
+    # services are tagged, for the earlier years it repeats too.
+    101830: (date(2017, 12, 31), (
+        tag("CostOfGoodsAndServicesSold"),
+        Rule(("CostOfGoodsSold", "CostOfServices")),
+    )),
+    # Frontier: the network access costs only, until its reorganisation of April 2021.
+    # The 10-K for 2022 has the whole for 2020 again: given up, a rule knows the period only.
+    20520: (date(2021, 3, 31), ()),
+}
+
+
+#: Companies whose `Revenues` is known to be a part of the revenue where a larger
+#: revenue is tagged, though their filings do not all prove it: the first period
+#: end concerned (None: all), whether that larger one is the total, and whether
+#: the first tag is read where it is alone. Else, no row.
+#: (docs/fundamentals-items.md, #160)
+COMPANY_REVENUES: Dict[int, Tuple[Optional[date], bool, bool]] = {
+    1166126: (None, True, True),  # J.C. Penney: the net sales, without the credit income, from 2018
+    1389170: (None, True, True),  # Targa: the sales of commodities, without the fees, in the filings of 2018 and 2019
+    109380: (date(2018, 1, 1), True, False),  # Zions: the fees, without the interest; alone from November 2024
+    40545: (None, False, True),  # General Electric: neither is the total, in the quarters of some 10-Ks
 }
 
 
@@ -337,8 +434,9 @@ ITEMS: Tuple[str, ...] = (
 
 def usd_concepts_read() -> List[str]:
     """The XBRL concepts the mapping reads in USD."""
-    names = {"GrossProfit", "DebtLongtermAndShorttermCombinedAmount"}
-    for rules in (*INSTANT_ITEMS.values(), *DEBT_CURRENT_PARTS, *DURATION_ITEMS.values()):
+    names = {"GrossProfit", "CostsAndExpenses", "OperatingIncomeLoss", "DebtLongtermAndShorttermCombinedAmount"}
+    for rules in (*INSTANT_ITEMS.values(), *DEBT_CURRENT_PARTS, *DURATION_ITEMS.values(),
+                  *(rules for _, rules in COMPANY_COSTS.values())):
         for rule in rules:
             names.update(rule.plus)
             names.update(rule.minus)
@@ -366,6 +464,8 @@ def _apply(wide: pd.DataFrame, rule: Rule) -> Tuple[pd.Series, pd.Series]:
     terms = [(c, 1.0) for c in rule.plus] + [(c, -1.0) for c in rule.minus]
     value = pd.Series(0.0, index=wide.index)
     applies = pd.Series(True, index=wide.index)
+    for concept in rule.requires:
+        applies &= wide[concept].notna() if concept in wide.columns else False
     used = pd.Series("", index=wide.index, dtype=object)
     any_present = pd.Series(False, index=wide.index)
     for concept, sign in terms:
@@ -444,14 +544,90 @@ def _shares_outstanding(facts: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+#: Share of the revenue by which cost and gross profit may miss it.
+WHOLE_COST_TOLERANCE = 0.01
+
+
 def _partial_cost(wide: pd.DataFrame) -> np.ndarray:
-    """The rows whose tagged cost is not read (`PARTIAL_COSTS`)."""
+    """The rows whose tagged cost is not read (`PARTIAL_COSTS`): those where it
+    does not make up the revenue with the gross profit the filing tags."""
     ends = pd.to_datetime(wide.index.get_level_values("period_end"))
     partial = np.zeros(len(wide), dtype=bool)
     for cik, since in PARTIAL_COSTS.items():
         of = wide.index.get_level_values("cik") == cik
         partial |= of if since is None else of & (ends >= pd.Timestamp(since))
-    return partial & wide["GrossProfit"].isna().to_numpy() if "GrossProfit" in wide.columns else partial
+    if "GrossProfit" not in wide.columns or not partial.any():
+        return partial
+    revenue, _ = _coalesce(wide, DURATION_ITEMS["revenue"])
+    cost, _ = _coalesce(wide, [rule for rule in DURATION_ITEMS["cost_of_goods_sold"] if rule.plus != (SPLIT_COST,)])
+    whole = (cost + wide["GrossProfit"] - revenue).abs() <= WHOLE_COST_TOLERANCE * revenue.abs()
+    return partial & ~whole.to_numpy()
+
+
+def _company_costs(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    """The cost of revenue, with the rules of `COMPANY_COSTS` where they hold."""
+    ciks = wide.index.get_level_values("cik")
+    ends = pd.to_datetime(wide.index.get_level_values("period_end"))
+    for cik, (until, rules) in COMPANY_COSTS.items():
+        concerned = (ciks == cik) & (until is None or ends <= pd.Timestamp(until))
+        if concerned.any():
+            v, c = _coalesce(wide, (tag(SPLIT_COST), *rules))
+            value, concept = value.where(~concerned, v), concept.where(~concerned, c)
+    return value, concept
+
+
+#: A revenue is the total of a statement within this share of it (rounding, a small line left out).
+STATEMENT_TOLERANCE = 0.01
+#: Closer than this, the first tag is the total: a small gain in the operating
+#: income can make a later tag match better (Coterra, 2024).
+EXACT_TOLERANCE = 0.001
+
+
+def _stated_revenue(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    """The revenue, where the filing shows that the first tag is only a part of
+    it and that a later one is the total (#160): the later one is closer to the
+    costs plus the operating income, or to a cost of revenue plus the gross
+    profit, and equal to it within the tolerance, where the first is not exact; or the first is below a cost,
+    an operating income or a net income the later covers, and below half of it
+    (a loss can put the revenue just under its cost). The companies of
+    `COMPANY_REVENUES` need no such proof. The value is never replaced by a
+    smaller one, nor by one that is not tagged."""
+    def read(name: str) -> pd.Series:
+        return wide[name] if name in wide.columns else pd.Series(np.nan, index=wide.index)
+
+    totals = [read("CostsAndExpenses") + read("OperatingIncomeLoss")]
+    totals += [read(cost) + read("GrossProfit") for cost in COST_TAGS]
+    floor = pd.concat([read(c) for c in (*COST_TAGS, "OperatingIncomeLoss", "NetIncomeLoss")], axis=1).max(axis=1)
+
+    def distance(v: pd.Series) -> pd.Series:
+        """To the closest total of the statement, as a share of it."""
+        return pd.concat([(v - t).abs() / t.where(t > 0) for t in totals], axis=1).min(axis=1)
+
+    first, from_first = value, distance(value).fillna(np.inf)
+    candidates = [_apply(wide, rule) for rule in DURATION_ITEMS["revenue"]]
+    largest = pd.concat([v for v, _ in candidates], axis=1).max(axis=1)
+    ciks = wide.index.get_level_values("cik")
+    ends = pd.to_datetime(wide.index.get_level_values("period_end"))
+    listed = pd.Series(False, index=wide.index)
+    for cik, (since, _, _) in COMPANY_REVENUES.items():
+        listed |= (ciks == cik) & (since is None or ends >= pd.Timestamp(since))
+
+    done = value.isna()
+    for shown in (
+        lambda v: listed & (v == largest),
+        lambda v: ~listed & (from_first > EXACT_TOLERANCE)
+        & (distance(v) <= STATEMENT_TOLERANCE) & (distance(v) < from_first),
+        lambda v: ~listed & (from_first > STATEMENT_TOLERANCE) & (first < floor) & (v >= floor) & (first < v / 2),
+    ):
+        for v, c in candidates:
+            take = ~done & (v > first.clip(lower=0)) & shown(v)
+            value, concept, done = value.where(~take, v), concept.where(~take, c), done | take
+    for cik, (_, larger, alone) in COMPANY_REVENUES.items():
+        read_wrongly = done if not larger else pd.Series(False, index=wide.index)
+        read_wrongly = read_wrongly | (~done if not alone else False)
+        dropped = listed & (ciks == cik) & read_wrongly
+        value, concept = value.where(~dropped), concept.where(~dropped, None)
+    return value, concept
 
 
 def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> List[pd.DataFrame]:
@@ -475,8 +651,12 @@ def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> Li
         results[item] = (v.where(instant), c.where(instant))
     for item, rules in DURATION_ITEMS.items():
         v, c = _coalesce(wide, rules)
-        if item == "cost_of_goods_sold" and formulas is not None:
-            c = c.where(c != SPLIT_COST, formulas)
+        if item == "revenue":
+            v, c = _stated_revenue(wide, v, c)
+        elif item == "cost_of_goods_sold":
+            v, c = _company_costs(wide, v, c)
+            if formulas is not None:
+                c = c.where(c != SPLIT_COST, formulas)
         results[item] = (v.where(~instant), c.where(~instant))
 
     tagged_v, tagged_c = results["debt_current"]
@@ -494,8 +674,8 @@ def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> Li
     rev_v, rev_c = results["revenue"]
     cogs_v, cogs_c = results["cost_of_goods_sold"]
     both = rev_v.notna() & cogs_v.notna()
-    if formulas is not None:  # "revenue - (A + B)"
-        cogs_c = cogs_c.where(~cogs_c.eq(formulas), "(" + formulas + ")")
+    several = cogs_c.str.contains(" ", regex=False, na=False)  # "revenue - (A + B)"
+    cogs_c = cogs_c.where(~several, "(" + cogs_c.fillna("") + ")")
     gp_v = gp_tag.where(gp_tag.notna(), (rev_v - cogs_v).where(both))
     gp_c = pd.Series(np.where(gp_tag.notna(), "GrossProfit",
                               np.where(both, rev_c.fillna("") + " - " + cogs_c.fillna(""), None)),
