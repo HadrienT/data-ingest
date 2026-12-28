@@ -364,18 +364,33 @@ tagged figure by the sum the income statement proves:
 | Crown Castle | its services (113 million for 2025, instead of 1,105) | all; the gap is only 2 % in the 10-Ks for 2022 to 2024. Not fixed: 2024 in the 10-K for 2024, whose equation does not hold (its 10-K for 2025 gives it) |
 | Regeneron | its contract manufacturing (403 million for 2019, instead of 765) | 2018 and 2019 in the 10-K for 2020 |
 
-**Not corrected: the tag is one cost among several.** 45 companies that tag no
-gross profit have, in at least one 10-K, more than a fifth of the cost left
-unexplained by the usual overheads. The latest such 10-K of each was opened.
-American Tower and Crown Castle are two of them. For about half the rest is
-overheads under another name (Amazon, Kroger, Expedia, Gilead) and the cost
-stands. For these it is a cost of what is sold, so the gross profit computed
-is too high: CenterPoint (a cost of 4 million for a revenue of 9,357), AEP,
-Alliant, NiSource, Pinnacle West, PSEG and WEC (the energy they buy, or a part
-of it, without operations and maintenance), CVS (without the medical claims),
-Kinder Morgan, EQT and Chevron (without the operating costs), Yum (without the
-franchise costs). The rule of `sec-split-costs` refuses the same costs when
-they are split.
+**Not read: the tag is one cost among several** (#148, 2026-12-27). 45
+companies that tag no gross profit have, in at least one 10-K, more than a
+fifth of the cost left unexplained by the usual overheads. The latest such
+10-K of each was opened. American Tower and Crown Castle are two of them. For
+about half the rest is overheads under another name (Amazon, Kroger, Expedia,
+Gilead) and the cost stands. For the 18 below it is a cost of what is sold, so
+the gross profit computed was too high, and the statement does not prove a
+whole. `PARTIAL_COSTS` stops reading their tag, as `sec-split-costs` refuses
+the same costs when they are split. A filing that tags its own `GrossProfit`
+keeps it and its cost (CVS and NiSource in their older filings).
+
+| Left out of the tagged cost | Companies |
+|---|---|
+| Operations and maintenance, or fuel | AEP, Alliant, CenterPoint (a cost of 4 million for a revenue of 9,357), Duke, NiSource, Pinnacle West, PSEG, WEC |
+| Operating or production costs | Chevron, EQT, Kinder Morgan, Williams (2010-2013) |
+| Medical claims, insurance losses | CVS, GE |
+| Franchise advertising | Yum, from 2018 |
+| Royalties | Hasbro |
+| Operations and support | Airbnb, Uber |
+
+The line left out is there in every year concerned: in the company facts for
+15 of them (for some 10-Qs of CVS and Kinder Morgan it has another tag), in
+each 10-K for GE (2009 to 2020), Uber and Airbnb, which use tags of their own.
+The last three rows are the debatable ones: some would call these lines
+overheads. Fifteen of the 18 lose the gross profit of their latest year (Duke,
+GE and Williams had none), about 3 points of the 2026 coverage given above,
+which was measured before.
 
 The search finds the large cases, not a line that is 10 % too low. It cannot
 judge a year with neither an operating income nor a total of the costs (33
