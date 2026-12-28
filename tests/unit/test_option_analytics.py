@@ -231,6 +231,11 @@ def test_an_american_call_without_dividends_is_european():
     assert np.allclose(am, eu, atol=1e-12)
 
 
+def _peizer_pratt(z, n):
+    x = z / (n + 1.0 / 3.0 + 0.1 / (n + 1.0))
+    return 0.5 + np.sign(z) * np.sqrt(np.maximum(0.25 - 0.25 * np.exp(-x * x * (n + 1.0 / 6.0)), 0.0))
+
+
 def _tree_step_by_step(carry, ttm, strike, vol, is_call, steps=american.STEPS):
     """The tree as its formulas read, every node's spot computed afresh and
     one time step at a time over all the quotes: what `tree_prices` was before
@@ -240,7 +245,7 @@ def _tree_step_by_step(carry, ttm, strike, vol, is_call, steps=american.STEPS):
     escrowed = carry.spot - carry.dividends_pv(ttm)
     sd = vol * np.sqrt(ttm)
     d1 = (np.log(escrowed / strike) + (r - q + 0.5 * vol * vol) * ttm) / sd
-    p, p_star = american._peizer_pratt(d1 - sd, steps), american._peizer_pratt(d1, steps)
+    p, p_star = _peizer_pratt(d1 - sd, steps), _peizer_pratt(d1, steps)
     growth, discount = np.exp((r - q) * dt), np.exp(-r * dt)
     up = growth * p_star / p
     down = (growth - p * up) / (1.0 - p)

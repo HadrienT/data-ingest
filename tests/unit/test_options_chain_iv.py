@@ -370,7 +370,7 @@ def test_a_spot_that_moved_since_the_close_is_the_expirys_gap_not_its_pairs_defe
     # At the close, as until version 9, the near pairs of the short expiry fail.
     row = spy.loc[short]
     at_close, _ = iv.carry_of("SPY", day_inputs(chain), close, row["implied_rate"], short)
-    _, before = iv._american_bounds(chain[chain["expiry"] == short], at_close, row["discount"], row["ttm"])
+    _, before = iv._american_bounds(iv._groups(chain[chain["expiry"] == short])[0].quotes(), at_close, row["discount"], row["ttm"])
     assert before > 5
     implied = iv._at_implied_spot(at_close, row["ttm"], row["parity_forward"])
     assert implied.spot == pytest.approx(SPY_SPOT, rel=3e-4) and implied.forward(row["ttm"]) == pytest.approx(row["parity_forward"], rel=1e-12)
@@ -514,7 +514,9 @@ def test_quote_flags():
         "bid": [2.0, 1.0, 0.0, 0.01, 1.0],
         "ask": [2.1, 1.1, 0.3, 0.02, 2.5],
     })
-    rows = iv.quote_rows(group, exp, np.array([False, True, False, False, False])).set_index("strike")["flags"]
+    [raw] = iv._groups(group, np.array([False, True, False, False, False]))
+    rows = iv.quote_rows(raw, exp)
+    rows = dict(zip(rows["strike"], rows["flags"]))
     assert rows[105.0] == 0
     assert rows[110.0] == Flag.STALE | Flag.PARITY_OUTLIER
     assert rows[120.0] & Flag.NO_BID and rows[120.0] & Flag.WIDE_SPREAD

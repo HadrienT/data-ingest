@@ -28,7 +28,7 @@ all on a deep in-the-money leg quoted 24 points wide (#114).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -39,6 +39,7 @@ PARITY_BAND = 0.10
 MIN_PAIRS = 5
 #: Huber's threshold, in robust standard deviations of the residuals.
 HUBER_K = 1.345
+HUBER_ITERATIONS = 50
 #: A pair is a parity outlier when it breaks the bid/ask bounds, or when its
 #: residual, in its own half-spreads, exceeds both OUTLIER_SIGMAS times the
 #: expiry's usual one and OUTLIER_MIN_HALF_SPREADS.
@@ -71,18 +72,30 @@ class ParityFit:
     bound_violations: int
 
 
+def _columns(chain: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return tuple(chain[c].to_numpy(dtype=float) for c in ("strike", "bid", "ask"))
+
+
+def pair_quotes(is_call: np.ndarray, strike: np.ndarray, bid: np.ndarray, ask: np.ndarray) -> Tuple[np.ndarray, ...]:
+    """(strike, bid_c, ask_c, bid_p, ask_p) of the strikes where both sides have
+    a two-sided quote, in their order. The quotes are of one root and one
+    expiry, so a contract is there once."""
+    calls, puts = match_sides(is_call, strike, (bid > 0) & (ask > 0) & (ask >= bid))
+    return strike[calls], bid[calls], ask[calls], bid[puts], ask[puts]
+
+
+def match_sides(is_call: np.ndarray, strike: np.ndarray, usable: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The positions of the call and of the put of each strike that has both
+    among the `usable` quotes, by increasing strike."""
+    calls, puts = np.flatnonzero(usable & is_call), np.flatnonzero(usable & ~is_call)
+    _, c, p = np.intersect1d(strike[calls], strike[puts], return_indices=True)
+    return calls[c], puts[p]
+
+
 def pairs(chain: pd.DataFrame) -> pd.DataFrame:
-    """One row per strike where both sides have a two-sided quote: the
-    columns bid_c, ask_c, bid_p, ask_p, indexed by strike, in its order.
-    `chain` holds one root and one expiry, so a contract once."""
-    bid, ask = chain["bid"].to_numpy(dtype=float), chain["ask"].to_numpy(dtype=float)
-    quoted = (bid > 0) & (ask > 0) & (ask >= bid)
-    kind, strike = chain["option_type"].to_numpy(), chain["strike"].to_numpy(dtype=float)
-    calls, puts = np.flatnonzero(quoted & (kind == "call")), np.flatnonzero(quoted & (kind == "put"))
-    both, c, p = np.intersect1d(strike[calls], strike[puts], return_indices=True)
-    calls, puts = calls[c], puts[p]
-    return pd.DataFrame({"bid_c": bid[calls], "ask_c": ask[calls], "bid_p": bid[puts], "ask_p": ask[puts]},
-                        index=pd.Index(both, name="strike"))
+    """`pair_quotes` of a chain, as a frame indexed by strike."""
+    strike, *sides = pair_quotes((chain["option_type"] == "call").to_numpy(), *_columns(chain))
+    return pd.DataFrame(dict(zip(("bid_c", "ask_c", "bid_p", "ask_p"), sides)), index=pd.Index(strike, name="strike"))
 
 
 def _mid_diff(both: pd.DataFrame) -> np.ndarray:
@@ -92,9 +105,12 @@ def _mid_diff(both: pd.DataFrame) -> np.ndarray:
 def first_forward(both: pd.DataFrame) -> float:
     """First guess of the forward, from `pairs(chain)`: where C - P crosses
     zero, DF taken as 1."""
-    mid_diff = _mid_diff(both)
+    return _crossing(both.index.to_numpy(dtype=float), _mid_diff(both))
+
+
+def _crossing(strike: np.ndarray, mid_diff: np.ndarray) -> float:
     nearest = int(np.argmin(np.abs(mid_diff)))
-    return float(both.index[nearest]) + float(mid_diff[nearest])
+    return float(strike[nearest]) + float(mid_diff[nearest])
 
 
 def _robust_sigma(residuals: np.ndarray) -> float:
@@ -116,11 +132,12 @@ def outliers(residuals: np.ndarray, half_spreads: np.ndarray) -> np.ndarray:
     return (distance > 1.0) | (distance > max(OUTLIER_SIGMAS * usual, OUTLIER_MIN_HALF_SPREADS))
 
 
-def _huber(design: np.ndarray, y: np.ndarray, weights: np.ndarray, iterations: int = 50):
+def _huber(design: np.ndarray, y: np.ndarray, weights: np.ndarray, iterations: int = HUBER_ITERATIONS):
     """Weighted Huber regression of y on the design's columns by iteratively
     reweighted least squares, the scale re-estimated each pass from the
     weighted residuals' MAD. Returns (coefficients, their covariance,
-    residuals)."""
+    residuals). For any design; `fit_quotes` calls the compiled version of the
+    two it needs, `_kernels.huber`."""
     robust = np.ones_like(y)
     coef = np.zeros(design.shape[1])
     sqrt_w = np.sqrt(weights)
@@ -157,39 +174,43 @@ def fit(chain: pd.DataFrame, discount: Optional[float] = None) -> Optional[Parit
     """The parity fit of one expiry's quotes (columns option_type, strike,
     bid, ask), or None when fewer than MIN_PAIRS pairs can be used. With
     `discount`, DF is taken as given and only F is fitted."""
-    both = pairs(chain)
-    if len(both) < MIN_PAIRS:
+    return fit_quotes((chain["option_type"] == "call").to_numpy(), *_columns(chain), discount)
+
+
+def fit_quotes(is_call: np.ndarray, strike: np.ndarray, bid: np.ndarray, ask: np.ndarray,
+               discount: Optional[float] = None) -> Optional[ParityFit]:
+    """`fit` on the quotes' columns."""
+    from . import _kernels
+
+    strike, bid_c, ask_c, bid_p, ask_p = pair_quotes(is_call, strike, bid, ask)
+    if len(strike) < MIN_PAIRS:
         return None
-    strike = both.index.to_numpy(dtype=float)
-    mid_diff = _mid_diff(both)
-    forward0 = first_forward(both)
+    mid_diff = ((bid_c + ask_c) - (bid_p + ask_p)) / 2.0
+    forward0 = _crossing(strike, mid_diff)
     if forward0 <= 0:
         return None
     band = np.abs(np.log(strike / forward0)) <= PARITY_BAND
     if band.sum() < MIN_PAIRS:
         return None
 
-    x, y = strike[band], mid_diff[band]
-    spread_c = (both["ask_c"] - both["bid_c"]).to_numpy()[band]
-    spread_p = (both["ask_p"] - both["bid_p"]).to_numpy()[band]
+    x, y, bid_c, ask_c, bid_p, ask_p = (a[band] for a in (strike, mid_diff, bid_c, ask_c, bid_p, ask_p))
     # A zero spread (a locked quote) would take all the weight: floor it at
     # the smallest tick any of these products trades in.
-    weights = 1.0 / np.maximum(spread_c ** 2 + spread_p ** 2, 0.01 ** 2)
+    weights = 1.0 / np.maximum((ask_c - bid_c) ** 2 + (ask_p - bid_p) ** 2, 0.01 ** 2)
 
     if discount is None:
-        coef, cov, residuals = _huber(np.column_stack([np.ones_like(x), x]), y, weights)
-        discount, discount_se = float(-coef[1]), float(np.sqrt(max(cov[1, 1], 0.0)))
+        intercept, slope, variance, residuals = _kernels.huber(x, y, weights, True, HUBER_K, HUBER_ITERATIONS)
+        discount, discount_se = float(-slope), float(np.sqrt(max(variance, 0.0)))
         if not (DISCOUNT_RANGE[0] <= discount <= DISCOUNT_RANGE[1]):
-            return ParityFit(np.nan, discount, discount_se, int(band.sum()), np.nan, np.nan, np.array([]), 0)
-        forward = coef[0] / discount
+            return ParityFit(np.nan, discount, discount_se, len(x), np.nan, np.nan, np.array([]), 0)
+        forward = intercept / discount
     else:
         # DF F = y + DF K: a location problem in DF F.
-        coef, _, residuals = _huber(np.ones((len(x), 1)), y + discount * x, weights)
-        forward, discount_se = float(coef[0] / discount), 0.0
+        level, _, _, residuals = _kernels.huber(x, y + discount * x, weights, False, HUBER_K, HUBER_ITERATIONS)
+        forward, discount_se = float(level / discount), 0.0
 
     # The bounds and the outliers, on every pair of the band.
-    lower = (both["bid_c"] - both["ask_p"]).to_numpy()[band]
-    upper = (both["ask_c"] - both["bid_p"]).to_numpy()[band]
+    lower, upper = bid_c - ask_p, ask_c - bid_p
     fitted = discount * (forward - x)
     outside = (fitted < lower) | (fitted > upper)
     dispersion = _robust_sigma(residuals)
@@ -200,7 +221,7 @@ def fit(chain: pd.DataFrame, discount: Optional[float] = None) -> Optional[Parit
         forward=float(forward),
         discount=float(discount),
         discount_se=discount_se,
-        n_pairs=int(band.sum()),
+        n_pairs=len(x),
         dispersion=float(dispersion),
         half_band=half_band,
         outlier_strikes=x[outside | far],

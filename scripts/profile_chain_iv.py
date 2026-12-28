@@ -12,8 +12,9 @@ says. The stages are those of the process that runs the day:
 
 - `read`: the chain, the closes, dividends and rates;
 - `parity`: the lines C - P = DF F - DF K;
-- `black`: the inversions of Black's formula, those between two trees included;
-- `tree`: the American options' trees;
+- `black`: the inversions of Black's formula;
+- `tree`: the American options' trees, and the inversions between two of them
+  since both run in one compiled loop;
 - `other`: the rest of the computation, pandas mostly;
 - `write`: the quotes, expiries, dividends and registry rows.
 
@@ -88,11 +89,16 @@ def _start(schema: str) -> None:
     global _db, _SCHEMA
     _SCHEMA = schema
     _db = _Temporary()
-    carry = american.Carry(700.0, 0.04)
-    american.deamericanize([30.0], [700.0], [True], carry, 1.0)
-    _timed(parity, "fit", "parity")
+    american.deamericanize([30.0], [700.0], [True], american.Carry(700.0, 0.04), 1.0)
+    if hasattr(parity, "fit_quotes"):
+        from data_ingest.options import _kernels
+        _kernels.warm_up()
+        _timed(parity, "fit_quotes", "parity")
+        _timed(american, "deamericanize", "tree")
+    else:  # until PR 152
+        _timed(parity, "fit", "parity")
+        _timed(american, "tree_prices", "tree")
     _timed(black, "implied_vol", "black")
-    _timed(american, "tree_prices", "tree")
 
 
 def _ready(_) -> int:
@@ -110,9 +116,12 @@ def _day(item):
     read = time.perf_counter()
     quotes, pending = iv.compute(inputs)
     computed = time.perf_counter()
-    if not quotes.empty:
-        writer = hiv.OptionsChainHistoryIV()
-        writer.table = replace(writer.table, schema="pg_temp")
+    writer = hiv.OptionsChainHistoryIV()
+    writer.table = replace(writer.table, schema="pg_temp")
+    if hasattr(writer, "write_day"):
+        writer.write_day(_db.conn, source, quotes, pending, loaded, curve_input)
+        _db.conn.commit()
+    elif not quotes.empty:  # until PR 152
         writer._pending = (source, pending, loaded, curve_input)
         _db.write(writer.table, quotes.assign(source=source), writer.write_mode, after_write=writer.after_write)
     end = time.perf_counter()
@@ -162,9 +171,11 @@ def days(schema: str, save: str, against: str) -> None:
 
 def _compare(before: dict, after: dict) -> None:
     print("\n| column | rows compared | missing on one side only | largest gap |\n|---|---|---|---|")
-    pairs = [(before[item], after[item]) for item in before]
+    key = ["ticker", "expiry", "root", "option_type", "strike"]
+    # A contract is a key, not a place: two queries give the same rows in another order.
+    pairs = [tuple(f.sort_values(key, ignore_index=True) if len(f) else f for f in (before[item], after[item]))
+             for item in before]
     for old, new in pairs:
-        key = ["ticker", "expiry", "root", "option_type", "strike"]
         if len(old) != len(new) or not (old[key].astype(str).to_numpy() == new[key].astype(str).to_numpy()).all():
             print("NOT THE SAME CONTRACTS")
             return

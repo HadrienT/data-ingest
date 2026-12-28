@@ -315,3 +315,17 @@ def test_an_etf_of_the_mirror_takes_the_curve_of_another_source(db, clean):
     with db.connect() as conn:
         _, _, curve_input = hiv.load_inputs(conn, "github-mirror", DAY, SCHEMA)
     assert curve_input == "optionsdx"
+
+
+def test_the_chain_read_is_the_chain_stored(db, clean):
+    """Every quote once, on its contract, a missing bid as NaN."""
+    chain = spx_chain().sample(frac=1.0, random_state=1).reset_index(drop=True)
+    chain.loc[::9, "bid"] = float("nan")
+    _store_history(db, "optionsdx", chain=chain)
+    key = ["ticker", "expiry", "root", "option_type", "strike"]
+    with db.connect() as conn:
+        read = hiv._history_chain(conn, SCHEMA, "optionsdx", ["^SPX"], DAY)
+        assert hiv._history_chain(conn, SCHEMA, "optionsdx", ["SPY"], DAY).empty
+    ours, theirs = (f[key + ["bid", "ask"]].sort_values(key, ignore_index=True)
+                    for f in (read, chain[chain["ticker"] == "^SPX"]))
+    pd.testing.assert_frame_equal(ours, theirs, check_dtype=False, check_exact=True)
