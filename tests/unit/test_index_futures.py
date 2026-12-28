@@ -56,3 +56,12 @@ def test_table_shape():
     table = IndexFuturesDaily.table
     assert table.qualified == "prices.index_futures_daily"
     assert table.primary_key == ("date", "contract")
+
+
+def test_each_root_has_a_last_day_of_its_own():
+    # The whole table keeps its name, which quant-trading reads (#65).
+    datasets = {d.name: (d.column, tuple(d.where)) for d in IndexFuturesDaily().datasets()}
+    assert datasets == {
+        "index-futures-daily": ("date", ()),
+        **{f"index-futures-daily:{r}": ("date", (("root", r),)) for r in ROOTS},
+    }

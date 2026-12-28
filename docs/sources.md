@@ -1095,6 +1095,8 @@ Yahoo serves a contract only while it is listed: there is no history of
 expired contracts, and the table builds it from the first run on. No open
 interest, and the latest session's volume is sometimes the previous one
 repeated. CME's own files cannot be fetched by a script under its terms.
+`refdata.dataset_coverage` has its last day as a whole and per root,
+`index-futures-daily:MES`: when one root is late, only its own row says so.
 
 `final-settlements` is the cash settlement value of each expired index
 derivative series family, `refdata.final_settlements (trading_class, expiry,
