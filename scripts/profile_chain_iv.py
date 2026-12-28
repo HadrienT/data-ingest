@@ -176,15 +176,14 @@ def _compare(before: dict, after: dict) -> None:
     pairs = [tuple(f.sort_values(key, ignore_index=True) if len(f) else f for f in (before[item], after[item]))
              for item in before]
     for old, new in pairs:
-        if len(old) != len(new) or not (old[key].astype(str).to_numpy() == new[key].astype(str).to_numpy()).all():
+        if len(old) != len(new) or len(old) and not (old[key].astype(str).to_numpy() == new[key].astype(str).to_numpy()).all():
             print("NOT THE SAME CONTRACTS")
             return
-    for column in pairs[0][0].columns:
+    pairs = [pair for pair in pairs if len(pair[0])]
+    for column in pairs[0][0].columns if pairs else ():
         compared = lone = 0
         gap = 0.0
         for old, new in pairs:
-            if old.empty:
-                continue
             compared += len(old)
             if old[column].dtype.kind == "f":
                 a, b = old[column].to_numpy(), new[column].to_numpy()

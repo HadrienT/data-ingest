@@ -285,6 +285,29 @@ def test_the_compiled_tree_gives_the_prices_of_its_formulas(carry, ttm):
         np.testing.assert_allclose(ours, reference, rtol=1e-10, atol=1e-9)
 
 
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.parametrize("rate", [0.0509, 0.12, -0.03])
+def test_the_compiled_tree_holds_when_every_move_is_a_rise(rate):
+    """A vol under the carry of a step: even the down move goes up, and a put
+    worth nothing at the expiry was worth exercising before. The fixed point
+    comes here on a put quoted under its exercise value."""
+    carry = american.Carry(spot=717.0, rate=rate, dividends=tuple((0.05 + 0.25 * i, 10.0) for i in range(12)))
+    strike, vol, is_call = (a.ravel() for a in np.meshgrid(
+        np.linspace(560.0, 900.0, 35), [0.0008, 0.0017, 0.004, 0.01], [True, False]))
+    for ours, reference in zip(american.tree_prices(carry, 2.92, strike, vol, is_call),
+                               _tree_step_by_step(carry, 2.92, strike, vol, is_call)):
+        assert np.array_equal(np.isnan(ours), np.isnan(reference))
+        np.testing.assert_allclose(ours, reference, rtol=1e-9, atol=1e-9)
+
+
+def test_an_exercise_worth_nothing_leaves_no_premium():
+    """The American and European prices are summed apart: their rounding is not a premium."""
+    strike = np.arange(600.0, 700.0, 5.0)
+    carry, call = american.Carry(spot=700.0, rate=0.045), np.full(20, True)
+    mid, _ = american.tree_prices(carry, 0.1, strike, np.full(20, 0.2), call)
+    assert (american.deamericanize(mid, strike, call, carry, 0.1).early_exercise_premium == 0.0).all()
+
+
 @pytest.mark.parametrize("carry", [
     american.Carry(spot=700.0, rate=0.045, dividends=((0.06, 1.9), (0.31, 1.8), (0.56, 1.9), (0.81, 1.9))),
     american.Carry(spot=700.0, rate=0.045, dividend_yield=0.011),

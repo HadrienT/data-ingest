@@ -87,6 +87,9 @@ def implied_vols(price, forward, strike, ttm, discount, is_call):
 #: `p_star`, so its band goes up to that measure's.
 _REACH = 4.5
 
+#: A gap between the American and European prices that is rounding, over the strike.
+_NO_PREMIUM = 1e-12
+
 # Unsigned indices: with signed ones numba allows for v[-1] at every access, and
 # the loops of `_call_step` and `_put_step` no longer run on several nodes at once.
 _ONE = numba.uintp(1)
@@ -181,8 +184,10 @@ def _tree(escrowed, rate, dividend_yield, ttm, strike, vol, is_call, later_divid
     else:
         # The last node worth something. Before the expiry, the spot on the
         # same j is higher, and a dividend to come lowers the exercise value.
+        # Not when even the down move is a rise, the carry of a step being more
+        # than its volatility: every node is then walked.
         highest = steps
-        while highest >= 0 and value[highest] == 0.0:
+        while down <= 1.0 and highest >= 0 and value[highest] == 0.0:
             highest -= 1
         for i in range(steps - 1, -1, -1):
             scale *= one_step_back
@@ -221,7 +226,9 @@ def deamericanize(mid, strike, is_call, forward, discount, escrowed, rate, divid
             american, european = _tree(escrowed, rate, dividend_yield, ttm, strike[i], vol, is_call[i],
                                        later_dividends, spot, value)
             gap = american - european
-            premium[i] = 0.0 if gap < 0.0 else gap  # NaN stays
+            # The two prices are summed apart: an exercise worth nothing leaves
+            # their rounding, not a premium. NaN stays.
+            premium[i] = 0.0 if gap < _NO_PREMIUM * strike[i] else gap
             previous, vol = vol, implied_vol(mid[i] - premium[i], forward, strike[i], ttm, discount, is_call[i])
             if abs(vol - previous) < tolerance:
                 vols[i], converged[i] = vol, True
