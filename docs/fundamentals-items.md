@@ -415,8 +415,11 @@ company facts API leaves out, hence the difference: its statement has four
 lines of costs. It equals the revenue net of transportation and products the
 company publishes for 2014 to 2017, and, for 2025, the split cost its 10-K
 proves (13,503). It is not derived for the filings that do not tag the cost of
-the products: its 10-Qs of August and November 2018 tag the net revenue as
-`Revenues` (574 for 3,710), so their `revenue` item is too low.
+the products, from August 2018: its 10-Qs of August and November 2018 tag the net
+revenue as `Revenues` (574 for 3,710), read before the total they tag as
+`RevenueFromContractWithCustomerExcludingAssessedTax`, so their `revenue` item is
+too low. The later filings that repeat 2016 to early 2018 have the right revenue
+and no cost from this rule: their annual figures are left to the split costs.
 
 Checked on 2026-12-28 on the company facts of the four: 300 costs and as many
 gross profits change, none appears or disappears, and no other item moves. For

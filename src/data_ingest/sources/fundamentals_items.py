@@ -268,8 +268,9 @@ COMPANY_COSTS: Dict[int, Tuple[date, Sequence[Rule]]] = {
     # C.H. Robinson: products sold, and purchased transportation (nine times
     # larger), a tag of its own that the company facts leave out. They are all
     # its costs but two, the personnel and the other overheads. Only where the
-    # products are tagged: its 10-Qs of 2018 without them tag as `Revenues` the
-    # revenue net of the transportation.
+    # products are tagged: of its later filings that repeat these periods, two
+    # 10-Qs tag as `Revenues` the revenue net of the transportation, and the
+    # gross profit would be negative. The others have no row either.
     1043277: (date(2018, 3, 31), (
         Rule(("CostsAndExpenses",), ("LaborAndRelatedExpense", "OtherSellingGeneralAndAdministrativeExpense"),
              requires=("CostOfGoodsSold",)),

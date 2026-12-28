@@ -829,8 +829,8 @@ tags `sec-fundamentals` now stores for them. **Once after deploying this
 change**, fetch their history, then compute their items again:
 `SEC_TICKERS=CHRW,CDNS,IQV,SBAC ingest run sec-fundamentals --full`, then
 `ingest run fundamentals-items --full` and
-`ingest run fundamentals-item-coverage`. In the other order, three of them have
-no cost in those years: the tags are not there yet.
+`ingest run fundamentals-item-coverage`. In the other order, most of these
+costs disappear: the tags are not there yet.
 
 `sec-split-costs` reads what the company facts API leaves out: the cost of
 revenue of the 10-Ks that give it only by product, service or line of business

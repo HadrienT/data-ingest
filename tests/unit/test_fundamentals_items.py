@@ -395,9 +395,10 @@ def test_a_proved_split_cost_stands_for_a_company_with_partial_costs():
     assert one(out, "cost_of_goods_sold")["value"] == 700
 
 
-def year_of(cik, year, **tags):
-    """The cost and the gross profit of a year of one company, from its tags in millions."""
-    out = compute_items(of_company(cik, *(fact(c, v, end=date(year, 12, 31), days=364) for c, v in tags.items())))
+def year_of(cik, end, splits=None, **tags):
+    """The cost and the gross profit of a year (its end, or December 31st) of one company, from its tags."""
+    end = end if isinstance(end, date) else date(end, 12, 31)
+    out = compute_items(of_company(cik, *(fact(c, v, end=end, days=364) for c, v in tags.items())), splits)
     return {item: (row["value"], row["concept"]) for item in ("cost_of_goods_sold", "gross_profit")
             for _, row in out[out["item"] == item].iterrows()}
 
@@ -448,6 +449,27 @@ def test_the_rules_of_a_company_stop_at_their_date():
     # SBA's CostOfRevenue is the total later, and the other tag a part of it.
     later = year_of(SBAC, 2019, Revenues=2015, CostOfRevenue=493, CostOfGoodsAndServicesSold=119)
     assert later["cost_of_goods_sold"] == (493, "CostOfRevenue")
+
+
+@pytest.mark.parametrize("cik, last, first_after, tags, inside, after", [
+    (CHRW, date(2018, 3, 31), date(2018, 6, 30),
+     dict(CostOfGoodsSold=10, CostsAndExpenses=100, LaborAndRelatedExpense=8,
+          OtherSellingGeneralAndAdministrativeExpense=2), 90, 10),
+    (CDNS, date(2012, 12, 29), date(2013, 3, 30),
+     dict(CostOfGoodsSold=10, TechnologyServicesCosts=11, CostOfServicesMaintenanceCosts=12), 33, 10),
+    (IQV, date(2017, 12, 31), date(2018, 3, 31), dict(CostOfServices=10, CostOfReimbursableExpense=5), 15, 10),
+    (SBAC, date(2012, 12, 31), date(2013, 3, 31), dict(CostOfRevenue=10, CostOfGoodsAndServicesSold=4), 4, 10),
+])
+def test_the_last_period_of_the_rules_of_a_company(cik, last, first_after, tags, inside, after):
+    assert year_of(cik, last, **tags)["cost_of_goods_sold"][0] == inside
+    assert year_of(cik, first_after, **tags)["cost_of_goods_sold"][0] == after
+
+
+def test_a_proved_split_cost_comes_before_the_rules_of_a_company():
+    splits = pd.DataFrame([[IQV, "acc-1", date(2017, 12, 31), 364, 70.0, "CostOfRevenue[X: A + B]"]],
+                          columns=SPLIT_COLUMNS)
+    cost = year_of(IQV, 2017, splits, Revenues=100, CostOfServices=50, CostOfReimbursableExpense=10)
+    assert cost["cost_of_goods_sold"] == (70, "CostOfRevenue[X: A + B]")
 
 
 def test_the_rules_of_a_company_are_its_own():
