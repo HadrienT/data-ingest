@@ -552,7 +552,7 @@ rows at all.
   - 2024-07-09, ThetaData: 4,927 of ^SPX's 27,776 raw rows and 4,497 of ^XSP's
     17,523. The file is corrupt.
   - 2023-08-16: 38 raw rows of ^SPX, in ThetaData's file and in OptionsDX's, from
-    1,206 to 5,628 in both. Two vendors with the same rows point to what they
+    1,206 to 5,628 in both. The same count and range at two vendors point to what they
     share, the exchange's feed or a listing made by mistake, not to a corrupt file.
     Which one is not known; they are flagged all the same.
   - QQQ has strikes that are not multiples of 0.50 in 2014-2016 and from 2023, with
