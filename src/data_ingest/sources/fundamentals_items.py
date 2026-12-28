@@ -72,7 +72,14 @@ Income statement and cash flows (durations):
   which `CostOfGoodsAndServicesSold` is usually a part), else
   `CostOfGoodsAndServicesSold`, else `CostOfGoodsSold + CostOfServices`
   (what is tagged of the two, their names before 2018), else
-  `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`.
+  `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else,
+  for a fiscal year of a 10-K that tags its cost only by product, service or
+  line of business, the sum of `fundamentals.sec_split_costs`
+  (`sec-split-costs`), which holds only sums the filing's own income
+  statement proves. `concept` then names the parts, as in
+  `CostOfGoodsAndServicesSold[srt:ProductOrServiceAxis: ProductMember +
+  ServiceMember]`. That sum also replaces a tagged total that the statement
+  proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
   `GrossProfit`, else `revenue - cost_of_goods_sold` as mapped above (both
   needed, from the same filing and period).
@@ -141,10 +148,10 @@ What can be wrong:
 - **Banks have no cost of goods sold** and often no `Revenues`: their gross
   profit is missing, which is right, not a gap to fill. So do utilities,
   REITs, railroads, airlines and others that report expenses by nature: 65
-  of the 426 non-financial members of 2026-12-19. 46 more report a cost of
-  revenue only split by product or service, a dimension `sec_facts` does not
-  hold. 307 (72 %) have an annual gross profit. Deriving it from the total
-  expenses was tried and rejected (docs/fundamentals-items.md, #90).
+  of the 426 non-financial members of 2026-12-19. 307 (72 %) have an annual
+  gross profit from tagged totals, about 80 % with the split costs that are
+  verified (#92). Deriving it from the total expenses was tried and rejected
+  (docs/fundamentals-items.md, #90).
 - **A component missing from one filing** makes `book_equity` treat it as
   zero (deferred taxes, preferred stock) and `debt_total` likewise; the
   other items have no row. Compare `concept` across a company's filings to
@@ -160,7 +167,8 @@ What can be wrong:
 
 Runs: a routine run computes every filing with a fact filed in the
 lookback, and every filing of `sec_facts` that has no item yet (the first
-run, a company `sec-fundamentals` backfilled). `--full` recomputes them all:
+run, a company `sec-fundamentals` backfilled) or whose split cost has been
+verified since. `--full` recomputes them all:
 the command after a change of mapping, or after `sec-fundamentals --full`
 added concepts to filings already computed. Rows are replaced per filing
 (snapshot on `cik, accession`), so an item a new mapping no longer produces
@@ -172,7 +180,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -208,6 +216,13 @@ def tag(name: str) -> Rule:
 
 def diff(a: str, b: str) -> Rule:
     return Rule((a,), (b,))
+
+
+#: Not an XBRL tag: the verified sum of `fundamentals.sec_split_costs`, read
+#: where the filing has no total, or tags a part as if it were the total.
+#: `concept` gets the formula of the sum.
+SPLIT_COST = "SplitCostOfRevenue"
+SPLIT_COLUMNS = ["cik", "accession", "period_end", "duration_days", "value", "formula"]
 
 
 #: Items computed from tags only, each rule in order of preference (see the
@@ -258,6 +273,7 @@ DURATION_ITEMS: Dict[str, Sequence[Rule]] = {
         tag("RevenuesNetOfInterestExpense"),
     ),
     "cost_of_goods_sold": (
+        tag(SPLIT_COST),  # only where there is no total, or one proved to be a part
         tag("CostOfRevenue"),
         tag("CostOfGoodsAndServicesSold"),
         Rule(("CostOfGoodsSold", "CostOfServices"), optional=("CostOfGoodsSold", "CostOfServices")),
@@ -295,7 +311,7 @@ def usd_concepts_read() -> List[str]:
         for rule in rules:
             names.update(rule.plus)
             names.update(rule.minus)
-    return sorted(names)
+    return sorted(names - {SPLIT_COST})
 
 
 def concepts_read() -> List[str]:
@@ -360,11 +376,12 @@ def _sum_items(parts: Sequence[Tuple[pd.Series, pd.Series, int]]) -> Tuple[pd.Se
     return value.where(any_present), concept.where(any_present)
 
 
-def compute_items(facts: pd.DataFrame) -> pd.DataFrame:
+def compute_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """The items (in `FundamentalsItems.table` column order) of the facts given,
-    which must hold every fact of each filing they touch."""
+    which must hold every fact of each filing they touch. `splits`: the
+    verified split costs of these filings (`SPLIT_COLUMNS`)."""
     columns = FundamentalsItems.table.column_names
-    frames = _usd_items(facts[(facts["unit"] == "USD") & facts["concept"].isin(usd_concepts_read())])
+    frames = _usd_items(facts[(facts["unit"] == "USD") & facts["concept"].isin(usd_concepts_read())], splits)
     shares = _shares_outstanding(facts[(facts["unit"] == SHARES_UNIT) & facts["concept"].isin(SHARES_CONCEPTS)])
     if not shares.empty:
         frames.append(shares)
@@ -396,13 +413,18 @@ def _shares_outstanding(facts: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _usd_items(facts: pd.DataFrame) -> List[pd.DataFrame]:
+def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> List[pd.DataFrame]:
     """The items read in USD, one frame per item (none when no row)."""
     if facts.empty:
         return []
     meta = facts.groupby(_GROUP, sort=False)[_META].first()
     wide = facts.pivot_table(index=_GROUP, columns="concept", values="value", aggfunc="first")
     wide = wide.reindex(meta.index)
+    formulas = None
+    if splits is not None and not splits.empty:
+        by_period = splits.set_index(_GROUP)
+        wide[SPLIT_COST] = by_period["value"].astype(float).reindex(wide.index)
+        formulas = by_period["formula"].reindex(wide.index)
     instant = wide.index.get_level_values("duration_days") == 0
 
     results: Dict[str, Tuple[pd.Series, pd.Series]] = {}
@@ -411,6 +433,8 @@ def _usd_items(facts: pd.DataFrame) -> List[pd.DataFrame]:
         results[item] = (v.where(instant), c.where(instant))
     for item, rules in DURATION_ITEMS.items():
         v, c = _coalesce(wide, rules)
+        if item == "cost_of_goods_sold" and formulas is not None:
+            c = c.where(c != SPLIT_COST, formulas)
         results[item] = (v.where(~instant), c.where(~instant))
 
     tagged_v, tagged_c = results["debt_current"]
@@ -428,6 +452,8 @@ def _usd_items(facts: pd.DataFrame) -> List[pd.DataFrame]:
     rev_v, rev_c = results["revenue"]
     cogs_v, cogs_c = results["cost_of_goods_sold"]
     both = rev_v.notna() & cogs_v.notna()
+    if formulas is not None:  # "revenue - (A + B)"
+        cogs_c = cogs_c.where(~cogs_c.eq(formulas), "(" + formulas + ")")
     gp_v = gp_tag.where(gp_tag.notna(), (rev_v - cogs_v).where(both))
     gp_c = pd.Series(np.where(gp_tag.notna(), "GrossProfit",
                               np.where(both, rev_c.fillna("") + " - " + cogs_c.fillna(""), None)),
@@ -461,9 +487,10 @@ class FundamentalsItems(Source):
     name = "fundamentals-items"
     description = "Named accounting items (book equity, revenue, debt...) from the SEC XBRL facts"
     write_mode = WriteMode.SNAPSHOT
-    inputs = ("sec-fundamentals",)
-    #: The table it reads (schema, name), a test schema in the tests.
+    inputs = ("sec-fundamentals", "sec-split-costs")
+    #: The tables it reads (schema, name), a test schema in the tests.
     facts = ("fundamentals", "sec_facts")
+    split_costs = ("fundamentals", "sec_split_costs")
     lookback_days = 30
 
     table = TableSpec(
@@ -504,8 +531,10 @@ class FundamentalsItems(Source):
         for i in range(0, len(ciks), CIKS_PER_FRAME):
             part = ciks[i:i + CIKS_PER_FRAME]
             with db.connect() as conn:
-                facts = self._facts(conn, part, sorted(a for cik in part for a in due[cik]))
-            items = compute_items(facts)
+                accessions = sorted(a for cik in part for a in due[cik])
+                facts = self._facts(conn, part, accessions)
+                splits = self._splits(conn, part, accessions)
+            items = compute_items(facts, splits)
             logger.info("%s: %d filings, %d items", self.name, facts["accession"].nunique(), len(items))
             yield items
 
@@ -514,17 +543,26 @@ class FundamentalsItems(Source):
 
     def _due(self, conn, since) -> Dict[int, set]:
         """{cik: accessions} to compute: every filing with a fact the mapping
-        reads, or only those with one filed since `since` and those not
-        computed yet."""
+        reads, or only those with one filed since `since`, those not computed
+        yet, and those whose split cost was verified since."""
         facts = self._sql(self.facts)
         params: list = self._relevant_params()
         query = sql.SQL("SELECT DISTINCT cik, accession FROM {} f WHERE {}").format(facts, self._RELEVANT)
         computed = conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is not None
         if since and computed:  # else every filing is due
             params.append(since)
+            items = self._sql((self.table.schema, self.table.name))
             query += sql.SQL(
-                " AND (filed >= %s OR NOT EXISTS (SELECT 1 FROM {} i WHERE i.cik = f.cik AND i.accession = f.accession))"
-            ).format(self._sql((self.table.schema, self.table.name)))
+                " AND (filed >= %s OR NOT EXISTS (SELECT 1 FROM {} i WHERE i.cik = f.cik AND i.accession = f.accession)"
+            ).format(items)
+            if self._exists(conn, self.split_costs):
+                query += sql.SQL(
+                    " OR (f.cik, f.accession) IN (SELECT s.cik, s.accession FROM {} s WHERE s.status = 'verified'"
+                    " AND NOT EXISTS (SELECT 1 FROM {} i WHERE i.cik = s.cik AND i.accession = s.accession"
+                    " AND i.period_end = s.period_end AND i.duration_days = s.duration_days"
+                    " AND i.item = 'cost_of_goods_sold'))"
+                ).format(self._sql(self.split_costs), items)
+            query += sql.SQL(")")
         due: Dict[int, set] = {}
         for cik, accession in conn.execute(query, params).fetchall():
             due.setdefault(cik, set()).add(accession)
@@ -546,3 +584,16 @@ class FundamentalsItems(Source):
                  relevant=self._RELEVANT)
         rows = conn.execute(query, [ciks, accessions, *self._relevant_params()]).fetchall()
         return pd.DataFrame(rows, columns=FACT_COLUMNS)
+
+    @staticmethod
+    def _exists(conn, table: Tuple[str, str]) -> bool:
+        return conn.execute("SELECT to_regclass(%s)", (".".join(table),)).fetchone()[0] is not None
+
+    def _splits(self, conn, ciks: List[int], accessions: List[str]) -> Optional[pd.DataFrame]:
+        """The verified split costs of the filings given."""
+        if not self._exists(conn, self.split_costs):
+            return None
+        query = sql.SQL(
+            "SELECT {cols} FROM {t} WHERE cik = ANY(%s) AND accession = ANY(%s) AND status = 'verified'"
+        ).format(cols=sql.SQL(", ").join(sql.Identifier(c) for c in SPLIT_COLUMNS), t=self._sql(self.split_costs))
+        return pd.DataFrame(conn.execute(query, [ciks, accessions]).fetchall(), columns=SPLIT_COLUMNS)

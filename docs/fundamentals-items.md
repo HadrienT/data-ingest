@@ -18,7 +18,7 @@ the summary, how to read the tables, and what was measured.
 | `preferred_stock` | redemption, else liquidating, else par value | `PreferredStockRedemptionAmount`, `PreferredStockLiquidationPreferenceValue`, `PreferredStockValue`, `PreferredStockValueOutstanding` |
 | `book_equity` | Fama-French: SEQ + TXDITC - PS | needs `stockholders_equity`; the other two count as zero when not tagged |
 | `revenue` | Compustat REVT | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueGoodsNet + SalesRevenueServicesNet`, `RevenuesNetOfInterestExpense` |
-| `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization` |
+| `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else, for a fiscal year, the verified sum of `fundamentals.sec_split_costs` ([below](#costs-split-by-product-92)) |
 | `gross_profit` | Novy-Marx (2013): REVT - COGS | `GrossProfit`, else `revenue - cost_of_goods_sold` |
 | `net_income` | attributable to the parent | `NetIncomeLoss`, `NetIncomeLossAvailableToCommonStockholdersBasic`, `ProfitLoss` |
 | `dividends` | common dividends (Compustat DVC) | `PaymentsOfDividendsCommonStock`, `PaymentsOfDividends`, `DividendsCommonStockCash`, `DividendsCommonStock` |
@@ -229,6 +229,8 @@ members tag none of the cost tags of the mapping without a dimension:
   (Exxon Mobil's, which reports crude and product purchases and production
   costs, but no cost of goods sold).
 
+The "cost split only" companies are read since #92: next section.
+
 **Nothing is derived from the total expenses.** Three formulas were tried on
 the companies that do report a gross profit, against it:
 
@@ -241,6 +243,143 @@ the companies that do report a gross profit, against it:
 A signal ranking companies on figures this far off for a third of them, next
 to reported ones, would rank the formula. A consumer should exclude the
 financial companies and say it ranks about 72 % of the others.
+
+### Costs split by product (#92)
+
+`sec-split-costs` reads the 10-K's own XBRL, where the figures by product or
+line of business are, and adds the parts up **only when the filing's income
+statement proves the sum**: the parts must equal the total of the costs less
+its other lines, to the rounding, and every other line must come after the
+gross profit (SG&A, research, depreciation, one-off charges, interest). The
+rules and their limits are the docstring of
+`src/data_ingest/sources/sec_split_costs.py`; the result, or the reason of the
+refusal, is `fundamentals.sec_split_costs`, one row per 10-K and fiscal year.
+
+The list of the 46 companies counted on 2026-12-19 was not kept. Rebuilt on
+2026-12-27 from the latest 10-K of today's members with the same criterion, it
+has 49: 48 non-financial ones, and Fiserv, which GICS calls financial. **35 are
+verified, 14 refused.**
+
+Verified, on the latest 10-K (in millions of dollars; "10-Ks" is the number of
+10-Ks whose own fiscal year is verified):
+
+| Ticker | Fiscal year | Cost of revenue | 10-Ks | Sum |
+|---|---|---|---|---|
+| AMT | 2025-12-31 | 2,748 | 7 | DirectCostsOfLeasedAndRentedPropertyOrEquipment + CostOfGoodsAndServicesSold[Service] |
+| BKR | 2025-12-31 | 21,189 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| CARR | 2025-12-31 | 16,123 | 5 | CostOfGoodsAndServicesSold[Product + Service] |
+| CDNS | 2025-12-31 | 722 | 6 | CostOfGoodsAndServicesSold[Productandmaintenance + TechnologyService] |
+| CHRW | 2025-12-31 | 13,503 | 8 | CostOfGoodsAndServicesSold[Sourcing + TransportationCustomersFreight] |
+| CRL | 2025-12-27 | 2,692 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| DIS | 2026-10-03 | 63,430 | 7 | CostOfGoodsAndServicesSold[Product + Service] |
+| FISV | 2025-12-31 | 8,612 | 7 | CostOfGoodsAndServicesSold[ProcessingAndServices + Product] |
+| GD | 2025-12-31 | 44,599 | 6 | CostOfGoodsAndServicesSold[Product + Service] |
+| HAL | 2025-12-31 | 18,700 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| HII | 2025-12-31 | 10,899 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| HPE | 2026-10-31 | 28,596 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| HST | 2025-12-31 | 4,364 | 6 | CostOfGoodsAndServicesSold[OtherPropertyLevelExpenses + FoodAndBeverage + HotelOther + ManagementService + Occupancy + ProductAndServiceOther] |
+| INTU | 2026-07-31 | 4,253 | 9 | CostOfGoodsAndServicesSold[ProductAndOther + Service] + CostOfGoodsAndServicesSoldAmortization |
+| LEN | 2025-11-30 | 30,800 | 6 | CostOfRevenue[LennarFinancialServices + LennarHomebuildingEastCentralWestHoustonandOther + LennarMultifamily + LennarOther] |
+| LHX | 2026-01-02 | 16,240 | 1 | CostOfGoodsAndServicesSold[Product + Service] |
+| LVS | 2025-12-31 | 6,536 | 8 | CostOfRevenue[Mall + Casino + FoodAndBeverage + Occupancy + ProductAndServiceOther] |
+| MAR | 2025-12-31 | 20,964 | 8 | CostOfRevenue[OwnedLeasedandOther + Reimbursements] |
+| MGM | 2025-12-31 | 9,748 | 6 | CostOfGoodsAndServicesSold[EntertainmentRetailAndOther + Casino + FoodAndBeverage + Occupancy] |
+| NOC | 2025-12-31 | 33,641 | 5 | CostOfGoodsAndServicesSold[Product + Service] |
+| NVR | 2025-12-31 | 7,953 | 7 | CostOfGoodsAndServicesSold[HomeBuildingSegment] |
+| OTIS | 2025-12-31 | 10,061 | 6 | CostOfGoodsAndServicesSold[Product + Service] |
+| PHM | 2025-12-31 | 12,739 | 8 | CostOfGoodsAndServicesSold[HomeBuildingSegment] + OtherCostOfOperatingRevenue[FinancialServices] |
+| REGN | 2025-12-31 | 2,101 | 8 | CostOfGoodsAndServicesSold[CollaborationandContractManufacturing + Product] |
+| RTX | 2025-12-31 | 70,814 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| RVTY | 2025-12-28 | 1,292 | 6 | CostOfGoodsAndServicesSold[Product + Service] |
+| SLB | 2025-12-31 | 29,201 | 9 | CostOfGoodsAndServicesSold[Product + Service] |
+| T | 2025-12-31 | 50,820 | 7 | CostOfGoodsAndServicesSold[Product] + OtherCostOfOperatingRevenue |
+| TMO | 2025-12-31 | 26,318 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| TMUS | 2025-12-31 | 32,774 | 6 | CostOfGoodsAndServicesSold[ProductEquipment + Service] |
+| TT | 2025-12-31 | 13,612 | 5 | CostOfGoodsAndServicesSold[Product + Service] |
+| TXT | 2026-01-03 | 12,104 | 5 | CostOfGoodsAndServicesSold[Product + Service] |
+| VZ | 2025-12-31 | 56,765 | 8 | CostOfGoodsAndServicesSold[Product + Service] |
+| WDAY | 2026-01-31 | 2,321 | 8 | CostOfGoodsAndServicesSold[ProfessionalServices + SubscriptionServices] |
+| WYNN | 2025-12-31 | 4,181 | 7 | CostOfGoodsAndServicesSold[Casino + FoodAndBeverage + Occupancy + EntertainmentRetailAndOther] |
+
+Refused, on the latest 10-K:
+
+| Ticker | Why |
+|---|---|
+| CMS, DUK, ED, SO, SRE | Fuel and purchased power add up, next to operation and maintenance, or taxes other than income: one cost among several |
+| PCG | The parts overlap (4,716 against 3,716 asked for by the statement); operation and maintenance is a separate line anyway |
+| APA, DVN, EXE | The cost of the oil and gas bought to be resold, next to the lifting and transport costs of their own |
+| WMB | Product costs, next to 2,282 of operating and maintenance expenses |
+| GE | Products and services add up, but 2,449 of insurance losses and benefits are a cost of a revenue that is in the total |
+| GM | Automotive cost only: GM Financial's 14,295 of expenses are apart, its revenue is in the total |
+| DE | Cost of the equipment only: 1,150 of other operating expenses are apart, and its notes show costs of services and depreciation of leased equipment. The 10-Ks for 2018 to 2021 tagged both and are verified |
+| SNA | The operating expenses are tagged with one part inside another: the statement cannot be checked |
+
+Three choices to know:
+
+- **AT&T, American Tower, Intuit, PulteGroup and Host** tag a part of their
+  cost of revenue under another tag that is one by definition
+  (`OtherCostOfOperatingRevenue`...). It is added, and `concept` names it. A sum of
+  AT&T's split tag alone would be its equipment only, half of the cost.
+- **A captive finance arm** is accepted when what remains apart is interest or
+  overheads (Textron, NVR, HPE), refused when it is a cost of its revenue (GM,
+  GE).
+- **L3Harris** has a cost and no gross profit for 2025: its revenue, too, is
+  only split by product, and `sec_facts` has no total.
+
+Checks, on the 517 10-Ks without a total cost that these 49 companies filed
+since 2009: 724 sums verified, a year counted once per 10-K that reports it. For
+46 fiscal years another filing of the company tags a total: 24 agree within
+0.1 % and 31 within 1 %. Ten others differ by 1.5 to 15 %, as a year restated in a
+later filing does (their causes were not checked one by one). In the last
+five, **the tagged total is the one that is wrong** (next section).
+
+**Before 2018 almost nothing is verified**: the same companies had a tag per
+line then (`CasinoExpenses`, `DirectCostsOfHotels`,
+`CostOfProductAndMaintenance`), without a dimension, which neither source reads.
+
+What it adds to `share_annual`, in points, for these companies only (a
+`--full` run also reads the past members' 10-Ks, not measured):
+
+| Year | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
+|---|---|---|---|---|---|---|---|---|---|
+| COGS | +0.2 | +3.6 | +4.8 | +5.7 | +6.2 | +6.2 | +6.6 | +6.4 | +7.0 |
+| Gross profit | +0.2 | +3.4 | +4.4 | +5.5 | +6.2 | +6.2 | +6.6 | +6.4 | +6.8 |
+
+In 2026 COGS goes from 62 to 69 % of the members and the gross profit from 63
+to 70 %. On the non-financial members, the gross profit goes from 72 % to about
+80 % (33 more of 426), against 83 % if all 46 had been accepted.
+
+### Tagged totals that are a part of the cost
+
+A tag without a dimension should be the total; some filers put it on one line.
+They were looked for on 2026-12-27 in the company facts of the 338 members of
+today that tag a cost and a revenue (4,241 10-Ks).
+
+**Proved wrong, and corrected** through `sec-split-costs`, which replaces the
+tagged figure by the sum the income statement proves:
+
+| Company | What the tag held | 10-Ks |
+|---|---|---|
+| American Tower | its services (43 million for 2019, instead of 2,217) | all until the one for 2019 |
+| Crown Castle | its services (113 million for 2025, instead of 1,105) | all; the gap is only 2 % in the 10-Ks for 2022 to 2024. Not fixed: 2024 in the 10-K for 2024, whose equation does not hold (its 10-K for 2025 gives it) |
+| Regeneron | its contract manufacturing (403 million for 2019, instead of 765) | 2018 and 2019 in the 10-K for 2020 |
+
+**Not corrected: the tag is one cost among several.** 45 companies that tag no
+gross profit have, in at least one 10-K, more than a fifth of the cost left
+unexplained by the usual overheads. The latest such 10-K of each was opened.
+American Tower and Crown Castle are two of them. For about half the rest is
+overheads under another name (Amazon, Kroger, Expedia, Gilead) and the cost
+stands. For these it is a cost of what is sold, so the gross profit computed
+is too high: CenterPoint (a cost of 4 million for a revenue of 9,357), AEP,
+Alliant, NiSource, Pinnacle West, PSEG and WEC (the energy they buy, or a part
+of it, without operations and maintenance), CVS (without the medical claims),
+Kinder Morgan, EQT and Chevron (without the operating costs), Yum (without the
+franchise costs). The rule of `sec-split-costs` refuses the same costs when
+they are split.
+
+The search finds the large cases, not a line that is 10 % too low. It cannot
+judge a year with neither an operating income nor a total of the costs (33
+companies, 17 of them for every year), and the past members were not searched.
 
 Checks on the facts, where both alternatives are tagged in one filing
 for one period (share within 1 %):
