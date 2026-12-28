@@ -11,9 +11,9 @@ from data_ingest.sources.fundamentals_item_coverage import (
     FRESH_DAYS, FundamentalsItemCoverage, compute_coverage, measure_days,
 )
 from data_ingest.sources.fundamentals_items import (
-    ITEMS, SPLIT_COLUMNS, FundamentalsItems, compute_items, concepts_read,
+    COMPANY_COSTS, ITEMS, SPLIT_COLUMNS, FundamentalsItems, compute_items, concepts_read,
 )
-from data_ingest.sources.sec_fundamentals import CONCEPTS
+from data_ingest.sources.sec_fundamentals import COMPANY_CONCEPTS, CONCEPTS
 
 FY_END = date(2023, 12, 31)
 
@@ -248,7 +248,12 @@ def test_output_matches_the_table():
 
 def test_sec_fundamentals_stores_every_concept_the_mapping_reads():
     stored = {concept for _, concept in CONCEPTS}
-    assert set(concepts_read()) <= stored
+    of_companies = {concept for concepts in COMPANY_CONCEPTS.values() for _, concept in concepts}
+    assert set(concepts_read()) <= stored | of_companies
+    assert not stored & of_companies
+    for cik, (_, rules) in COMPANY_COSTS.items():
+        read = {concept for rule in rules for concept in (*rule.plus, *rule.minus)}
+        assert read - stored == {concept for _, concept in COMPANY_CONCEPTS.get(cik, ())}
 
 
 def test_source_declarations():
@@ -358,6 +363,7 @@ def test_a_split_cost_replaces_a_total_proved_to_be_a_part():
 
 
 CNP, YUM = 1130310, 1041061  # of PARTIAL_COSTS: every year, and from 2018
+COVENTRY = 1054833
 
 
 def of_company(cik, *facts):
@@ -377,6 +383,23 @@ def test_the_gross_profit_a_company_tags_itself_keeps_its_cost():
     assert one(out, "gross_profit")["concept"] == "GrossProfit"
 
 
+@pytest.mark.parametrize("cost, kept", [(600, True), (591, True), (589, False), (50, False)])
+def test_a_cost_that_does_not_make_up_the_revenue_with_the_gross_profit_is_not_kept(cost, kept):
+    # Coventry's 10-Q of November 2012 tags a gross profit, after the medical claims its cost leaves out.
+    out = compute_items(of_company(COVENTRY, fact("Revenues", 1000, days=364), fact("CostOfGoodsSold", cost, days=364),
+                                   fact("GrossProfit", 400, days=364)))
+    assert ("cost_of_goods_sold" in set(out["item"])) == kept
+    assert one(out, "gross_profit")["value"] == 400
+
+
+@pytest.mark.parametrize("cik", [
+    COVENTRY, 1279363, 1066107, 1004155, 916863, 72207, 717423, 315852, 1361658, 1301063,
+])
+def test_the_past_members_with_a_partial_cost_in_every_year(cik):
+    for year in (2009, 2024):
+        assert year_of(cik, year, Revenues=100, CostOfGoodsSold=60) == {}
+
+
 def test_a_partial_cost_can_start_at_a_date():
     before, after = date(2017, 12, 31), date(2018, 12, 31)
     out = compute_items(of_company(YUM, *(fact(c, v, end=e, days=364) for e in (before, after)
@@ -384,10 +407,130 @@ def test_a_partial_cost_can_start_at_a_date():
     assert list(out[out["item"] == "gross_profit"]["period_end"]) == [before]
 
 
+def test_the_cost_of_leucadia_is_partial_from_its_purchase_of_jefferies():
+    tags = dict(Revenues=100, CostOfGoodsSold=60)
+    assert year_of(96223, 2012, **tags)["cost_of_goods_sold"][0] == 60
+    assert year_of(96223, date(2013, 3, 31), **tags) == {}
+
+
 def test_a_proved_split_cost_stands_for_a_company_with_partial_costs():
     facts = of_company(CNP, fact("Revenues", 1000, days=364), fact("CostOfRevenue", 50, days=364))
     out = compute_items(facts, pd.DataFrame([[CNP, *split(700)[1:]]], columns=SPLIT_COLUMNS))
     assert one(out, "cost_of_goods_sold")["value"] == 700
+
+
+def year_of(cik, end, splits=None, **tags):
+    """The cost and the gross profit of a year (its end, or December 31st) of one company, from its tags."""
+    end = end if isinstance(end, date) else date(end, 12, 31)
+    out = compute_items(of_company(cik, *(fact(c, v, end=end, days=364) for c, v in tags.items())), splits)
+    return {item: (row["value"], row["concept"]) for item in ("cost_of_goods_sold", "gross_profit")
+            for _, row in out[out["item"] == item].iterrows()}
+
+
+CHRW, CDNS, IQV, SBAC = 1043277, 813672, 1478242, 1034054
+DISH, IGT, SPRINT, FRONTIER = 1001082, 353944, 101830, 20520  # past members
+
+
+@pytest.mark.parametrize("cik, year, tags, cost, formula", [
+    # The figures of the 10-Ks. Robinson's purchased transportation is 11,257, a tag of its own.
+    (CHRW, 2017, dict(Revenues=14869, CostOfGoodsSold=1244, CostsAndExpenses=14094, LaborAndRelatedExpense=1180,
+                      OtherSellingGeneralAndAdministrativeExpense=413), 12501,
+     "CostsAndExpenses - LaborAndRelatedExpense - OtherSellingGeneralAndAdministrativeExpense"),
+    # Its 10-Qs name the overheads otherwise.
+    (CHRW, 2017, dict(Revenues=14869, CostOfGoodsSold=1244, CostsAndExpenses=14094, LaborAndRelatedExpense=1180,
+                      SellingGeneralAndAdministrativeExpense=413), 12501,
+     "CostsAndExpenses - LaborAndRelatedExpense - SellingGeneralAndAdministrativeExpense"),
+    (CDNS, 2011, dict(SalesRevenueNet=1150, CostOfGoodsSold=70, TechnologyServicesCosts=81,
+                      CostOfServicesMaintenanceCosts=44), 195,
+     "CostOfGoodsSold + TechnologyServicesCosts + CostOfServicesMaintenanceCosts"),
+    (IQV, 2017, dict(Revenues=9739, CostOfServices=4622, CostOfReimbursableExpense=1679), 6301,
+     "CostOfServices + CostOfReimbursableExpense"),
+    (IQV, 2012, dict(Revenues=1157, CostOfRevenue=859), 859, "CostOfRevenue"),
+    (SBAC, 2012, dict(Revenues=954, CostOfRevenue=0.2, CostOfGoodsAndServicesSold=280), 280,
+     "CostOfGoodsAndServicesSold"),
+    (SBAC, 2010, dict(Revenues=627, CostOfServices=80, DirectCostsOfLeasedAndRentedPropertyOrEquipment=119), 199,
+     "CostOfServices + DirectCostsOfLeasedAndRentedPropertyOrEquipment"),
+    (DISH, 2016, dict(Revenues=15212, CostOfGoodsAndServicesSold=1456, CostOfGoodsSoldSubscription=8914,
+                      OtherCostOfOperatingRevenue=134), 10504,
+     "CostOfGoodsAndServicesSold + CostOfGoodsSoldSubscription + OtherCostOfOperatingRevenue"),
+    (DISH, 2024, dict(Revenues=14293, CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization=9641,
+                      OtherCostOfOperatingRevenue=1331), 10972,
+     "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization + OtherCostOfOperatingRevenue"),
+    (IGT, 2014, dict(Revenues=2058, CostOfGoodsSold=382, OtherCostOfServices=340,
+                     CostOfServicesLicensesAndServices=122), 844,
+     "CostOfGoodsSold + OtherCostOfServices + CostOfServicesLicensesAndServices"),
+    (IGT, 2013, dict(Revenues=100, CostOfGoodsSold=20, CostOfServices=15, CostOfServicesLicensesAndServices=5), 40,
+     "CostOfGoodsSold + CostOfServices + CostOfServicesLicensesAndServices"),
+    (IGT, 2010, dict(Revenues=1917, CostOfGoodsSold=398, CostOfServices=432), 830, "CostOfGoodsSold + CostOfServices"),
+    (SPRINT, 2012, dict(Revenues=35345, CostOfGoodsAndServicesSold=20841), 20841, "CostOfGoodsAndServicesSold"),
+    (SPRINT, 2016, dict(Revenues=33347, CostOfGoodsSold=7077, CostOfServices=7861), 14938,
+     "CostOfGoodsSold + CostOfServices"),
+])
+def test_a_company_that_tagged_its_cost_line_by_line_has_the_whole(cik, year, tags, cost, formula):
+    revenue = "SalesRevenueNet" if "SalesRevenueNet" in tags else "Revenues"
+    written = f"({formula})" if " " in formula else formula
+    assert year_of(cik, year, **tags) == {"cost_of_goods_sold": (cost, formula),
+                                          "gross_profit": (tags[revenue] - cost, f"{revenue} - {written}")}
+
+
+def test_one_line_of_a_cost_is_not_read_alone():
+    assert year_of(CHRW, 2017, Revenues=14869, CostOfGoodsSold=1244) == {}
+    assert year_of(CDNS, 2011, SalesRevenueNet=1150, CostOfGoodsSold=70, TechnologyServicesCosts=81) == {}
+    assert year_of(IQV, 2017, Revenues=9739, CostOfServices=4622) == {}
+    # The satellites without the subscribers; the services without the equipment, whatever their tag.
+    assert year_of(DISH, 2018, Revenues=13621, CostOfGoodsAndServicesSold=769, OtherCostOfOperatingRevenue=146) == {}
+    assert year_of(SPRINT, 2016, Revenues=33347, CostOfServices=7861) == {}
+    assert year_of(SPRINT, 2016, Revenues=33347, CostOfRevenue=7861) == {}
+    assert year_of(SPRINT, 2017, Revenues=32406, CostOfServices=6801) == {}  # its last period
+    assert year_of(SPRINT, 2018, Revenues=33600, CostOfRevenue=6664) == {}
+    assert year_of(FRONTIER, 2017, Revenues=9128, CostOfServices=1597) == {}
+
+
+def test_the_cost_of_robinson_is_not_derived_where_its_revenue_is_the_net_one():
+    # Its 10-Qs of August and November 2018 tag 574 as `Revenues`, for 3,710.
+    assert year_of(CHRW, 2017, Revenues=574, CostsAndExpenses=3528, LaborAndRelatedExpense=284,
+                   OtherSellingGeneralAndAdministrativeExpense=108) == {}
+
+
+def test_the_rules_of_a_company_stop_at_their_date():
+    # SBA's CostOfRevenue is the total later, and the other tag a part of it.
+    later = year_of(SBAC, 2019, Revenues=2015, CostOfRevenue=493, CostOfGoodsAndServicesSold=119)
+    assert later["cost_of_goods_sold"] == (493, "CostOfRevenue")
+
+
+@pytest.mark.parametrize("cik, last, first_after, tags, inside, after", [
+    (CHRW, date(2018, 3, 31), date(2018, 6, 30),
+     dict(CostOfGoodsSold=10, CostsAndExpenses=100, LaborAndRelatedExpense=8,
+          OtherSellingGeneralAndAdministrativeExpense=2), 90, 10),
+    (CDNS, date(2012, 12, 29), date(2013, 3, 30),
+     dict(CostOfGoodsSold=10, TechnologyServicesCosts=11, CostOfServicesMaintenanceCosts=12), 33, 10),
+    (IQV, date(2017, 12, 31), date(2018, 3, 31), dict(CostOfServices=10, CostOfReimbursableExpense=5), 15, 10),
+    (SBAC, date(2012, 12, 31), date(2013, 3, 31), dict(CostOfRevenue=10, CostOfGoodsAndServicesSold=4), 4, 10),
+    (SPRINT, date(2017, 12, 31), date(2018, 3, 31), dict(CostOfGoodsSold=10, CostOfServices=5), 15, None),
+    (FRONTIER, date(2021, 3, 31), date(2021, 6, 30), dict(CostOfGoodsAndServicesSold=10), None, 10),
+])
+def test_the_last_period_of_the_rules_of_a_company(cik, last, first_after, tags, inside, after):
+    none = (None, None)
+    assert year_of(cik, last, **tags).get("cost_of_goods_sold", none)[0] == inside
+    assert year_of(cik, first_after, **tags).get("cost_of_goods_sold", none)[0] == after
+
+
+def test_a_proved_split_cost_comes_before_the_rules_of_a_company():
+    splits = pd.DataFrame([[IQV, "acc-1", date(2017, 12, 31), 364, 70.0, "CostOfRevenue[X: A + B]"]],
+                          columns=SPLIT_COLUMNS)
+    cost = year_of(IQV, 2017, splits, Revenues=100, CostOfServices=50, CostOfReimbursableExpense=10)
+    assert cost["cost_of_goods_sold"] == (70, "CostOfRevenue[X: A + B]")
+
+
+def test_the_rules_of_a_company_are_its_own():
+    other = year_of(1, 2017, Revenues=9739, CostOfServices=4622, CostOfReimbursableExpense=1679)
+    assert other["cost_of_goods_sold"] == (4622, "CostOfServices")
+
+
+def test_the_gross_profit_names_a_sum_of_two_tags_in_brackets():
+    out = items_of(fact("Revenues", 1000, days=364), fact("CostOfGoodsSold", 500, days=364),
+                   fact("CostOfServices", 100, days=364))
+    assert one(out, "gross_profit")["concept"] == "Revenues - (CostOfGoodsSold + CostOfServices)"
 
 
 def test_a_split_cost_stays_in_its_filing():

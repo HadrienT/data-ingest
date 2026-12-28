@@ -8,7 +8,7 @@ date that filing was made. Two choices shape the table.
 **A chosen set of concepts, stored raw.** A company tags hundreds of concepts;
 this keeps the ~80 a balance sheet, an income statement, a cash-flow statement
 and a structural credit model need, and those `fundamentals-items` reads
-(`CONCEPTS`). They are stored under their XBRL names, untouched: companies
+(`CONCEPTS`, and `COMPANY_CONCEPTS` for a few companies). They are stored under their XBRL names, untouched: companies
 disagree on which tag carries "revenue" (`Revenues`,
 `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`...),
 and deciding which one to read is interpretation. It is made in a table of
@@ -157,6 +157,22 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
 )
 
 
+#: Kept for one company only: the lines of its cost of revenue, or those that
+#: give it by difference, which `fundamentals-items` reads (`COMPANY_COSTS`, #156).
+COMPANY_CONCEPTS: Dict[int, Tuple[Tuple[str, str], ...]] = {
+    cik: tuple(("us-gaap", c) for c in concepts)
+    for cik, concepts in {
+        1043277: ("CostsAndExpenses", "LaborAndRelatedExpense",  # C.H. Robinson
+                  "OtherSellingGeneralAndAdministrativeExpense"),
+        813672: ("TechnologyServicesCosts", "CostOfServicesMaintenanceCosts"),  # Cadence
+        1478242: ("CostOfReimbursableExpense",),  # IQVIA
+        1034054: ("DirectCostsOfLeasedAndRentedPropertyOrEquipment",),  # SBA
+        1001082: ("CostOfGoodsSoldSubscription", "OtherCostOfOperatingRevenue"),  # DISH
+        353944: ("OtherCostOfServices", "CostOfServicesLicensesAndServices"),  # Int. Game Technology
+    }.items()
+}
+
+
 #: A company with a stored filing this long before a routine run's window has
 #: its history; one without gets all of it.
 HISTORY_DAYS = 365
@@ -274,7 +290,7 @@ class SecFundamentals(Source):
             if filed_since is not None and with_history is not None and cik not in with_history:
                 logger.info("%s (CIK %d): no history stored, its every filing is kept", tickers, cik)
                 filed_since = None
-            rows = list(parse_company_facts(payload, tickers, filed_since))
+            rows = list(parse_company_facts(payload, tickers, filed_since, CONCEPTS + COMPANY_CONCEPTS.get(cik, ())))
             if rows:
                 frames.append(pd.DataFrame(rows, columns=self.table.column_names))
         if not frames:

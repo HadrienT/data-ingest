@@ -18,7 +18,7 @@ the summary, how to read the tables, and what was measured.
 | `preferred_stock` | redemption, else liquidating, else par value | `PreferredStockRedemptionAmount`, `PreferredStockLiquidationPreferenceValue`, `PreferredStockValue`, `PreferredStockValueOutstanding` |
 | `book_equity` | Fama-French: SEQ + TXDITC - PS | needs `stockholders_equity`; the other two count as zero when not tagged |
 | `revenue` | Compustat REVT | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueGoodsNet + SalesRevenueServicesNet`, `RevenuesNetOfInterestExpense` |
-| `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else, for a fiscal year, the verified sum of `fundamentals.sec_split_costs` ([below](#costs-split-by-product-92)) |
+| `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else, for a fiscal year, the verified sum of `fundamentals.sec_split_costs` ([below](#costs-split-by-product-92)); the rules of their own of eight companies ([below](#one-tag-per-cost-line-156)) |
 | `gross_profit` | Novy-Marx (2013): REVT - COGS | `GrossProfit`, else `revenue - cost_of_goods_sold` |
 | `net_income` | attributable to the parent | `NetIncomeLoss`, `NetIncomeLossAvailableToCommonStockholdersBasic`, `ProfitLoss` |
 | `dividends` | common dividends (Compustat DVC) | `PaymentsOfDividendsCommonStock`, `PaymentsOfDividends`, `DividendsCommonStockCash`, `DividendsCommonStock` |
@@ -373,7 +373,10 @@ Gilead) and the cost stands. For the 18 below it is a cost of what is sold, so
 the gross profit computed was too high, and the statement does not prove a
 whole. `PARTIAL_COSTS` stops reading their tag, as `sec-split-costs` refuses
 the same costs when they are split. A filing that tags its own `GrossProfit`
-keeps it and its cost (CVS and NiSource in their older filings).
+keeps it, and its cost too if the two make up its revenue (CVS in its older
+filings). They do not in Coventry's 10-Qs of November 2012 and May 2013, nor in
+NiSource's 10-Ks for 2017 to 2019, where the `GrossProfit` tag is on the total
+revenue: that gross profit is wrong and stays.
 
 | Left out of the tagged cost | Companies |
 |---|---|
@@ -390,11 +393,75 @@ each 10-K for GE (2009 to 2020), Uber and Airbnb, which use tags of their own.
 The last three rows are the debatable ones: some would call these lines
 overheads. Fifteen of the 18 lose the gross profit of their latest year (Duke,
 GE and Williams had none), about 3 points of the 2026 coverage given above,
-which was measured before.
+which was measured before. On the server on 2026-12-28, after this change and
+the full load of the split costs, 343 of the 503 members have a gross profit
+(68.2 %), 336 an annual one (66.8 %).
 
-The search finds the large cases, not a line that is 10 % too low. It cannot
+### One tag per cost line (#156)
+
+Four members, and four past ones (below), tagged the lines of their cost of
+revenue apart, most in their older filings only, and the order of preference
+read one line only. `COMPANY_COSTS` gives
+them rules of their own, up to the last period concerned if there is one, for the 10-Qs as for
+the 10-Ks. The tags only they need are stored for them alone
+(`COMPANY_CONCEPTS` of `sec-fundamentals`). When one of the lines is not
+tagged there is no row, rather than a part of the cost.
+
+| Company | Until | Cost of revenue | Last fiscal year: before, now (millions) |
+|---|---|---|---|
+| C.H. Robinson | 2018-03-31 | all its costs less personnel and other overheads | 2017: 1,244, 12,501 |
+| Cadence | 2012-12-29 | products + services + maintenance | 2012: 73, 191 |
+| IQVIA | 2017-12-31 | services + reimbursed expenses, which are in its revenue | 2017: 4,622, 6,301 |
+| SBA | 2012-12-31 | `CostOfGoodsAndServicesSold` before `CostOfRevenue` (0.2 million); towers + services in the filings before mid-2011 | 2012: 0.2, 280 |
+
+C.H. Robinson's purchased transportation has a tag of its own, which the
+company facts API leaves out, hence the difference: its statement has four
+lines of costs. It equals the revenue net of transportation and products the
+company publishes for 2014 to 2017, and, for 2025, the split cost its 10-K
+proves (13,503). It is not derived for the filings that do not tag the cost of
+the products, from August 2018: its 10-Qs of August and November 2018 tag the net
+revenue as `Revenues` (574 for 3,710), read before the total they tag as
+`RevenueFromContractWithCustomerExcludingAssessedTax`, so their `revenue` item is
+too low. The later filings that repeat 2016 to early 2018 have the right revenue
+and no cost from this rule: their annual figures are left to the split costs.
+
+Checked on 2026-12-28 on the company facts of the four: 300 costs and as many
+gross profits change, none appears or disappears, and no other item moves. For
+Cadence, IQVIA and SBA, revenue less this cost and the other tagged lines gives
+the operating income of every fiscal year, except Cadence's 2008, where some
+50 million of 2,612 is left without a tag.
+
+**Past members** (2026-12-28). The same search on the 323 companies that left the
+index and have annual figures: 226 have a cost and a revenue. Some 2,400 fiscal
+years could be judged (a 10-K repeats two or three) that tag no gross profit; 35
+companies have more than a fifth of the cost left unexplained in at least one. They were read in the company facts, not in the 10-Ks. Twenty are
+overheads or one-off charges under another name, and the cost stands (Celgene,
+Cerner, Nielsen, Tripadvisor...). The other 15 had one cost among several of
+what they sell:
+
+| Company | Tagged alone, or first | Now |
+|---|---|---|
+| DISH | satellites and transmission (1,456 million for 2016, instead of 10,504); from November 2020, all but the equipment | the lines added up; no row in the filings from November 2018 to August 2020, which do not tag the subscribers' costs |
+| International Game Technology (old) | products (382 million for fiscal 2014, instead of 844) | the lines added up |
+| Sprint | services, from the 10-K of fiscal 2017 (7,861 million for fiscal 2016, instead of 14,938) | the two lines added up, else no row |
+| Frontier | network access, until March 2021 (975 million for 2020; its 10-K for 2022 gives 2,701) | no row until then, 2020 in the 10-K for 2022 included |
+| Coventry, WellCare | all but the medical claims | `PARTIAL_COSTS` |
+| AGL Resources, El Paso, Integrys | all but operation and maintenance | `PARTIAL_COSTS` |
+| Murphy Oil, Noble, Range | all but the operating costs of the wells | `PARTIAL_COSTS` |
+| Alpha Natural Resources | all but freight, and the cost of other revenues | `PARTIAL_COSTS` |
+| Wyndham Destinations | all but the operating expenses | `PARTIAL_COSTS` |
+| Leucadia (Jefferies) | from 2013, all but the compensation of the investment bank | `PARTIAL_COSTS`; debatable, like Airbnb and Uber |
+
+Of these 15, 865 costs disappear, all but six with their gross profits, over 10-Ks and
+10-Qs; 225 costs and 210 gross profits of DISH and IGT change; no other item
+moves. Alliance Data stays as it is, though its provision for loan losses could
+count as a cost.
+
+### What the search does not find
+
+It finds the large cases, not a line that is 10 % too low. It cannot
 judge a year with neither an operating income nor a total of the costs (33
-companies, 17 of them for every year), and the past members were not searched.
+members, 17 of them for every year, and 31 past members).
 
 Checks on the facts, where both alternatives are tagged in one filing
 for one period (share within 1 %):

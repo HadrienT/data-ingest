@@ -127,6 +127,25 @@ def test_fetch_builds_a_frame_matching_the_table(monkeypatch):
     assert not frame.duplicated(subset=list(SecFundamentals.table.primary_key)).any()
 
 
+def test_the_lines_of_a_cost_are_kept_for_their_company_only(monkeypatch):
+    monkeypatch.setenv("SEC_TICKERS", "CDNS OTHER")
+    line = {"start": "2011-01-02", "end": "2011-12-31", "val": 81, "form": "10-K", "filed": "2012-02-24",
+            "accn": "a", "fy": 2011, "fp": "FY"}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_json(self, url):
+            cik = 813672 if url == sec.COMPANY_FACTS_URL.format(cik=813672) else 1
+            return {"cik": cik, "facts": {"us-gaap": {"TechnologyServicesCosts": {"units": {"USD": [line]}}}}}
+
+    monkeypatch.setattr(sec_fundamentals, "SecClient", FakeClient)
+    monkeypatch.setattr(sec_fundamentals, "resolve_ciks", lambda client, tickers: {813672: "CDNS", 1: "OTHER"})
+    frame = SecFundamentals().fetch(Window.everything())
+    assert list(zip(frame["cik"], frame["concept"])) == [(813672, "TechnologyServicesCosts")]
+
+
 def test_a_company_without_stored_history_gets_all_of_it_on_a_routine_run(monkeypatch):
     """A company that joined the index since the last --full: a routine run
     keeps its every filing, not only the window's."""

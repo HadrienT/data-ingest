@@ -824,6 +824,16 @@ S&P 500 members of the time that have each item, as a backtest could have
 read it. The mapping, the measured coverage and what can be wrong are in
 [fundamentals-items.md](fundamentals-items.md).
 
+Six companies tagged the lines of their cost apart (#156), in tags
+`sec-fundamentals` now stores for them. **Once after deploying this change**,
+fetch the history, then compute the items again:
+`ingest run sec-fundamentals --full`, then
+`ingest run fundamentals-items --full` and
+`ingest run fundamentals-item-coverage`. The first cannot be limited with
+`SEC_TICKERS`: two of the six, DISH and the former International Game
+Technology, left the index and no longer have their symbol. In the other order, most of these
+costs disappear: the tags are not there yet.
+
 `sec-split-costs` reads what the company facts API leaves out: the cost of
 revenue of the 10-Ks that give it only by product, service or line of business
 (GE, RTX, Verizon...). It opens the XBRL files of each 10-K without a total
