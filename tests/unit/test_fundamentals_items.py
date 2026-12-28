@@ -307,3 +307,30 @@ def test_coverage_is_point_in_time():
 
     y2022 = coverage_row(out, 2022, "book_equity")
     assert (y2022["members"], y2022["members_with_item"]) == (3, 0)  # ABC, OLD, LATE; nothing filed yet
+
+
+def test_coverage_follows_the_company_of_the_stay():
+    """A past member has the figures of its own company, under whatever symbol,
+    and not those of the company that has its symbol today."""
+    membership = pd.DataFrame([
+        {"ticker": "DOW", "date_added": date(1996, 1, 2), "date_removed": date(2017, 9, 1)},
+        {"ticker": "DOW", "date_added": date(2019, 4, 1), "date_removed": None},
+        {"ticker": "GONE", "date_added": date(2000, 1, 3), "date_removed": date(2018, 5, 1)},
+    ])
+    ciks = pd.DataFrame({"ticker": ["DOW", "DOW", "GONE"], "cik": pd.array([29915, 1751788, None], dtype="Int64"),
+                         "date_added": membership["date_added"]})
+
+    def book(cik, tickers, year):
+        return {"cik": cik, "tickers": tickers, "item": "book_equity", "period_end": date(year - 1, 12, 31),
+                "duration_days": 0, "form": "10-K", "filed": date(year, 2, 20)}
+
+    days = [date(2016, 12, 31), date(2020, 12, 31)]
+    # Only today's DOW is stored: the past one has no facts.
+    today = pd.DataFrame([book(1751788, "DOW", 2016), book(1751788, "DOW", 2020)])
+    out = compute_coverage(membership, today, days, ciks)
+    assert coverage_row(out, 2016, "book_equity")["members_with_facts"] == 0
+    assert coverage_row(out, 2020, "book_equity")["members_with_item"] == 1
+    # With the past members fetched, each stay has its own.
+    both = pd.concat([today, pd.DataFrame([book(29915, "", 2016)])], ignore_index=True)
+    row = coverage_row(compute_coverage(membership, both, days, ciks), 2016, "book_equity")
+    assert (row["members"], row["members_with_facts"], row["members_with_annual"]) == (2, 1, 1)

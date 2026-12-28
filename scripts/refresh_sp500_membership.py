@@ -36,6 +36,7 @@ import io
 import sys
 from datetime import date
 from pathlib import Path
+from typing import Iterable, Mapping
 
 import pandas as pd
 import requests
@@ -43,7 +44,11 @@ import requests
 OUT = Path(__file__).resolve().parents[1] / "src" / "data_ingest" / "sources" / "data" / "sp500_membership.csv"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; data-ingest; +https://github.com/HadrienT/data-ingest)"}
 
-BASE = "https://raw.githubusercontent.com/fja05680/sp500/master/sp500_ticker_start_end.csv"
+#: The base file is read at one commit: since 2026-12-20 its author rebuilds it
+#: with the symbols of the time, and moves its files, so that `master` changes
+#: the whole history or answers 404. Moving on is a reviewed change (#108).
+BASE_COMMIT = "a2430f2"
+BASE = f"https://raw.githubusercontent.com/fja05680/sp500/{BASE_COMMIT}/sp500_ticker_start_end.csv"
 CHANGES = "https://en.wikipedia.org/wiki/Historical_components_of_the_S%26P_500"
 CURRENT = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 
@@ -53,6 +58,26 @@ RENAMES = {
     # Paramount Skydance, renamed Skydance Corporation; the day the first
     # refresh saw it, the change's own date not being known.
     "PSKY": ("SKYD", "2026-10-11"),
+}
+
+#: Stays of the base file that never were, (ticker, date_added) -> why. Reviewed
+#: by hand; one the base file no longer has stops the run, to be removed here.
+NOT_MEMBERS = {
+    # Coca-Cola Enterprises (CIK 1491675) a second time: its own stay is CCE,
+    # 1998-10-08 to 2016-05-31. CCEP is the symbol of Coca-Cola European
+    # Partners plc, listed when the merger closed at the end of May 2016,
+    # which was never in the index (#109).
+    ("CCEP", "2016-01-04"): "Coca-Cola Enterprises, already there as CCE",
+}
+
+#: Stays the base file dates wrongly: (ticker, date_added) -> the reviewed
+#: (date_added, date_removed). Same rule as NOT_MEMBERS once it is corrected.
+CORRECTED = {
+    # Michael Kors, renamed Capri Holdings (CIK 1530721), KORS until its symbol
+    # became CPRI on 2019-01-02. The base file has CPRI from 2016-01-04, on top
+    # of KORS, and ends KORS on 2018-09-19: the company twice for 32 months.
+    ("KORS", "2013-11-13"): ("2013-11-13", "2019-01-02"),
+    ("CPRI", "2016-01-04"): ("2019-01-02", "2020-05-12"),
 }
 
 #: The index has had between 487 and 507 lines since 1996.
@@ -74,7 +99,27 @@ def base() -> pd.DataFrame:
     frame = pd.read_csv(io.StringIO(_get(BASE)), dtype=str, keep_default_na=False)
     frame = frame.rename(columns={"start_date": "date_added", "end_date": "date_removed"})
     frame["ticker"] = frame["ticker"].map(_yahoo)
-    return frame[["ticker", "date_added", "date_removed"]]
+    return corrected(without_false_stays(frame[["ticker", "date_added", "date_removed"]]))
+
+
+def without_false_stays(frame: pd.DataFrame, false_stays: Iterable[tuple] = tuple(NOT_MEMBERS)) -> pd.DataFrame:
+    """The base file's stays but for those of NOT_MEMBERS."""
+    keys = pd.Series(list(zip(frame["ticker"], frame["date_added"])), index=frame.index, dtype=object)
+    gone = set(false_stays) - set(keys)
+    if gone:
+        raise RuntimeError(f"the base file no longer has {sorted(gone)}: remove it from NOT_MEMBERS")
+    return frame[~keys.isin(set(false_stays))].reset_index(drop=True)
+
+
+def corrected(frame: pd.DataFrame, corrections: Mapping[tuple, tuple] = CORRECTED) -> pd.DataFrame:
+    """The base file's stays with the dates of CORRECTED."""
+    frame = frame.copy()
+    for (ticker, added), dates in corrections.items():
+        row = (frame["ticker"] == ticker) & (frame["date_added"] == added)
+        if not row.any() or tuple(frame.loc[row, ["date_added", "date_removed"]].iloc[0]) == dates:
+            raise RuntimeError(f"the base file no longer has {ticker} as of {added}: remove it from CORRECTED")
+        frame.loc[row, ["date_added", "date_removed"]] = dates
+    return frame
 
 
 def changes() -> pd.DataFrame:

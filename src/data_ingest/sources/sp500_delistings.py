@@ -123,7 +123,6 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 import pandas as pd
 
-from ..config import DATA_DIR
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 from . import sp500_membership
@@ -136,10 +135,9 @@ from ._sec_common import (
     SecClient,
     normalize_ticker,
 )
+from .sp500_ciks import load_ciks
 
 logger = logging.getLogger("data_ingest.sp500_delistings")
-
-CIKS_FILE = DATA_DIR / "sp500_ciks.csv"
 
 DELISTING_FORMS = ("25-NSE", "25")
 DEREGISTRATION_FORMS = ("15-12B", "15-12G", "15-15D")
@@ -199,13 +197,6 @@ TAKEOVER_STEPS = {"0000950152-06-004878"}
 _LEGAL_FORMS = {"the", "inc", "incorporated", "corp", "corporation", "co", "company", "companies", "ltd", "limited", "plc", "llc",
                 "lp", "nv", "sa", "ag", "new", "de", "n", "v"}
 _INDEX_LINE = re.compile(r"^(\S+)\s+(.*?)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\S+)\s*$")
-
-
-def load_ciks() -> pd.DataFrame:
-    """(ticker, date_added) -> cik, cik_source, from the committed file."""
-    frame = pd.read_csv(CIKS_FILE, dtype={"ticker": str, "date_added": str, "cik": "Int64", "cik_source": str})
-    frame["date_added"] = pd.to_datetime(frame["date_added"]).dt.date
-    return frame
 
 
 def parse_form25(xml: str) -> Dict[str, Optional[str]]:
@@ -585,6 +576,10 @@ class Sp500Delistings(Source):
         frame["cik"] = frame["cik"].astype("Int64")
         logger.info("%d ended stays: %s", len(frame), frame["status"].value_counts().to_dict())
         return frame
+
+    def after_write(self, cur, frame: pd.DataFrame) -> None:
+        """A stay withdrawn from the membership takes its row here with it."""
+        sp500_membership.delete_other_stays(cur, self.table, sp500_membership.load())
 
     def _stays_with_ciks(self, client: SecClient) -> pd.DataFrame:
         stays = sp500_membership.load()

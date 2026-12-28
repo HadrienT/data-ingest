@@ -1,16 +1,26 @@
 """sp500-membership: the committed history is well-formed, and the universe
 at a past date holds nobody who entered the index later."""
 
+import importlib.util
 from datetime import date
+from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from data_ingest.core.source import Window
 from data_ingest.sources._constituents import sp500_members, sp500_priced
+from data_ingest.sources.sp500_delistings import load_ciks
 from data_ingest.sources.sp500_prices import SP500Prices
 from data_ingest.sources.sp500_membership import SP500Membership, load, members_on
 
 HISTORY_START = date(1996, 1, 2)
+SHARE_CLASSES = {("CMCSA", "CMCSK"), ("DISCA", "DISCK"), ("FOX", "FOXA"), ("GOOG", "GOOGL"), ("NWS", "NWSA"), ("PCS", "S"), ("UA", "UAA")}
+
+#: Two companies under one CIK, whose stays are right: Golden West was bought by
+#: Wachovia and has its CIK in sp500_ciks.csv (#68); the Merck of before
+#: 2009-11 has the CIK of Schering-Plough, the registrant it became.
+WRONG_CIK = {("GDW", "WB"), ("MRK", "SGP")}
 
 
 @pytest.fixture(scope="module")
@@ -92,3 +102,48 @@ def test_sp500_prices_follows_the_index_and_keeps_its_extras():
     assert tickers == sorted(set(tickers))
     assert set(sp500_members()) <= set(tickers)
     assert {"^GSPC", "SPY", "CL=F", "BTC-USD"} <= set(tickers)
+
+
+def test_no_company_has_two_stays_at_once_under_two_symbols(history):
+    """Coca-Cola Enterprises was in the base file as CCE and as CCEP from
+    2016-01-04 to 2016-05-31 (#109). Two lines of one company on one day are
+    its share classes, and nothing else."""
+    ciks = load_ciks()
+    stays = history.merge(ciks, on=["ticker", "date_added"])
+    stays = stays[stays["cik"].notna()].assign(end=lambda f: f["date_removed"].map(lambda d: d or date.max))
+    pairs = stays.merge(stays, on="cik")
+    pairs = pairs[(pairs["ticker_x"] < pairs["ticker_y"]) & (pairs["date_added_x"] < pairs["end_y"])
+                  & (pairs["date_added_y"] < pairs["end_x"])]
+    assert set(zip(pairs["ticker_x"], pairs["ticker_y"])) <= SHARE_CLASSES | WRONG_CIK
+    assert "CCEP" not in set(history["ticker"])
+    assert "CCE" in members_on(history, date(2016, 3, 1))
+
+
+def _refresh_script():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "refresh_sp500_membership.py"
+    spec = importlib.util.spec_from_file_location("refresh_sp500_membership", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_refresh_drops_the_reviewed_false_stays():
+    script = _refresh_script()
+    base = pd.DataFrame({"ticker": ["CCE", "CCEP"], "date_added": ["1998-10-08", "2016-01-04"],
+                         "date_removed": ["2016-05-31", "2016-05-31"]})
+    assert script.without_false_stays(base)["ticker"].tolist() == ["CCE"]
+    with pytest.raises(RuntimeError, match="CCEP"):  # corrected upstream: the entry is to be removed
+        script.without_false_stays(base[base["ticker"] == "CCE"])
+
+
+def test_the_refresh_corrects_the_dates_of_michael_kors(history):
+    script = _refresh_script()
+    base = pd.DataFrame({"ticker": ["CPRI", "KORS"], "date_added": ["2016-01-04", "2013-11-13"],
+                         "date_removed": ["2020-05-12", "2018-09-19"]})
+    fixed = script.corrected(base)
+    assert fixed.values.tolist() == [["CPRI", "2019-01-02", "2020-05-12"], ["KORS", "2013-11-13", "2019-01-02"]]
+    with pytest.raises(RuntimeError, match="CORRECTED"):
+        script.corrected(fixed)
+    # One company, one line, every day it was in.
+    for day in (date(2014, 1, 2), date(2017, 6, 1), date(2018, 12, 31), date(2019, 1, 2), date(2020, 1, 2)):
+        assert len(members_on(history, day) & {"KORS", "CPRI"}) == 1

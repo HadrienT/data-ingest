@@ -18,7 +18,7 @@ It feeds [quant-modeling](https://github.com/HadrienT/quant-modeling),
 [quant-backtest](https://github.com/HadrienT/quant-backtest) and
 [quant-microstructure](https://github.com/HadrienT/quant-microstructure). It
 grew out of a single hardcoded S&P 500 pipeline on Google Cloud, which is now
-one source among 49.
+one source among 51.
 
 ## What it collects
 
@@ -30,9 +30,9 @@ one source among 49.
 | Rates and macro | Treasury curve, SOFR, VIX, credit spreads by rating; EUR, GBP, CHF and JPY rates and government curves | FRED, ECB, Bank of England, SNB, Bank of Japan, Japan MoF |
 | US Treasuries | Daily prices of every bill, note, bond, TIPS and floating-rate note since 2008, and the terms and results of their auctions since 1979 (run by hand) | TreasuryDirect |
 | Traded derivatives | Swaptions, par swap curves, FX options | DTCC public dissemination |
-| Index futures | Daily settlement per contract of the E-mini and Micro S&P 500, Nasdaq-100, Russell 2000; final settlement values of index futures and options | Yahoo Finance, Cboe |
+| Index futures | Daily settlement per contract of the E-mini and Micro S&P 500, Nasdaq-100, Russell 2000; final settlement values of index futures and options; levels of Cboe's PutWrite and BuyWrite indices | Yahoo Finance, Cboe |
 | FX and commodities | ECB reference rates since 1999, USD pairs, commodity prices | ECB, FRED, Yahoo Finance |
-| Fundamentals | About 80 XBRL concepts from every 10-K and 10-Q, filing index; named items (book equity, revenue, gross profit, debt...) read at their filing date, and their S&P 500 coverage per year | SEC EDGAR |
+| Fundamentals | About 80 XBRL concepts from every 10-K and 10-Q, filing index; named items (book equity, revenue, gross profit, debt...) read at their filing date, for every S&P 500 member since 2009, and their coverage of the index per year | SEC EDGAR |
 | Credit | One-year default rates per rating category; single-name CDS trades | ESMA CEREP, DTCC public dissemination |
 | Factors | Fama-French three and five factors, momentum; q5 factors of Hou, Xue and Zhang; Betting Against Beta and time-series momentum rebuilt from their papers | Kenneth French data library, global-q.org; computed here |
 | Crypto | Daily bars of BTC/USD and ETH/USD since 2011 and 2017 | Bitstamp |

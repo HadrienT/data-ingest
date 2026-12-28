@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 from typing import Dict, List, Optional
 
+import pandas as pd
 import requests
 
 from ._constituents import sp500_members
@@ -108,6 +110,34 @@ class SecClient:
         """Every ticker EDGAR knows, normalised, mapped to its CIK."""
         payload = self.get_json(TICKER_MAP_URL) or {}
         return {normalize_ticker(row["ticker"]): int(row["cik_str"]) for row in payload.values()}
+
+
+#: XBRL financial statements began with the periods ended after 2009-06-15 (SEC
+#: Release 33-9002): a member that left before has none.
+XBRL_START = date(2009, 6, 15)
+
+
+def past_companies(current: Dict[int, str], stays: pd.DataFrame, since: date = XBRL_START) -> Dict[int, str]:
+    """{CIK: its tickers} of every company with a stay in the index that
+    reaches `since`, those of today (`current`, as `resolve_ciks` gives them)
+    included. `stays`: ticker, date_removed (None if open), cik.
+
+    A ticker goes to one company only, today's holder, else the last member to
+    have had it: a lookup by ticker must not mix two companies (Dow Chemical
+    and today's DOW). A company whose every symbol went to another has "" and
+    is found by its CIK (`prices.sp500_ciks`).
+    """
+    owner = {normalize_ticker(t): (cik, t) for cik, tickers in current.items() for t in tickers.split()}
+    ciks = set(current)
+    known = stays[stays["cik"].notna()]
+    ends = known["date_removed"].map(lambda d: date.max if d is None or pd.isna(d) else d)
+    for stay in known.assign(end=ends)[ends >= since].sort_values(["end", "ticker"], ascending=[False, True]).itertuples():
+        ciks.add(int(stay.cik))
+        owner.setdefault(normalize_ticker(stay.ticker), (int(stay.cik), stay.ticker))
+    tickers: Dict[int, List[str]] = {cik: [] for cik in ciks}
+    for cik, ticker in owner.values():
+        tickers[cik].append(ticker)
+    return {cik: " ".join(sorted(ts)) for cik, ts in tickers.items()}
 
 
 def resolve_ciks(client: SecClient, tickers: List[str]) -> Dict[int, str]:
