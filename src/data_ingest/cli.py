@@ -7,7 +7,7 @@
     ingest run dtcc-swap-rates --since 2025-06-02 --until 2025-06-13 --dry-run
                                       what a run would change, writing nothing
     ingest status                     what is stored, per source
-    ingest parquet-copy copy          bring the Parquet copy of the option history up to date
+    ingest parquet-copy copy          fill the Parquet files of the option history from Postgres
     ingest capture                    record Bitstamp order books until stopped
     ingest capture-verify FILE        replay a recorded day against the exchange's snapshots
 """
@@ -141,7 +141,8 @@ def stored(db: Database, source, exact_limit: int = EXACT_COUNT_LIMIT) -> Stored
             rows, how = db.row_count(source.table, where), "counted"
     if dated is None:
         return Stored(rows, how)
-    found = db.bounds(source.table, dated, where, indexed_only=rows >= exact_limit)
+    large = rows >= exact_limit and source.load_registry is None
+    found = db.bounds(source.dated_table, dated, where, indexed_only=large)
     if found is None:
         return Stored(rows, how, bounded=False)
     return Stored(rows, how, *found)
@@ -157,7 +158,7 @@ def status_line(name: str, table: str, s: Stored) -> str:
 def cmd_status(_args: argparse.Namespace) -> int:
     db = Database(dsn())
     for source in all_sources():
-        if not db.table_exists(source.table):
+        if not db.table_exists(source.dated_table):
             print(f"{source.name:<16} {source.table.qualified:<22} not created yet")
             continue
         print(status_line(source.name, source.table.qualified, stored(db, source)))

@@ -1,5 +1,5 @@
-"""A Parquet copy of the option history, beside Postgres, which stays the
-reference: `options.chain_history` and `options.chain_history_iv`.
+"""Copies the option history from Postgres to its Parquet files, and compares
+them: `options.chain_history` and `options.chain_history_iv`.
 
 One file per table, source, ticker and month:
 
@@ -20,25 +20,21 @@ The copy may one day outlive the tables, so nothing in Postgres makes it lose a
 session by itself: a session or a month gone from the registry is reported, the
 file is left alone, and the command fails. `--prune` accepts the loss.
 
-Needs psycopg and pyarrow only, and runs as a script too:
-
-    python parquet_copy.py copy|verify|status ROOT [--table NAME] ...
+Where the loads write the files themselves (`option_store`), this is what
+fills them the first time, repairs them, and compares them with the tables.
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
-import json
 import logging
-import os
 import shutil
 import signal
-import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -49,35 +45,21 @@ import pyarrow.csv as pcsv
 import pyarrow.parquet as pq
 from psycopg import sql
 
+from .option_files import FORMAT, TABLES, Part, Sessions, path_of
+from .option_store import Mismatch, Store, check_keys, footer, locked, prepare, publish, same, store
+
 logger = logging.getLogger("data_ingest.parquet_copy")
 
 SCHEMA = "options"
-TABLES = ("chain_history", "chain_history_iv")
-#: The primary key of both tables, whatever the order of its index.
-KEY = ("source", "date", "ticker", "expiry", "root", "option_type", "strike")
-#: Changed when a file written before must be written again.
-FORMAT = 1
-FOOTER = b"data_ingest.copied_from"
-#: Rows of a row group: what a reader of one session skips the others by.
-ROW_GROUP = 131_072
 
 _ARROW = {
     "text": pa.string(), "date": pa.date32(), "double precision": pa.float64(), "integer": pa.int32(),
     "bigint": pa.int64(), "timestamp with time zone": pa.timestamp("us", "UTC"),
 }
 
-#: One file: (table, source, ticker, month as YYYY-MM).
-Part = Tuple[str, str, str, str]
-#: What a file holds: per session (ISO date), [rows, loaded_at in microseconds].
-Sessions = Dict[str, List[int]]
-
 
 class Stop(Exception):
     """The copy must not go on: disk or memory short, or asked to stop."""
-
-
-class Mismatch(Exception):
-    """A file or the rows sent are not what the registry says."""
 
 
 @dataclass
@@ -92,14 +74,6 @@ class Report:
     def problem(self, text: str) -> None:
         logger.error(text)
         self.problems.append(text)
-
-
-def path_of(root: Path, part: Part) -> Path:
-    table, source, ticker, month = part
-    for name in part:
-        if not name or name.startswith(".") or "/" in name:
-            raise ValueError(f"{name!r} cannot name a file")
-    return root / table / source / ticker / f"{month}.parquet"
 
 
 def connect(conninfo: str = "") -> psycopg.Connection:
@@ -138,17 +112,20 @@ def registry(conn: psycopg.Connection, table: str, source: Optional[str] = None,
     return parts
 
 
-def schema_of(conn: psycopg.Connection, table: str) -> pa.Schema:
+def schema_of(conn: psycopg.Connection, table: str, schema: Optional[str] = None) -> pa.Schema:
+    schema = schema or SCHEMA
     columns = conn.execute(
         "SELECT column_name, data_type FROM information_schema.columns "
-        "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position", (SCHEMA, table)).fetchall()
+        "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position", (schema, table)).fetchall()
     if not columns:
-        raise RuntimeError(f"{SCHEMA}.{table} does not exist")
+        raise RuntimeError(f"{schema}.{table} does not exist")
     return pa.schema([(name, _ARROW[kind]) for name, kind in columns])
 
 
-def fetch(conn: psycopg.Connection, table: str, schema: pa.Schema, source: str, ticker: str, day: str) -> pa.Table:
-    """A session of a ticker, in the order of the contracts. Doubles travel as
+def fetch(conn: psycopg.Connection, table: str, schema: pa.Schema, source: str, ticker: str, first: date, last: date,
+          db_schema: Optional[str] = None) -> pa.Table:
+    """The sessions of a ticker from `first` to `last`, in the order of the files.
+    Doubles travel as
     the shortest text that reads back the same double, instants as whole
     microseconds."""
     stamps = [f.name for f in schema if pa.types.is_timestamp(f.type)]
@@ -156,10 +133,10 @@ def fetch(conn: psycopg.Connection, table: str, schema: pa.Schema, source: str, 
         sql.SQL("(extract(epoch FROM {0}) * 1000000)::bigint AS {0}" if f.name in stamps else "{}").format(
             sql.Identifier(f.name)) for f in schema)
     query = sql.SQL(
-        "COPY (SELECT {} FROM {}.{} WHERE source = {} AND date = {}::date AND ticker = {} "
-        'ORDER BY expiry, root COLLATE "C", option_type COLLATE "C", strike) TO STDOUT (FORMAT csv, HEADER)'
-    ).format(columns, sql.Identifier(SCHEMA), sql.Identifier(table), sql.Literal(source), sql.Literal(day),
-             sql.Literal(ticker))
+        "COPY (SELECT {} FROM {}.{} WHERE source = {} AND date BETWEEN {}::date AND {}::date AND ticker = {} "
+        'ORDER BY date, expiry, root COLLATE "C", option_type COLLATE "C", strike) TO STDOUT (FORMAT csv, HEADER)'
+    ).format(columns, sql.Identifier(db_schema or SCHEMA), sql.Identifier(table), sql.Literal(source),
+             sql.Literal(first.isoformat()), sql.Literal(last.isoformat()), sql.Literal(ticker))
     buffer = pa.BufferOutputStream()
     with conn.cursor() as cur, cur.copy(query) as copy:
         for chunk in copy:
@@ -176,36 +153,9 @@ def fetch(conn: psycopg.Connection, table: str, schema: pa.Schema, source: str, 
 # --------------------------------------------------------------------- files
 
 
-def footer(path: Path) -> Optional[dict]:
-    """What a file says it was copied from, None if it is not a readable copy."""
-    try:
-        found = (pq.read_metadata(path).metadata or {}).get(FOOTER)
-        return json.loads(found) if found else None
-    except (OSError, pa.ArrowInvalid, ValueError):
-        return None
-
-
 def stored_parts(root: Path, table: str) -> Iterator[Part]:
     for path in sorted((root / table).glob("*/*/*.parquet")):
         yield table, path.parent.parent.name, path.parent.name, path.stem
-
-
-def same(sent: pa.Table, stored: pa.Table) -> bool:
-    """Every value identical, a NaN being equal to a NaN, a NULL only to a NULL."""
-    if sent.num_rows != stored.num_rows or sent.column_names != stored.column_names:
-        return False
-    for name in sent.column_names:
-        a, b = sent[name], stored[name]
-        if a.type != b.type:
-            return False
-        if pa.types.is_floating(a.type):
-            nan_a, nan_b = pc.is_nan(a), pc.is_nan(b)
-            if not nan_a.equals(nan_b):
-                return False
-            a, b = pc.if_else(nan_a, 0.0, a), pc.if_else(nan_b, 0.0, b)
-        if not a.equals(b):
-            return False
-    return True
 
 
 def check_session(rows: pa.Table, part: Part, day: str, expected: int) -> None:
@@ -213,41 +163,10 @@ def check_session(rows: pa.Table, part: Part, day: str, expected: int) -> None:
     name = f"{'/'.join(part)} {day}"
     if rows.num_rows != expected:
         raise Mismatch(f"{name}: {rows.num_rows} rows, the registry says {expected}")
-    keys = rows.select(KEY)
-    if any(keys[c].null_count for c in KEY):
-        raise Mismatch(f"{name}: a NULL in the key")
-    distinct = keys.group_by(list(KEY)).aggregate([]).num_rows
-    if distinct != rows.num_rows:
-        raise Mismatch(f"{name}: {rows.num_rows - distinct} duplicate rows")
+    check_keys(rows, name)
 
 
-def write_part(root: Path, part: Part, rows: pa.Table, sessions: Sessions) -> int:
-    """Writes the file, reads it back, then gives it its name. Returns its bytes."""
-    path = path_of(root, part)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".partial")
-    said = {"format": FORMAT, "sessions": sessions, "copied_at": datetime.now().astimezone().isoformat(timespec="seconds")}
-    try:
-        with pq.ParquetWriter(partial, rows.schema, compression="zstd", compression_level=3) as writer:
-            writer.write_table(rows, row_group_size=ROW_GROUP)
-            writer.add_key_value_metadata({FOOTER: json.dumps(said).encode()})
-        with open(partial, "rb") as f:
-            os.fsync(f.fileno())
-        if footer(partial) != said or not same(rows, pq.read_table(partial, partitioning=None)):
-            raise Mismatch(f"{'/'.join(part)}: the file does not read back as written")
-        size = partial.stat().st_size
-        os.replace(partial, path)
-    finally:
-        partial.unlink(missing_ok=True)
-    folder = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
-    return size
-
-
-def is_current(root: Path, part: Part, sessions: Sessions, columns: Sequence[str]) -> Tuple[bool, List[str]]:
+def is_current(root: Path, part: Part, sessions: Sessions, columns: Optional[Sequence[str]]) -> Tuple[bool, List[str]]:
     """(whether the file holds these sessions as loaded, the sessions it holds
     that the registry no longer has)."""
     path = path_of(root, part)
@@ -255,7 +174,8 @@ def is_current(root: Path, part: Part, sessions: Sessions, columns: Sequence[str
     if said is None:
         return False, []
     lost = sorted(d for d, (rows, _) in said["sessions"].items() if rows and not sessions.get(d, [0])[0])
-    current = said["format"] == FORMAT and said["sessions"] == sessions and pq.read_schema(path).names == list(columns)
+    current = said["format"] == FORMAT and said["sessions"] == sessions and (
+        columns is None or set(pq.read_schema(path).names) == set(columns))
     return current, lost
 
 
@@ -301,8 +221,7 @@ def copy(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, l
     report = Report()
     root.mkdir(parents=True, exist_ok=True)
     with only_one(root):
-        for left in root.glob("*/*/*/*.partial"):
-            left.unlink()
+        _remove_partials(root)
         for table in tables:
             schema, wanted = schema_of(conn, table), registry(conn, table)
             conn.rollback()
@@ -336,8 +255,25 @@ def copy(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, l
     return report
 
 
+def _remove_partials(root: Path) -> None:
+    """What a writer that was killed left. One at work holds its lock."""
+    for left in root.glob("*/*/*/*.partial"):
+        part = (*left.relative_to(root).parts[:3], left.stem)
+        try:
+            with locked(root, [part], wait=False):
+                left.unlink(missing_ok=True)
+        except BlockingIOError:
+            pass
+
+
 def _copy_month(conn, root, table, schema, source, month, tickers, limits, prune, report) -> None:
-    """The stale files of one source and month, from one snapshot of the database."""
+    """The stale files of one source and month, from one snapshot of the
+    database, taken once no other writer is at them."""
+    with locked(root, [(table, source, ticker, month) for ticker in tickers]):
+        _copy_locked(conn, root, table, schema, source, month, tickers, limits, prune, report)
+
+
+def _copy_locked(conn, root, table, schema, source, month, tickers, limits, prune, report) -> None:
     try:
         now = registry(conn, table, source, month)
         for ticker in tickers:
@@ -355,10 +291,11 @@ def _copy_month(conn, root, table, schema, source, month, tickers, limits, prune
                 days = []
                 for day, (rows, _) in sessions.items():
                     if rows:
-                        days.append(fetch(conn, table, schema, source, ticker, day))
+                        days.append(fetch(conn, table, schema, source, ticker, *[date.fromisoformat(day)] * 2))
                         check_session(days[-1], part, day, rows)
                 whole = pa.concat_tables(days) if days else schema.empty_table()
-                report.bytes += write_part(root, part, whole, sessions)
+                report.bytes += prepare(root, part, whole, sessions).stat().st_size
+                publish(path_of(root, part))
             except Mismatch as error:
                 report.problem(str(error))
                 continue
@@ -370,11 +307,14 @@ def _copy_month(conn, root, table, schema, source, month, tickers, limits, prune
 
 
 def verify(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, every: int = 1,
-           limits: Limits = Limits()) -> Report:
+           limits: Limits = Limits(), loaded_since: Optional[date] = None) -> Report:
     """Reads one session in `every` again from Postgres and compares it with
     the file's, value by value; then the rows of each table, counted in the
     table itself, with those of the files: a row the registry does not know
-    would be missing from the copy."""
+    would be missing from the copy. With `loaded_since`, only the sessions
+    loaded or computed from that day (UTC) are compared, every file is still
+    checked against the registry by its footer, and nothing is counted."""
+    after = 0 if loaded_since is None else (loaded_since - date(1970, 1, 1)).days * 86_400_000_000
     report = Report()
     for table in tables:
         schema, wanted = schema_of(conn, table), registry(conn, table)
@@ -390,16 +330,21 @@ def verify(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES,
                 report.problem(f"{'/'.join(part)}: missing or out of date, run copy")
                 conn.rollback()
                 continue
+            due = {day: counted for day, counted in sessions.items() if counted[1] >= after}
+            if not due:
+                current += 1
+                conn.rollback()
+                continue
             stored = pq.read_table(path_of(root, part), partitioning=None)
             held[source, ticker] = held.get((source, ticker), 0) + stored.num_rows
-            for day, (rows, _) in sessions.items():
+            for day, (rows, _) in due.items():
                 seen += 1
                 if (seen - 1) % every:
                     continue
                 of_day = stored.filter(pc.equal(stored["date"], pa.scalar(date.fromisoformat(day))))
                 try:
                     check_session(of_day, part, day, rows)
-                    if not same(fetch(conn, table, schema, source, ticker, day), of_day):
+                    if not same(fetch(conn, table, schema, source, ticker, *[date.fromisoformat(day)] * 2), of_day):
                         raise Mismatch(f"{'/'.join(part)} {day}: not the values of Postgres")
                 except Mismatch as error:
                     report.problem(str(error))
@@ -409,6 +354,10 @@ def verify(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES,
             conn.rollback()
         report.current += current
         report.sessions += compared
+        if loaded_since is not None:
+            logger.info("%s: %d files as the registry says, %d of %d sessions loaded since %s compared", table, current,
+                        compared, seen, loaded_since)
+            continue
         counted = {(s, t): n for s, t, n in conn.execute(
             sql.SQL("SELECT source, ticker, count(*) FROM {}.{} GROUP BY 1, 2").format(
                 sql.Identifier(SCHEMA), sql.Identifier(table)))}
@@ -425,13 +374,19 @@ def status(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES)
     """What there is, and what a copy would write. Reads the footers only."""
     report = Report()
     for table in tables:
-        names, wanted = schema_of(conn, table).names, registry(conn, table)
+        # Once the files are alone, the table may be gone: its registry is not.
+        names = schema_of(conn, table).names if store().writes_tables else None
+        wanted = registry(conn, table)
         conn.rollback()
         current = sum(is_current(root, part, sessions, names)[0] for part, sessions in wanted.items())
         size = sum(path_of(root, part).stat().st_size for part in stored_parts(root, table))
         logger.info("%s: %d of %d files up to date, %.2f GB", table, current, len(wanted), size / 1e9)
         report.current += current
         report.written += len(wanted) - current
+        if store().writes_files:  # the loads keep them current: one that is not is a fault
+            for part in sorted(set(wanted) | set(stored_parts(root, table))):
+                if not is_current(root, part, wanted.get(part, {}), names)[0]:
+                    report.problem(f"{'/'.join(part)}: not what the registry says")
     return report
 
 
@@ -442,6 +397,8 @@ def add_arguments(parser: argparse.ArgumentParser, root: Optional[Path] = None, 
     parser.add_argument("--table", action="append", choices=TABLES, help="this table only (repeatable)")
     parser.add_argument("--prune", action="store_true", help="copy: follow Postgres when it lost sessions")
     parser.add_argument("--every", type=int, default=1, help="verify: one session in this many")
+    parser.add_argument("--loaded-since", type=date.fromisoformat, metavar="DATE",
+                        help="verify: only the sessions loaded or computed from this day, without counting the tables")
     parser.add_argument("--min-free-gb", type=float, default=min_free_gb,
                         help="stop under this much free disk")
     parser.add_argument("--min-memory-gb", type=float, default=5.0,
@@ -451,6 +408,10 @@ def add_arguments(parser: argparse.ArgumentParser, root: Optional[Path] = None, 
 
 def run(args: argparse.Namespace, conninfo: str = "") -> int:
     """0: up to date. 1: a problem was found. 3: stopped before the end, run it again."""
+    if args.action != "status" and store() is Store.FILES:
+        logger.error("OPTION_STORE=files: the tables are no longer written, there is nothing to %s the files %s",
+                     args.action, "from" if args.action == "copy" else "against")
+        return 1
     tables = args.table or TABLES
     limits = Limits(args.min_free_gb, args.min_memory_gb, args.max_copy_gb)
     with connect(conninfo) as conn:
@@ -460,7 +421,7 @@ def run(args: argparse.Namespace, conninfo: str = "") -> int:
                 logger.info("%d files written (%d sessions, %d rows, %.2f GB), %d already up to date", report.written,
                             report.sessions, report.rows, report.bytes / 1e9, report.current)
             elif args.action == "verify":
-                report = verify(conn, args.root, tables, max(1, args.every), limits)
+                report = verify(conn, args.root, tables, max(1, args.every), limits, args.loaded_since)
             else:
                 report = status(conn, args.root, tables)
         except Stop as why:
@@ -478,15 +439,3 @@ def stop_on_signals() -> None:
 
 def _asked_to_stop(signum, frame) -> None:
     raise Stop(f"signal {signal.Signals(signum).name}")
-
-
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    add_arguments(parser)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", stream=sys.stdout)
-    stop_on_signals()
-    return run(parser.parse_args(argv))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

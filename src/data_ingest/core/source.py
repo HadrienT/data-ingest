@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Iterator, Optional, Sequence
 
@@ -108,6 +108,12 @@ class Source(ABC):
     #: ahead, a contract's validity).
     coverage: Optional[Sequence[Dataset]] = None
 
+    #: A table of the same schema with one row per stored session (its date, and
+    #: the columns a `Dataset` of this source filters on). When set, it answers
+    #: how far the data goes, rather than `table`: that one may be very large,
+    #: or kept outside Postgres (`options/option_store.py`).
+    load_registry: Optional[str] = None
+
     #: The products `ingest run --product` can limit a run to, for a source
     #: whose upstream gives several at once: the rows of the others are then
     #: neither computed nor written. Empty: there is no such choice.
@@ -188,6 +194,11 @@ class Source(ABC):
         shared table, which only a registry counts both exactly and
         cheaply."""
         return None
+
+    @property
+    def dated_table(self) -> TableSpec:
+        """The table whose dates say how far the data goes."""
+        return self.table if self.load_registry is None else replace(self.table, name=self.load_registry)
 
     def coverage_column(self) -> Optional[str]:
         """The DATE column that says how far the table goes: `catch_up_on`,

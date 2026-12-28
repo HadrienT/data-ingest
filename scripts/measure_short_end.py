@@ -35,7 +35,7 @@ from typing import Callable, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from data_ingest.options import parity, rates
+from data_ingest.options import option_store, parity, rates
 from data_ingest.sources import options_chain_iv as iv
 
 SOURCES = ("optionsdx", "thetadata")
@@ -408,6 +408,22 @@ def wings(chain: pd.DataFrame, discount: float) -> Optional[Dict[str, float]]:
     return out
 
 
+def chain_of(read: Reader, source: str, day: date, first: date, last: date) -> pd.DataFrame:
+    """The ^SPX quotes of a session, for the expiries from `first` to `last`."""
+    columns = ["expiry", "root", "option_type", "strike", "bid", "ask"]
+    if not option_store.store().reads_files:
+        return read(f"SELECT {', '.join(columns)} FROM options.chain_history "
+                    f"WHERE source = '{source}' AND date = '{day}' AND ticker = '^SPX' "
+                    f"AND expiry BETWEEN '{first}' AND '{last}'")
+    import psycopg
+
+    from data_ingest.config import dsn
+
+    with psycopg.connect(dsn(), options="-c default_transaction_read_only=on") as conn:
+        chain = option_store.rows(conn, "chain_history", source, "^SPX", day, day, columns)
+    return chain[chain["expiry"].between(first, last)].reset_index(drop=True)
+
+
 def quotes(read: Reader, source: str, errors: pd.DataFrame, every: int) -> pd.DataFrame:
     """`wings` of the 7 to 60 day expiries of one session in `every`, against
     the discount `realised_errors` expects."""
@@ -415,11 +431,8 @@ def quotes(read: Reader, source: str, errors: pd.DataFrame, every: int) -> pd.Da
     rows = []
     for day in sorted(reference["date"].unique())[::every]:
         expected = reference[reference["date"] == day].set_index(["root", "expiry"])
-        chain = read(
-            "SELECT expiry, root, option_type, strike, bid, ask FROM options.chain_history "
-            f"WHERE source = '{source}' AND date = '{pd.Timestamp(day).date()}' AND ticker = '^SPX' "
-            f"AND expiry BETWEEN '{expected.index.get_level_values('expiry').min().date()}' "
-            f"AND '{expected.index.get_level_values('expiry').max().date()}'")
+        near = expected.index.get_level_values("expiry")
+        chain = chain_of(read, source, pd.Timestamp(day).date(), near.min().date(), near.max().date())
         chain["expiry"] = pd.to_datetime(chain["expiry"])
         for key, group in chain.groupby(["root", "expiry"]):
             if key in expected.index:

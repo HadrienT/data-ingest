@@ -54,7 +54,7 @@ import pandas as pd
 import psycopg
 
 from data_ingest.config import dsn
-from data_ingest.options import history_checks, parity
+from data_ingest.options import history_checks, option_store, parity
 
 SECTIONS = ("versions", "etf", "spx", "bounds")
 WORKERS = 4
@@ -77,6 +77,11 @@ def _connect(schema: str) -> None:
 def read(query: str, *params) -> pd.DataFrame:
     cur = _CONN.execute(query.replace("{s}", SCHEMA), params)
     return pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
+
+
+def stored(name: str, source: str, ticker: str, first: date, last: date, columns: Sequence[str]) -> pd.DataFrame:
+    """The rows of chain_history or chain_history_iv, from where `OPTION_STORE` says."""
+    return option_store.rows(_CONN, name, source, ticker, first, last, columns, schema=SCHEMA)
 
 
 def table(frame: pd.DataFrame) -> str:
@@ -130,9 +135,10 @@ def fit_measures(chain: pd.DataFrame, discount: Optional[float] = None) -> Optio
 
 
 def _etf_chain(source: str, ticker: str, first: date, last: date) -> pd.DataFrame:
-    return read("SELECT date, expiry, root, option_type, strike, bid, ask FROM {s}.chain_history "
-                "WHERE source = %s AND ticker = %s AND date BETWEEN %s AND %s AND expiry - date BETWEEN 1 AND %s",
-                source, ticker, first, last, history_checks.AMERICAN_MAX_DAYS)
+    chain = stored("chain_history", source, ticker, first, last,
+                   ["date", "expiry", "root", "option_type", "strike", "bid", "ask"])
+    days = (pd.to_datetime(chain["expiry"]) - pd.to_datetime(chain["date"])).dt.days
+    return chain[days.between(1, history_checks.AMERICAN_MAX_DAYS)].reset_index(drop=True)
 
 
 def etf_ratios(work: Tuple[str, date, date]) -> List[tuple]:
@@ -228,6 +234,15 @@ def etf(pool, args) -> str:
 # ----------------------------------------------------------------------- spx
 
 
+def _vols(source: str, ticker: str, day: date, width: float) -> pd.DataFrame:
+    """The usable vols of a session within `width` of the money, by moneyness."""
+    vols = stored("chain_history_iv", source, ticker, day, day,
+                  ["expiry", "root", "strike", "ttm", "log_moneyness", "implied_vol", "vega", "bid", "ask", "flags"])
+    vols = vols[((vols["flags"].astype("int64") & 193) == 0) & (vols["log_moneyness"].astype(float).abs() <= width)]
+    vols = vols.assign(k=vols["log_moneyness"], half=(vols["ask"] - vols["bid"]) / 2)
+    return vols.sort_values("k", kind="stable", ignore_index=True)
+
+
 def spx_session(work: Tuple[str, date, str]) -> List[dict]:
     """The measures of the 14-day to one-year expiries of one session."""
     source, day, group = work
@@ -236,14 +251,11 @@ def spx_session(work: Tuple[str, date, str]) -> List[dict]:
                     "AND forward IS NOT NULL AND ttm BETWEEN 13.5 / 365 AND 1.0 ORDER BY ttm", source, day)
     if expiries.empty:
         return []
-    chain = read("SELECT expiry, root, option_type, strike, bid, ask FROM {s}.chain_history "
-                 "WHERE source = %s AND ticker = '^SPX' AND date = %s AND expiry BETWEEN %s AND %s",
-                 source, day, expiries["expiry"].min(), expiries["expiry"].max())
+    chain = stored("chain_history", source, "^SPX", day, day, ["expiry", "root", "option_type", "strike", "bid", "ask"])
+    chain = chain[chain["expiry"].between(expiries["expiry"].min(), expiries["expiry"].max())]
     chains = dict(list(chain.groupby(["root", "expiry"])))
-    vols = read("SELECT expiry, root, log_moneyness AS k, implied_vol, vega, (ask - bid) / 2 AS half "
-                "FROM {s}.chain_history_iv WHERE source = %s AND ticker = '^SPX' AND date = %s AND flags & 193 = 0 "
-                "AND abs(log_moneyness) <= %s AND ttm BETWEEN 13.5 / 365 AND 1.0 ORDER BY log_moneyness",
-                source, day, WING)
+    vols = _vols(source, "^SPX", day, WING)
+    vols = vols[vols["ttm"].between(13.5 / 365, 1.0)]
     smiles = dict(list(vols.groupby(["root", "expiry"])))
     out = []
     for i, row in expiries.iterrows():
@@ -309,11 +321,9 @@ def bounds_session(work: Tuple[str, str, date]) -> Optional[dict]:
                     source, ticker, day)
     if expiries.empty:
         return None
-    chain = read(f"SELECT expiry, option_type, strike, bid, ask FROM {{s}}.chain_history {where}", source, ticker, day)
+    chain = stored("chain_history", source, ticker, day, day, ["expiry", "option_type", "strike", "bid", "ask"])
     cash = read(f"SELECT ttm, amount FROM {{s}}.chain_history_iv_dividends {where}", source, ticker, day)
-    vols = read("SELECT expiry, strike, log_moneyness AS k, implied_vol, vega, (ask - bid) / 2 AS half, flags "
-                f"FROM {{s}}.chain_history_iv {where} AND flags & 193 = 0 AND abs(log_moneyness) <= 0.03 ORDER BY k",
-                source, ticker, day)
+    vols = _vols(source, ticker, day, 0.03)
     chains, smiles = dict(list(chain.groupby("expiry"))), dict(list(vols.groupby("expiry")))
     total = {"quotes": 0, "stored": 0, "at_close": 0, "at_implied": 0, "judged": 0, "bad": 0, "bad_at_close": 0,
              "bad_at_implied": 0}

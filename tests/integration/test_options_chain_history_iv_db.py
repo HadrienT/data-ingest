@@ -281,7 +281,7 @@ def test_a_worker_changes_no_table(db, clean, monkeypatch):
         raise AssertionError("a worker altered a table")
 
     monkeypatch.setattr(hiv.OptionsChainHistoryIV, "ensure_companions", refuse)
-    assert hiv._compute_and_write(db.dsn, _HistoryIV.table, ("optionsdx", DAY, hiv.SCOPE["optionsdx"])) == 0
+    assert hiv._compute_and_write(db.dsn, _HistoryIV.table, [("optionsdx", DAY, hiv.SCOPE["optionsdx"])]) == 0
     assert _loads(db) == {}
 
 

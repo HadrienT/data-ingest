@@ -60,7 +60,6 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
-from psycopg import sql
 
 from ..core.source import Window
 from ._chain_history import ChainHistoryLoader, Unit, finish, nyse_sessions, parse_thetadata, ticker_of
@@ -112,14 +111,8 @@ class OptionsChainThetaData(ChainHistoryLoader):
     # ------------------------------------------------------------ sessions
 
     def last_stored(self, db) -> Optional[date]:
-        with db.connect() as conn:
-            if conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is None:
-                return None
-            return conn.execute(
-                sql.SQL("SELECT max(date) FROM {}.{} WHERE source = %s").format(
-                    sql.Identifier(self.table.schema), sql.Identifier(self.table.name)),
-                (self.history_source,),
-            ).fetchone()[0]
+        found = self.stored_bounds(db)
+        return found[1] if found else None
 
     def sessions(self, db, window: Window, today: Optional[date] = None) -> List[date]:
         """The sessions to ask for: after the last stored (or from the

@@ -42,6 +42,10 @@ Postgres) and when. It is written in the same transaction as the rows, so a
 load stopped half way resumes where it stopped: a loader skips every unit
 (a file, or a month of one) whose origin is already registered, and a
 changed file, or a new `LOADER_VERSION`, is read again.
+
+**Files.** `OPTION_STORE` says whether the rows go to this table, to Parquet
+files, or to both (`options/option_store.py`). The registry stays in Postgres
+and is what says how far each source goes and how many rows it has.
 """
 
 from __future__ import annotations
@@ -56,11 +60,13 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence
 import pandas as pd
 import pandas_market_calendars as market_calendars
 import psycopg
+import pyarrow as pa
+import pyarrow.compute as pc
 from psycopg import sql
 
 from ..core.source import Source, Window
 from ..core.spec import Column, Dataset, TableSpec, WriteMode
-from ..options import strikes
+from ..options import option_store, strikes
 
 logger = logging.getLogger("data_ingest.chain_history")
 
@@ -184,6 +190,8 @@ class ChainHistoryLoader(Source):
     schedule = None
     lookback_days = 5
 
+    load_registry = LOADS_TABLE
+
     #: The value of the `source` column.
     history_source: str
     #: Bumped when a change of the loader changes the stored rows: every
@@ -232,6 +240,17 @@ class ChainHistoryLoader(Source):
             ).fetchall()
         return {r[0] for r in rows}
 
+    def stored_bounds(self, db) -> Optional[tuple]:
+        """The first and last session of `history_source` in the load registry."""
+        with db.connect() as conn:
+            if conn.execute("SELECT to_regclass(%s)", (f"{self.table.schema}.{LOADS_TABLE}",)).fetchone()[0] is None:
+                return None
+            return conn.execute(
+                sql.SQL("SELECT min(date), max(date) FROM {} WHERE source = %s").format(
+                    _qualified(self.table.schema, LOADS_TABLE)),
+                (self.history_source,),
+            ).fetchone()
+
     def stored_rows(self, db) -> Optional[int]:
         """The rows of `history_source`, summed from the load registry
         (written with the rows, so it does not drift from them)."""
@@ -266,6 +285,57 @@ class ChainHistoryLoader(Source):
         self._origin = None
         logger.info("%s: %d unit(s) read (%d empty), %d already loaded and skipped", self.name, read, empty, skipped)
 
+    def run(self, db, window: Window) -> Optional[int]:
+        """The runner writes the tables. With files to write too, or alone,
+        each unit is written here: its files' locks are held until its
+        transaction is committed (`options/option_store.py`)."""
+        store = option_store.store()
+        if not store.writes_files:
+            return None
+        written = 0
+        ready = False
+        for frame in self.frames(db, window):
+            if frame.empty:
+                continue
+            if not ready:
+                if store.writes_tables:
+                    db.ensure_table(self.table, self.write_mode, companions=self.ensure_companions)
+                else:
+                    with db.connect() as conn:
+                        conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(self.table.schema)))
+                        self.ensure_companions(conn)
+                ready = True
+            sessions = [(t, d) for d, t in frame[["date", "ticker"]].drop_duplicates().itertuples(index=False)]
+            with option_store.locked(option_store.root(),
+                                     option_store.parts_of(self.table.name, self.history_source, sessions)):
+                if store.writes_tables:
+                    written += db.write(self.table, frame, self.write_mode, after_write=self._after_write_both)
+                else:
+                    with db.connect() as conn, conn.cursor() as cur:
+                        self._write_files(cur, frame, record_counts)
+                    written += len(frame)
+        return written
+
+    def _after_write_both(self, cur: psycopg.Cursor, frame: pd.DataFrame) -> None:
+        self._write_files(cur, frame, record_loads)
+
+    def _write_files(self, cur: psycopg.Cursor, frame: pd.DataFrame, record) -> None:
+        """Registers the frame's sessions, then writes them in their files,
+        the last thing before the commit."""
+        rows = option_store.to_arrow(self.table, frame)
+        counts = frame.groupby(["date", "ticker"], sort=True).size()
+        days, tickers = ([k[i] for k in counts.index] for i in (0, 1))
+        registered = {(ticker, day): (count, loaded) for day, ticker, count, loaded in record(
+            cur, self.table, self.history_source, days, tickers, self._origin or "",
+            *(([int(n) for n in counts],) if record is record_counts else ()))}
+        changes = {}
+        for (day, ticker), count in counts.items():
+            stored, loaded = registered[ticker, day]
+            if stored != count:
+                raise option_store.Mismatch(f"{self.name} {day} {ticker}: {count} rows, {stored} in the table")
+            changes[ticker, day] = (rows.filter((pc.field("date") == pa.scalar(day)) & (pc.field("ticker") == ticker)), loaded)
+        option_store.replace_sessions(self.table.name, self.history_source, changes)
+
     def after_write(self, cur: psycopg.Cursor, frame: pd.DataFrame) -> None:
         pairs = frame[["date", "ticker"]].drop_duplicates()
         record_loads(cur, self.table, self.history_source, list(pairs["date"]), list(pairs["ticker"]), self._origin or "")
@@ -275,10 +345,14 @@ def _qualified(schema: str, name: str) -> sql.Composed:
     return sql.SQL("{}.{}").format(sql.Identifier(schema), sql.Identifier(name))
 
 
+_RETURNING = "RETURNING date, ticker, row_count, (extract(epoch FROM loaded_at) * 1000000)::bigint"
+
+
 def record_loads(cur: psycopg.Cursor, table: TableSpec, source: str, dates: list, tickers: list,
-                 origin: str) -> None:
+                 origin: str) -> List[tuple]:
     """Upserts the registry rows of (date, ticker) pairs of `source`, from
-    the rows `table` holds now."""
+    the rows `table` holds now. Returns (date, ticker, row_count, loaded_at in
+    microseconds) of each."""
     cur.execute(
         sql.SQL(
             "INSERT INTO {loads} (source, date, ticker, origin, row_count, loaded_at) "
@@ -287,10 +361,27 @@ def record_loads(cur: psycopg.Cursor, table: TableSpec, source: str, dates: list
             "ON c.date = t.date AND c.ticker = t.ticker "
             "WHERE c.source = %(source)s GROUP BY c.source, c.date, c.ticker "
             "ON CONFLICT (source, date, ticker) DO UPDATE SET origin = EXCLUDED.origin, "
-            "row_count = EXCLUDED.row_count, loaded_at = EXCLUDED.loaded_at"
+            "row_count = EXCLUDED.row_count, loaded_at = EXCLUDED.loaded_at " + _RETURNING
         ).format(loads=_qualified(table.schema, LOADS_TABLE), chain=_qualified(table.schema, table.name)),
         {"origin": origin, "dates": dates, "tickers": tickers, "source": source},
     )
+    return cur.fetchall()
+
+
+def record_counts(cur: psycopg.Cursor, table: TableSpec, source: str, dates: list, tickers: list,
+                  origin: str, counts: List[int]) -> List[tuple]:
+    """`record_loads` for rows that go to the files alone, counted by the caller."""
+    cur.execute(
+        sql.SQL(
+            "INSERT INTO {loads} (source, date, ticker, origin, row_count, loaded_at) "
+            "SELECT %(source)s, t.date, t.ticker, %(origin)s, t.rows, now() "
+            "FROM unnest(%(dates)s::date[], %(tickers)s::text[], %(counts)s::int[]) AS t(date, ticker, rows) "
+            "ON CONFLICT (source, date, ticker) DO UPDATE SET origin = EXCLUDED.origin, "
+            "row_count = EXCLUDED.row_count, loaded_at = EXCLUDED.loaded_at " + _RETURNING
+        ).format(loads=_qualified(table.schema, LOADS_TABLE)),
+        {"origin": origin, "dates": dates, "tickers": tickers, "source": source, "counts": counts},
+    )
+    return cur.fetchall()
 
 
 # --------------------------------------------------------------- ThetaData

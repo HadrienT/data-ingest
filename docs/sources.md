@@ -1217,6 +1217,10 @@ one method across sources.
   loader skips what is registered, so a stopped load resumes, and a changed
   file is read again. To force a reload, delete the loader's registry rows:
   `DELETE FROM options.chain_history_loads WHERE source = 'optionsdx'`.
+  With files (below), readers refuse the sessions so deleted until the reload.
+- **Files.** With `OPTION_STORE` other than `postgres`, the rows of this table and
+  of `chain_history_iv` also go to Parquet files, or only there, and the
+  registries stay here: [`option-parquet.md`](option-parquet.md).
 - **Acceptance checks** (#50, #51): `scripts/check_chain_history.py` counts,
   per source and ticker, the sessions missing, the crossed quotes, the strikes
   off the listed grid, the monthly expiries quoted under both SPX and SPXW, and the days whose
@@ -1285,7 +1289,8 @@ days of the window not yet computed, reloaded since, or of another method
 version, so a stopped backfill resumes; `--full` recomputes everything and
 `--dry-run` lists the days without computing them. When only the European
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
-its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
+its rows (in Postgres; with `OPTION_STORE=files` it rewrites the months' files, and there is
+nothing to `VACUUM`): run it a year at a time with a `VACUUM options.chain_history_iv`
 after each, and the table reuses the space instead of growing by its size (the commands of the
 recompute, version 10 included: [`short-end-curve.md`](short-end-curve.md)). Before
 the computation was compiled (28 December 2026, `options/_kernels.py`), an ^SPX

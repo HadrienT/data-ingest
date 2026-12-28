@@ -31,18 +31,20 @@ import pickle
 import random
 import resource
 import sys
+import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import psycopg
 
 from data_ingest.config import dsn
 from data_ingest.core.database import Database
-from data_ingest.options import american, black, parity
+from data_ingest.options import american, black, option_store, parity
 from data_ingest.sources import options_chain_history_iv as hiv
 from data_ingest.sources import options_chain_iv as iv
 
@@ -56,7 +58,10 @@ class _Temporary(Database):
     def __init__(self):
         super().__init__(dsn())
         self.conn = psycopg.connect(dsn())
-        for name in (hiv.OptionsChainHistoryIV.table.name, hiv.EXPIRIES_TABLE, hiv.DIVIDENDS_TABLE, hiv.LOADS_TABLE):
+        names = [hiv.EXPIRIES_TABLE, hiv.DIVIDENDS_TABLE, hiv.LOADS_TABLE]
+        if option_store.store().writes_tables:
+            names.append(hiv.OptionsChainHistoryIV.table.name)
+        for name in names:
             self.conn.execute(f"CREATE TEMP TABLE {name} (LIKE {_SCHEMA}.{name} INCLUDING ALL)")
         self.conn.commit()
 
@@ -119,7 +124,12 @@ def _day(item):
     writer = hiv.OptionsChainHistoryIV()
     writer.table = replace(writer.table, schema="pg_temp")
     if hasattr(writer, "write_day"):
-        writer.write_day(_db.conn, source, quotes, pending, loaded, curve_input)
+        changes = {} if option_store.store().writes_files else None
+        writer.write_day(_db.conn, source, quotes, pending, loaded, curve_input, changes)
+        if changes:
+            # A file of one day, where the real write has a month's days in each.
+            with tempfile.TemporaryDirectory() as folder:
+                option_store.replace_sessions(writer.table.name, source, changes, Path(folder))
         _db.conn.commit()
     elif not quotes.empty:  # until PR 152
         writer._pending = (source, pending, loaded, curve_input)

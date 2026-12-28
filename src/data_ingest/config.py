@@ -49,8 +49,8 @@ DERIBIT_BOARDS_MAX_GB = float(os.getenv("DERIBIT_BOARDS_MAX_GB") or 5)
 DERIBIT_TRADES_MAX_GB = float(os.getenv("DERIBIT_TRADES_MAX_GB") or 2)
 
 
-#: Where the Parquet copy of the option history goes (docs/option-parquet.md),
-#: and the free disk under which a run of it stops, in gigabytes: the database
+#: Where the Parquet files of the option history go (docs/option-parquet.md),
+#: and the free disk under which none is written, in gigabytes: the database
 #: is on the same disk.
 PARQUET_DIR = Path(os.getenv("PARQUET_DIR") or "data/parquet")
 PARQUET_MIN_FREE_GB = float(os.getenv("PARQUET_MIN_FREE_GB") or 5)

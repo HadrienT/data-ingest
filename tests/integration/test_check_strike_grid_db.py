@@ -62,7 +62,9 @@ def test_the_sql_rule_is_the_python_one(db):
     assert expected.any() and not expected.all()
 
 
-def test_the_scan_finds_the_session_and_its_file(db, tmp_path):
+def test_the_scan_finds_the_session_and_its_file(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPTION_STORE", "both")
+    monkeypatch.setenv("PARQUET_DIR", str(tmp_path / "files"))
     raw = tmp_path / "raw"
     for day, spxw in (("2024-07-08", [5500, 5505]), ("2024-07-09", [5500, 180.80, 1265091.25])):
         write_theta(raw / "SPX" / f"{day}.csv.gz", [theta_line("SPX", "2024-07-19", 5500, "PUT", day=day)])
@@ -75,6 +77,10 @@ def test_the_scan_finds_the_session_and_its_file(db, tmp_path):
         found = check.scan(conn, f"{SCHEMA}.chain_history", has=(True, False))
         assert len(check.scan(conn, f"{SCHEMA}.chain_history", ["SPY"], date(2024, 7, 9), date(2024, 7, 9),
                               has=(True, False))) == 1
+        monkeypatch.setenv("OPTION_STORE", "files")
+        conn.execute(f"DROP TABLE {SCHEMA}.chain_history")
+        in_files = check.scan(conn, f"{SCHEMA}.chain_history", has=(True, False))
+        pd.testing.assert_frame_equal(in_files, found, check_dtype=False)
     bad = found[found["off"] > 0]
     assert [(r.source, r.ticker, r.date, r.rows, r.off, r.low, r.high) for r in bad.itertuples()] == [
         ("thetadata", "^SPX", date(2024, 7, 9), 4, 2, 180.80, 1265091.25)]
