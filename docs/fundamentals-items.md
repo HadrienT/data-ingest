@@ -373,7 +373,10 @@ Gilead) and the cost stands. For the 18 below it is a cost of what is sold, so
 the gross profit computed was too high, and the statement does not prove a
 whole. `PARTIAL_COSTS` stops reading their tag, as `sec-split-costs` refuses
 the same costs when they are split. A filing that tags its own `GrossProfit`
-keeps it and its cost (CVS and NiSource in their older filings).
+keeps it, and its cost too if the two make up its revenue (CVS in its older
+filings). They do not in Coventry's 10-Qs of November 2012 and May 2013, nor in
+NiSource's 10-Ks for 2017 to 2019, where the `GrossProfit` tag is on the total
+revenue: that gross profit is wrong and stays.
 
 | Left out of the tagged cost | Companies |
 |---|---|
@@ -429,19 +432,19 @@ the operating income of every fiscal year, except Cadence's 2008, where some
 50 million of 2,612 is left without a tag.
 
 **Past members** (2026-12-28). The same search on the 323 companies that left the
-index: 226 have a cost and a revenue, and 35 have, in at least one of their
-2,416 10-Ks without a gross profit, more than a fifth of the cost left
-unexplained. They were read in the company facts, not in the 10-Ks. Twenty are
+index and have annual figures: 226 have a cost and a revenue. 2,416 fiscal years
+could be judged (a 10-K repeats two or three) that tag no gross profit; 35
+companies have more than a fifth of the cost left unexplained in at least one. They were read in the company facts, not in the 10-Ks. Twenty are
 overheads or one-off charges under another name, and the cost stands (Celgene,
 Cerner, Nielsen, Tripadvisor...). The other 15 had one cost among several of
 what they sell:
 
 | Company | Tagged alone, or first | Now |
 |---|---|---|
-| DISH | satellites and transmission (1,456 million for 2016, instead of 10,504); from the 10-K for 2020, all but the equipment | the lines added up; no row in the filings of 2018 and 2019, which do not tag the subscribers' costs |
+| DISH | satellites and transmission (1,456 million for 2016, instead of 10,504); from November 2020, all but the equipment | the lines added up; no row in the filings from 2018 to August 2020, which do not tag the subscribers' costs |
 | International Game Technology (old) | products (382 million for fiscal 2014, instead of 844) | the lines added up |
 | Sprint | services, from the 10-K of fiscal 2017 (7,861 million for fiscal 2016, instead of 14,938) | the two lines added up, else no row |
-| Frontier | network access, until March 2021 (975 million for 2020; its 10-K for 2022 gives 2,701) | no row until then |
+| Frontier | network access, until March 2021 (975 million for 2020; its 10-K for 2022 gives 2,701) | no row until then, 2020 in the 10-K for 2022 included |
 | Coventry, WellCare | all but the medical claims | `PARTIAL_COSTS` |
 | AGL Resources, El Paso, Integrys | all but operation and maintenance | `PARTIAL_COSTS` |
 | Murphy Oil, Noble, Range | all but the operating costs of the wells | `PARTIAL_COSTS` |
@@ -449,7 +452,7 @@ what they sell:
 | Wyndham Destinations | all but the operating expenses | `PARTIAL_COSTS` |
 | Leucadia (Jefferies) | from 2013, all but the compensation of the investment bank | `PARTIAL_COSTS`; debatable, like Airbnb and Uber |
 
-Of these 15, 859 costs disappear with their gross profits, over 10-Ks and
+Of these 15, 865 costs disappear, all but six with their gross profits, over 10-Ks and
 10-Qs; 225 costs and 210 gross profits of DISH and IGT change; no other item
 moves. Alliance Data stays as it is, though its provision for loan losses could
 count as a cost.

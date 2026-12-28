@@ -363,6 +363,7 @@ def test_a_split_cost_replaces_a_total_proved_to_be_a_part():
 
 
 CNP, YUM = 1130310, 1041061  # of PARTIAL_COSTS: every year, and from 2018
+COVENTRY = 1054833
 
 
 def of_company(cik, *facts):
@@ -382,6 +383,23 @@ def test_the_gross_profit_a_company_tags_itself_keeps_its_cost():
     assert one(out, "gross_profit")["concept"] == "GrossProfit"
 
 
+@pytest.mark.parametrize("cost, kept", [(600, True), (591, True), (589, False), (50, False)])
+def test_a_cost_that_does_not_make_up_the_revenue_with_the_gross_profit_is_not_kept(cost, kept):
+    # Coventry's 10-Q of November 2012 tags a gross profit, after the medical claims its cost leaves out.
+    out = compute_items(of_company(COVENTRY, fact("Revenues", 1000, days=364), fact("CostOfGoodsSold", cost, days=364),
+                                   fact("GrossProfit", 400, days=364)))
+    assert ("cost_of_goods_sold" in set(out["item"])) == kept
+    assert one(out, "gross_profit")["value"] == 400
+
+
+@pytest.mark.parametrize("cik", [
+    COVENTRY, 1279363, 1066107, 1004155, 916863, 72207, 717423, 315852, 1361658, 1301063,
+])
+def test_the_past_members_with_a_partial_cost_in_every_year(cik):
+    for year in (2009, 2024):
+        assert year_of(cik, year, Revenues=100, CostOfGoodsSold=60) == {}
+
+
 def test_a_partial_cost_can_start_at_a_date():
     before, after = date(2017, 12, 31), date(2018, 12, 31)
     out = compute_items(of_company(YUM, *(fact(c, v, end=e, days=364) for e in (before, after)
@@ -392,7 +410,7 @@ def test_a_partial_cost_can_start_at_a_date():
 def test_the_cost_of_leucadia_is_partial_from_its_purchase_of_jefferies():
     tags = dict(Revenues=100, CostOfGoodsSold=60)
     assert year_of(96223, 2012, **tags)["cost_of_goods_sold"][0] == 60
-    assert year_of(96223, 2013, **tags) == {}
+    assert year_of(96223, date(2013, 3, 31), **tags) == {}
 
 
 def test_a_proved_split_cost_stands_for_a_company_with_partial_costs():
@@ -463,6 +481,7 @@ def test_one_line_of_a_cost_is_not_read_alone():
     assert year_of(DISH, 2018, Revenues=13621, CostOfGoodsAndServicesSold=769, OtherCostOfOperatingRevenue=146) == {}
     assert year_of(SPRINT, 2016, Revenues=33347, CostOfServices=7861) == {}
     assert year_of(SPRINT, 2016, Revenues=33347, CostOfRevenue=7861) == {}
+    assert year_of(SPRINT, 2017, Revenues=32406, CostOfServices=6801) == {}  # its last period
     assert year_of(SPRINT, 2018, Revenues=33600, CostOfRevenue=6664) == {}
     assert year_of(FRONTIER, 2017, Revenues=9128, CostOfServices=1597) == {}
 

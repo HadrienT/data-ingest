@@ -82,7 +82,8 @@ Income statement and cash flows (durations):
   proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
   Where the statement shows other costs of what is sold and the whole cannot
   be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 30
-  companies, #148, #156), unless the filing tags its own `GrossProfit`. Eight
+  companies, #148, #156), unless the filing tags its own `GrossProfit`
+  and the two make up its revenue. Eight
   companies tagged the lines of their cost apart, most in their older filings
   only: their lines are added up, or there is no row (`COMPANY_COSTS`, #156).
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
@@ -236,8 +237,9 @@ SPLIT_COLUMNS = ["cik", "accession", "period_end", "duration_days", "value", "fo
 
 #: Companies whose tagged cost is one cost among several of what they sell, and
 #: the first period end concerned (None: all). Not read, unless the filing tags
-#: its own GrossProfit. The line left out is named; it was found in the company
-#: facts or the 10-Ks of every year concerned (docs/fundamentals-items.md, #148).
+#: its own GrossProfit and the two make up its revenue. The line left out is
+#: named; it was found in the company facts or the 10-Ks of every year concerned
+#: (docs/fundamentals-items.md, #148).
 PARTIAL_COSTS: Dict[int, Optional[date]] = {
     4904: None,  # American Electric Power: operations and maintenance
     1130310: None,  # CenterPoint: operations and maintenance, gas purchased
@@ -309,8 +311,8 @@ COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
         Rule(("CostOfServices", "DirectCostsOfLeasedAndRentedPropertyOrEquipment")),
     )),
     # DISH: subscribers, satellites and transmission, equipment and other. From
-    # the 10-K of 2020 the first two are one tag; the filings of 2018 and 2019 do
-    # not tag the subscribers' (eight times the satellites'), so no row.
+    # November 2020 the first two are one tag; the filings of 2018 to August 2020
+    # do not tag the subscribers' (eight times the satellites'), so no row.
     1001082: (None, (
         Rule(("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
               "OtherCostOfOperatingRevenue")),
@@ -329,6 +331,7 @@ COMPANY_COSTS: Dict[int, Tuple[Optional[date], Sequence[Rule]]] = {
         Rule(("CostOfGoodsSold", "CostOfServices")),
     )),
     # Frontier: the network access costs only, until its reorganisation of April 2021.
+    # The 10-K for 2022 has the whole for 2020 again: given up, a rule knows the period only.
     20520: (date(2021, 3, 31), ()),
 }
 
@@ -524,14 +527,24 @@ def _shares_outstanding(facts: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+#: Share of the revenue by which cost and gross profit may miss it.
+WHOLE_COST_TOLERANCE = 0.01
+
+
 def _partial_cost(wide: pd.DataFrame) -> np.ndarray:
-    """The rows whose tagged cost is not read (`PARTIAL_COSTS`)."""
+    """The rows whose tagged cost is not read (`PARTIAL_COSTS`): those where it
+    does not make up the revenue with the gross profit the filing tags."""
     ends = pd.to_datetime(wide.index.get_level_values("period_end"))
     partial = np.zeros(len(wide), dtype=bool)
     for cik, since in PARTIAL_COSTS.items():
         of = wide.index.get_level_values("cik") == cik
         partial |= of if since is None else of & (ends >= pd.Timestamp(since))
-    return partial & wide["GrossProfit"].isna().to_numpy() if "GrossProfit" in wide.columns else partial
+    if "GrossProfit" not in wide.columns or not partial.any():
+        return partial
+    revenue, _ = _coalesce(wide, DURATION_ITEMS["revenue"])
+    cost, _ = _coalesce(wide, [rule for rule in DURATION_ITEMS["cost_of_goods_sold"] if rule.plus != (SPLIT_COST,)])
+    whole = (cost + wide["GrossProfit"] - revenue).abs() <= WHOLE_COST_TOLERANCE * revenue.abs()
+    return partial & ~whole.to_numpy()
 
 
 def _company_costs(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> Tuple[pd.Series, pd.Series]:
