@@ -70,8 +70,7 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
-from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -80,6 +79,8 @@ import pandas as pd
 import psycopg
 from psycopg import sql
 
+from ..config import LOG_FORMAT
+from ..core.database import Database
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
 from . import options_chain_iv as iv
@@ -134,6 +135,10 @@ LOAD_COLUMNS = (
     Column("dividend_count", "INTEGER"),
 )
 LOAD_KEY = ("source", "ticker", "date")
+
+
+#: What one worker computes: a source, a session and its tickers.
+_Item = Tuple[str, date, Tuple[str, ...]]
 
 
 class OptionsChainHistoryIV(Source):
@@ -286,9 +291,14 @@ class OptionsChainHistoryIV(Source):
     def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
         with db.connect() as conn:
             days = self.days_to_compute(conn, window)
-        workers = workers_from_environment()
-        logger.info("%s: %d (source, day) to compute, %d process(es)", self.name, len(days), workers)
-        for source, day, _, (quotes, pending, loaded, curve_input) in computed(db.dsn, self.table.schema, days, workers):
+        logger.info("%s: %d (source, day) to compute, one process", self.name, len(days))
+        yield from self._computed(db, days)
+
+    def _computed(self, db, days: Sequence[_Item]) -> Iterator[pd.DataFrame]:
+        for source, day, tickers in days:
+            with db.connect() as conn:
+                inputs, loaded, curve_input = load_inputs(conn, source, day, self.table.schema, tickers)
+            quotes, pending = iv.compute(inputs)
             self._pending = (source, pending, loaded, curve_input)
             accepted = int((pending.expiries["status"] == "accepted").sum()) if not pending.expiries.empty else 0
             logger.info(
@@ -308,11 +318,51 @@ class OptionsChainHistoryIV(Source):
             yield quotes.assign(source=source)
         self._pending = None
 
+    def run(self, db, window: Window) -> Optional[int]:
+        """With `CHAIN_HISTORY_IV_WORKERS` above one, the days are computed
+        and written by that many processes, a day by one of them and in one
+        transaction, as in a run of one process. They finish in any order: a
+        stopped run resumes from the load registry, not from a date."""
+        workers = workers_from_environment()
+        if workers == 1:
+            return None
+        with db.connect() as conn:
+            days = self.days_to_compute(conn, window)
+        logger.info("%s: %d (source, day) to compute, %d processes", self.name, len(days), workers)
+        if not days:
+            return 0
+        # Before the workers, which would all create the tables at once.
+        db.ensure_table(self.table, self.write_mode, companions=self.ensure_companions)
+        written = 0
+        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), _log_as, (logger.getEffectiveLevel(),)) as pool:
+            try:
+                futures = [pool.submit(_compute_and_write, db.dsn, self.table, item) for item in days]
+                for done, future in enumerate(as_completed(futures), start=1):
+                    written += future.result()
+                    if done % 100 == 0 or done == len(days):
+                        logger.info("%s: %d of %d done, %d rows", self.name, done, len(days), written)
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+        return written
 
-#: Environment variable: how many processes compute days at once. One by
-#: default; a backfill sets more (an ETF day takes 15 to 55 s on one core,
-#: most of it in the Leisen-Reimer tree). The days are written in order, one
-#: at a time, by the calling process.
+
+def _log_as(level: int) -> None:
+    """A spawned process starts with no logging set up."""
+    logging.basicConfig(level=level, format=LOG_FORMAT)
+
+
+def _compute_and_write(dsn: str, table: TableSpec, item: _Item) -> int:
+    """One (source, day), from the database to its stored rows: what a worker
+    runs. Returns the rows written."""
+    db, source = Database(dsn), OptionsChainHistoryIV()
+    source.table = table
+    return sum(db.write(table, frame, source.write_mode, after_write=source.after_write)
+               for frame in source._computed(db, [item]))
+
+
+#: Environment variable: how many processes compute and write days at once.
+#: One by default; a backfill sets more.
 WORKERS_VARIABLE = "CHAIN_HISTORY_IV_WORKERS"
 
 
@@ -329,38 +379,6 @@ def workers_from_environment() -> int:
 
 def _european(source: str) -> Tuple[str, ...]:
     return tuple(t for t in SCOPE[source] if t in iv.EUROPEAN_UNDERLYING)
-
-
-def compute_one(dsn: str, schema: str, source: str, day: date, tickers: Tuple[str, ...]):
-    """The `tickers` of one (source, day) from the database to their rows: what
-    a worker runs."""
-    with psycopg.connect(dsn) as conn:
-        inputs, loaded, curve_input = load_inputs(conn, source, day, schema, tickers)
-    quotes, pending = iv.compute(inputs)
-    return quotes, pending, loaded, curve_input
-
-
-def computed(dsn: str, schema: str, days: List[Tuple[str, date, Tuple[str, ...]]], workers: int):
-    """(source, day, tickers, result) of each of `days`, in their order. With more than
-    one worker, at most twice as many days are in flight as there are
-    workers, so memory stays bounded however long the backfill."""
-    if workers == 1:
-        for item in days:
-            yield (*item, compute_one(dsn, schema, *item))
-        return
-    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        pending: deque = deque()
-        queue = iter(days)
-        for item in queue:
-            pending.append((item, pool.submit(compute_one, dsn, schema, *item)))
-            if len(pending) >= 2 * workers:
-                break
-        while pending:
-            item, future = pending.popleft()
-            nxt = next(queue, None)
-            if nxt is not None:
-                pending.append((nxt, pool.submit(compute_one, dsn, schema, *nxt)))
-            yield (*item, future.result())
 
 
 def load_inputs(conn: psycopg.Connection, source: str, day: date,

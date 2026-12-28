@@ -1259,8 +1259,8 @@ version, so a stopped backfill resumes; `--full` recomputes everything and
 method changed, ^SPX alone is recomputed. A recomputation deletes and inserts
 its rows: run it a year at a time with a `VACUUM options.chain_history_iv`
 after each, and the table reuses the space instead of growing by its size (the commands of the
-recompute, version 10 included: [`short-end-curve.md`](short-end-curve.md)). On
-the development server an ^SPX day takes 0.5 to 2.5 s and an ETF day 7 to
-55 s, most of it in the Leisen-Reimer tree: `CHAIN_HISTORY_IV_WORKERS=n`
-computes n days at once in worker processes (one by default), with the same
-numbers.
+recompute, version 10 included: [`short-end-curve.md`](short-end-curve.md)). Before
+the Leisen-Reimer tree was compiled (28 December 2026, `options/american.py`), an ^SPX
+day took 0.5 to 2.5 s on the development server and an ETF day 7 to 55 s, most of it
+in the tree. `CHAIN_HISTORY_IV_WORKERS=n` computes and writes n days at once in worker
+processes (one by default), with the same numbers.

@@ -12,6 +12,7 @@ PGUSER = os.getenv("PGUSER", "dataingest")
 PGPASSWORD = os.getenv("PGPASSWORD", "")
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 
 #: Files shipped with a source (ticker lists and the like).
 DATA_DIR = Path(__file__).parent / "sources" / "data"

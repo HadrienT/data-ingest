@@ -12,6 +12,26 @@ from data_ingest.options import american, black, parity, rates
 # ------------------------------------------------------------------ Black
 
 
+def test_the_compiled_inversion_is_the_package_s():
+    """Bit for bit, from the deep wings to the money, for calls and puts in
+    and out of the money."""
+    from py_lets_be_rational import implied_volatility_from_a_transformed_rational_guess as package
+
+    rng = np.random.default_rng(0)
+    n, forward = 5000, 100.0
+    strike = forward * np.exp(rng.uniform(-3.0, 3.0, n))
+    ttm, vol, is_call = 10 ** rng.uniform(-3.0, 0.7, n), 10 ** rng.uniform(-1.5, 0.5, n), rng.random(n) < 0.5
+    price = black.price(forward, strike, ttm, vol, 1.0, is_call)
+    intrinsic = np.where(is_call, np.maximum(forward - strike, 0.0), np.maximum(strike - forward, 0.0))
+    inside = (price > intrinsic) & (price < np.where(is_call, forward, strike))
+    ours = black.implied_vol(price, forward, strike, ttm, 1.0, is_call)
+    assert inside.sum() > 2000
+    for i in np.flatnonzero(inside):
+        theirs = package(price[i], forward, strike[i], ttm[i], 1 if is_call[i] else -1)
+        assert ours[i] == theirs or (np.isnan(ours[i]) and not 0.0 < theirs < 100.0)
+    assert np.isnan(ours[~inside]).all()
+
+
 def test_round_trip_to_1e_12_over_the_whole_grid():
     """Black price -> our IV -> price, over |k| <= 3 and T from one day to
     five years, wherever the price carries any time value to invert."""
@@ -194,6 +214,55 @@ def test_an_american_call_without_dividends_is_european():
     carry = american.Carry(spot=100.0, rate=0.05)
     am, eu = american.tree_prices(carry, 1.0, [80.0, 100.0, 120.0], [0.3] * 3, [True] * 3)
     assert np.allclose(am, eu, atol=1e-12)
+
+
+def _tree_step_by_step(carry, ttm, strike, vol, is_call, steps=american.STEPS):
+    """The tree as its formulas read, every node's spot computed afresh and
+    one time step at a time over all the quotes: what `tree_prices` was before
+    it was compiled."""
+    strike, vol, is_call = np.asarray(strike)[:, None], np.asarray(vol)[:, None], np.asarray(is_call)[:, None]
+    dt, r, q = ttm / steps, carry.rate, carry.dividend_yield
+    escrowed = carry.spot - carry.dividends_pv(ttm)
+    sd = vol * np.sqrt(ttm)
+    d1 = (np.log(escrowed / strike) + (r - q + 0.5 * vol * vol) * ttm) / sd
+    p, p_star = american._peizer_pratt(d1 - sd, steps), american._peizer_pratt(d1, steps)
+    growth, discount = np.exp((r - q) * dt), np.exp(-r * dt)
+    up = growth * p_star / p
+    down = (growth - p * up) / (1.0 - p)
+
+    def spot(i):
+        j = np.arange(i + 1)[None, :]
+        return escrowed * np.exp(i * np.log(down) + j * (np.log(up) - np.log(down)))
+
+    def payoff(s):
+        return np.where(is_call, np.maximum(s - strike, 0.0), np.maximum(strike - s, 0.0))
+
+    am = eu = payoff(spot(steps))
+    for i in range(steps - 1, -1, -1):
+        am = discount * (p * am[:, 1:] + (1.0 - p) * am[:, :-1])
+        eu = discount * (p * eu[:, 1:] + (1.0 - p) * eu[:, :-1])
+        am = np.maximum(am, payoff(spot(i) + carry.dividends_pv(ttm, after=i * dt)))
+    return am[:, 0], eu[:, 0]
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.parametrize("ttm", [1 / 365, 0.02, 0.25, 1.06, 5.0])
+@pytest.mark.parametrize("carry", [
+    american.Carry(spot=700.0, rate=0.045, dividends=((0.0015, 1.9), (0.31, 1.8), (0.56, 1.9), (0.81, 1.9))),
+    american.Carry(spot=700.0, rate=0.045, dividend_yield=0.011),
+    american.Carry(spot=700.0, rate=-0.004),
+])
+def test_the_compiled_tree_gives_the_prices_of_its_formulas(carry, ttm):
+    """Calls and puts from a fifth of the spot to three times it, at vols of
+    2 % to 300 %, the wings where a branch's probability rounds to 0 or 1
+    included: these have no price in either."""
+    strike, vol, is_call = (a.ravel() for a in np.meshgrid(
+        np.linspace(140.0, 2100.0, 29), [0.02, 0.1, 0.2, 0.5, 1.0, 3.0], [True, False]))
+    for ours, reference in zip(american.tree_prices(carry, ttm, strike, vol, is_call),
+                               _tree_step_by_step(carry, ttm, strike, vol, is_call)):
+        assert np.array_equal(np.isnan(ours), np.isnan(reference))
+        assert np.isfinite(ours).any()
+        np.testing.assert_allclose(ours, reference, rtol=1e-10, atol=1e-9)
 
 
 @pytest.mark.parametrize("carry", [
