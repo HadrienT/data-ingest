@@ -7,6 +7,7 @@
     ingest run dtcc-swap-rates --since 2025-06-02 --until 2025-06-13 --dry-run
                                       what a run would change, writing nothing
     ingest status                     what is stored, per source
+    ingest parquet-copy copy          bring the Parquet copy of the option history up to date
     ingest capture                    record Bitstamp order books until stopped
     ingest capture-verify FILE        replay a recorded day against the exchange's snapshots
 """
@@ -24,10 +25,11 @@ from pathlib import Path
 from typing import List, Optional
 
 from .config import (CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, DERIBIT_BOARDS_MAX_GB, DERIBIT_DIR,
-                     DERIBIT_TRADES_MAX_GB, LOG_FORMAT, LOG_LEVEL, dsn)
+                     DERIBIT_TRADES_MAX_GB, LOG_FORMAT, LOG_LEVEL, PARQUET_DIR, PARQUET_MIN_FREE_GB, dsn)
 from .core.database import Database, read_only
 from .core.runner import routine_window, run_order, run_source
 from .core.source import Window
+from .options import parquet_copy
 from .registry import all_sources, get_source
 
 logger = logging.getLogger("data_ingest")
@@ -162,6 +164,11 @@ def cmd_status(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_parquet_copy(args: argparse.Namespace) -> int:
+    parquet_copy.stop_on_signals()
+    return parquet_copy.run(args, dsn())
+
+
 def cmd_capture(args: argparse.Namespace) -> int:
     from .capture.service import run
 
@@ -229,6 +236,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.set_defaults(func=cmd_run)
 
     sub.add_parser("status", help="show what is stored").set_defaults(func=cmd_status)
+
+    parquet = sub.add_parser("parquet-copy", help="the Parquet copy of the option history (docs/option-parquet.md)")
+    parquet_copy.add_arguments(parquet, PARQUET_DIR, PARQUET_MIN_FREE_GB)
+    parquet.set_defaults(func=cmd_parquet_copy)
 
     capture = sub.add_parser("capture", help="record an order book feed until stopped")
     capture.add_argument("--pair", default="btcusd", metavar="PAIR[,PAIR...]",

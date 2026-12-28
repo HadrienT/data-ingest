@@ -34,6 +34,11 @@ back, over the source's lookback. For a source that declares `catch_up_on`
 (the daily price sources), that run starts at the last date stored instead
 when it is older: a two-week outage is fetched whole, not left as a hole.
 
+`parquet_copy` (`airflow/dags/parquet_copy_dag.py`) is the one DAG of this
+repository that is not a source: it brings the Parquet copy of the option
+history up to date after each ThetaData load
+([`option-parquet.md`](option-parquet.md)).
+
 ### Jobs for other projects
 
 Two DAGs schedule work that belongs to other repositories and import nothing from

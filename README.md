@@ -166,6 +166,9 @@ want to run on their schedule. Everything binds to `127.0.0.1`.
 Scheduling, automatic deployment and rollback are in
 [`docs/operations.md`](docs/operations.md).
 
+The option history also has a Parquet copy, for backtests:
+[`docs/option-parquet.md`](docs/option-parquet.md).
+
 ## Tests
 
 ```bash

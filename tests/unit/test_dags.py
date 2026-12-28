@@ -48,10 +48,13 @@ def dags():
     sys.modules.setdefault("airflow", types.ModuleType("airflow"))
     sys.modules["airflow.sdk"] = sdk
     sys.modules.setdefault("pendulum", types.SimpleNamespace(datetime=lambda *a, **k: None))
-    path = Path(__file__).parents[2] / "airflow" / "dags" / "data_ingest_dags.py"
-    spec = importlib.util.spec_from_file_location("data_ingest_dags", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    modules = []
+    for name in ("data_ingest_dags", "parquet_copy_dag"):
+        path = Path(__file__).parents[2] / "airflow" / "dags" / f"{name}.py"
+        spec = importlib.util.spec_from_file_location(name, path)
+        modules.append(importlib.util.module_from_spec(spec))
+        spec.loader.exec_module(modules[-1])
+    module = modules[0]
     yield module, built, Asset
     for name, value in saved.items():
         if value is None:
@@ -122,3 +125,9 @@ def test_time_limit_raises_once_the_limit_has_passed(dags):
             time.sleep(1)
     with module.time_limit(timedelta(seconds=5)):
         pass
+
+
+def test_the_parquet_copy_runs_after_a_load_that_publishes_its_asset(dags):
+    _, built, Asset = dags
+    after = built["parquet_copy"].kwargs["schedule"]
+    assert after == built["ingest_options_chain_thetadata"].task["outlets"] == [Asset("data-ingest/options-chain-thetadata")]

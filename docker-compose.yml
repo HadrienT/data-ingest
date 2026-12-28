@@ -59,6 +59,8 @@ x-airflow-common:
     # Where the reference files are mounted (volumes below). Without it the
     # default, data/reference, resolves from /opt/airflow and finds nothing.
     REFERENCE_DIR: /data/reference
+    PARQUET_DIR: /data/parquet
+    PARQUET_MIN_FREE_GB: ${PARQUET_MIN_FREE_GB:-}
     # The Theta Terminal on this stack's network (theta-terminal below).
     THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
   volumes:
@@ -72,6 +74,8 @@ x-airflow-common:
     - ${DERIBIT_DIR:-./data/deribit}:/data/deribit:ro
     # Files that may not be published, for sp500-sectors (data_ingest.config).
     - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
+    # The Parquet copy of the option history, written by the parquet_copy DAG.
+    - ${PARQUET_DIR:-./data/parquet}:/data/parquet
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
     &airflow-common-depends-on
@@ -131,12 +135,16 @@ services:
       CAPTURE_PAIRS: ${CAPTURE_PAIRS:-btcusd}
       DERIBIT_DIR: /data/deribit
       REFERENCE_DIR: /data/reference
+      PARQUET_DIR: /data/parquet
+      PARQUET_MIN_FREE_GB: ${PARQUET_MIN_FREE_GB:-}
       THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
       - ${DERIBIT_DIR:-./data/deribit}:/data/deribit:ro
       # Files that may not be published, for sp500-sectors (data_ingest.config).
       - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
+      # Run parquet-copy as the files' owner: --user "$(id -u):$(id -g)".
+      - ${PARQUET_DIR:-./data/parquet}:/data/parquet
     # Runs to completion: for manual/ad-hoc runs only. The schedule itself is
     # Airflow's job now (airflow-scheduler below), not this container's.
     restart: "no"
