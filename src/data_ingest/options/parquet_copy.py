@@ -22,6 +22,8 @@ file is left alone, and the command fails. `--prune` accepts the loss.
 
 Where the loads write the files themselves (`option_store`), this is what
 fills them the first time, repairs them, and compares them with the tables.
+`restore` goes the other way, for the tables that `OPTION_STORE=files` left
+behind, and `check` reads the files, or a backup of them, without the tables.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import shutil
 import signal
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
@@ -45,8 +47,9 @@ import pyarrow.csv as pcsv
 import pyarrow.parquet as pq
 from psycopg import sql
 
+from . import option_files
 from .option_files import FORMAT, TABLES, Part, Sessions, path_of
-from .option_store import Mismatch, Store, check_keys, footer, locked, prepare, publish, same, store
+from .option_store import Mismatch, Store, check_keys, footer, locked, prepare, publish, read_file, same, store
 
 logger = logging.getLogger("data_ingest.parquet_copy")
 
@@ -232,8 +235,7 @@ def copy(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, l
                 if part in wanted:
                     continue
                 if prune:
-                    path_of(root, part).unlink()
-                    logger.warning("%s: no longer in Postgres, removed", "/".join(part))
+                    _prune(conn, root, part)
                 else:
                     report.problem(f"{'/'.join(part)}: no longer in Postgres, file kept (--prune removes it)")
             stale: Dict[Tuple[str, str], List[str]] = {}
@@ -253,6 +255,17 @@ def copy(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, l
                 logger.info("%s %s %s: %d/%d files, %.2f GB written, %.0f s", table, source, month, done, files,
                             report.bytes / 1e9, time.monotonic() - start)
     return report
+
+
+def _prune(conn: psycopg.Connection, root: Path, part: Part) -> None:
+    """Removes a file the registry does not know, asked again under its lock: a
+    load may have written it since."""
+    with locked(root, [part]):
+        known = registry(conn, part[0], part[1], part[3]).get(part)
+        conn.rollback()
+        if known is None:
+            path_of(root, part).unlink(missing_ok=True)
+            logger.warning("%s: no longer in Postgres, removed", "/".join(part))
 
 
 def _remove_partials(root: Path) -> None:
@@ -335,7 +348,12 @@ def verify(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES,
                 current += 1
                 conn.rollback()
                 continue
-            stored = pq.read_table(path_of(root, part), partitioning=None)
+            try:
+                stored = read_file(path_of(root, part))
+            except (OSError, pa.ArrowInvalid) as error:
+                report.problem(f"{'/'.join(part)}: damaged ({error})")
+                conn.rollback()
+                continue
             held[source, ticker] = held.get((source, ticker), 0) + stored.num_rows
             for day, (rows, _) in due.items():
                 seen += 1
@@ -370,6 +388,139 @@ def verify(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES,
     return report
 
 
+def check(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, limits: Limits = Limits()) -> Report:
+    """Reads every file whole, each page against its checksum, and compares its
+    sessions with the registry and its rows with both. Needs no table: for a
+    backup, or once the files are alone."""
+    report = Report()
+    for table in tables:
+        wanted = registry(conn, table)
+        conn.rollback()
+        if not wanted:
+            report.problem(f"{table}: its registry is empty")
+        rows = 0
+        for part in sorted(set(wanted) | set(stored_parts(root, table))):
+            limits.check(root)
+            name, sessions = "/".join(part), wanted.get(part, {})
+            if not _settled(conn, root, part, sessions, None):
+                report.problem(f"{name}: not what the registry says")
+                continue
+            try:
+                # The file and its footer together: a load may just have replaced it.
+                with pq.ParquetFile(path_of(root, part), page_checksum_verification=True) as file:
+                    said = option_files.said(file.metadata)["sessions"]
+                    stored = file.read(["source", "ticker", "date", "expiry", "root", "option_type", "strike"])
+                    for column in set(file.schema_arrow.names) - set(stored.column_names):
+                        file.read([column])
+                check_keys(stored, name)
+                counted = {day.isoformat(): n for day, n in
+                           stored.group_by("date").aggregate([([], "count_all")]).select(["date", "count_all"]).to_pandas()
+                           .itertuples(index=False)}
+                if counted != {day: n for day, (n, _) in said.items() if n}:
+                    raise Mismatch(f"{name}: not the rows its footer says")
+                if stored.num_rows and (pc.unique(stored["source"]).to_pylist(), pc.unique(stored["ticker"]).to_pylist()) != (
+                        [part[1]], [part[2]]):
+                    raise Mismatch(f"{name}: rows of another source or ticker")
+            except Mismatch as error:
+                report.problem(str(error))
+                continue
+            except (OSError, pa.ArrowInvalid) as error:
+                report.problem(f"{name}: damaged ({error})")
+                continue
+            report.current += 1
+            report.sessions += len(counted)
+            report.rows += stored.num_rows
+            rows += stored.num_rows
+        logger.info("%s: %d rows read", table, rows)
+    return report
+
+
+def _create_missing(conninfo: str, tables: Sequence[str]) -> None:
+    """The tables that were dropped, empty, as their loads create them."""
+    from ..core.database import Database
+    from ..registry import get_source
+
+    db = Database(conninfo)
+    for table, name in (("chain_history", "chain-history-thetadata"), ("chain_history_iv", "options-chain-history-iv")):
+        source = get_source(name)
+        spec = replace(source.table, schema=SCHEMA)
+        if table in tables and not db.table_exists(spec):
+            db.ensure_table(spec, source.write_mode)
+
+
+def restore(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, limits: Limits = Limits(),
+            loaded_since: Optional[date] = None) -> Report:
+    """Gives the tables the rows of the files: what `OPTION_STORE=files` kept
+    from them. Every session that differs is replaced, one file a transaction,
+    and compared again before the commit. With `loaded_since`, only the sessions
+    loaded or computed from that day (UTC). `conn` must be able to write."""
+    after = 0 if loaded_since is None else (loaded_since - date(1970, 1, 1)).days * 86_400_000_000
+    report = Report()
+    for table in tables:
+        schema = schema_of(conn, table)
+        wanted = registry(conn, table)
+        conn.rollback()
+        for part in sorted(wanted):
+            if not any(loaded >= after for _, loaded in wanted[part].values()):
+                continue
+            limits.check(root)
+            try:
+                with locked(root, [part]):
+                    _restore_part(conn, root, part, schema, after, report)
+            except (Mismatch, OSError, pa.ArrowInvalid) as error:
+                report.problem(f"{'/'.join(part)}: {error}")
+            finally:
+                conn.rollback()
+        logger.info("%s: %d sessions restored so far", table, report.sessions)
+    return report
+
+
+def _restore_part(conn, root: Path, part: Part, schema: pa.Schema, after: int, report: Report) -> None:
+    table, source, ticker, month = part
+    sessions = registry(conn, table, source, month).get(part, {})
+    if not is_current(root, part, sessions, schema.names)[0]:
+        raise Mismatch("not what the registry says, nothing is restored from it")
+    stored = read_file(path_of(root, part)).select(schema.names)
+    target = sql.SQL("{}.{}").format(sql.Identifier(SCHEMA), sql.Identifier(table))
+    sessions_restored = rows_restored = 0
+    for day, (rows, loaded) in sessions.items():
+        if loaded < after:
+            continue
+        on = date.fromisoformat(day)
+        of_day = stored.filter(pc.equal(stored["date"], pa.scalar(on)))
+        check_session(of_day, part, day, rows)
+        if same(fetch(conn, table, schema, source, ticker, on, on), of_day):
+            continue
+        conn.execute(sql.SQL("DELETE FROM {} WHERE source = %s AND ticker = %s AND date = %s").format(target),
+                     (source, ticker, on))
+        if rows:
+            text = pa.BufferOutputStream()
+            pcsv.write_csv(of_day, text)
+            with conn.cursor() as cur, cur.copy(sql.SQL("COPY {} ({}) FROM STDIN (FORMAT csv, HEADER)").format(
+                    target, sql.SQL(", ").join(map(sql.Identifier, of_day.column_names)))) as sink:
+                sink.write(text.getvalue().to_pybytes())
+        if not same(fetch(conn, table, schema, source, ticker, on, on), of_day):
+            raise Mismatch(f"{day}: Postgres does not read back the file's values")
+        sessions_restored += 1
+        rows_restored += rows
+    conn.commit()
+    report.sessions += sessions_restored
+    report.rows += rows_restored
+
+
+def _settled(conn: psycopg.Connection, root: Path, part: Part, sessions: Sessions, names: Optional[Sequence[str]]) -> bool:
+    """Whether a file is what the registry says. A write gives the file its name
+    just before it commits, so one that differs is looked at again under its lock."""
+    if is_current(root, part, sessions, names)[0]:
+        return True
+    if not (root / ".locks").is_dir():  # a backup: no writer
+        return False
+    with locked(root, [part]):
+        now = registry(conn, part[0], part[1], part[3]).get(part)
+        conn.rollback()
+        return not path_of(root, part).exists() if now is None else is_current(root, part, now, names)[0]
+
+
 def status(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES) -> Report:
     """What there is, and what a copy would write. Reads the footers only."""
     report = Report()
@@ -385,20 +536,20 @@ def status(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES)
         report.written += len(wanted) - current
         if store().writes_files:  # the loads keep them current: one that is not is a fault
             for part in sorted(set(wanted) | set(stored_parts(root, table))):
-                if not is_current(root, part, wanted.get(part, {}), names)[0]:
+                if not _settled(conn, root, part, wanted.get(part, {}), names):
                     report.problem(f"{'/'.join(part)}: not what the registry says")
     return report
 
 
 def add_arguments(parser: argparse.ArgumentParser, root: Optional[Path] = None, min_free_gb: float = 14.0) -> None:
-    parser.add_argument("action", choices=("copy", "verify", "status"))
+    parser.add_argument("action", choices=("copy", "verify", "check", "restore", "status"))
     parser.add_argument("root", type=Path, nargs=None if root is None else "?", default=root,
                         help="the folder of the copy" + ("" if root is None else f" (default: {root})"))
     parser.add_argument("--table", action="append", choices=TABLES, help="this table only (repeatable)")
     parser.add_argument("--prune", action="store_true", help="copy: follow Postgres when it lost sessions")
     parser.add_argument("--every", type=int, default=1, help="verify: one session in this many")
     parser.add_argument("--loaded-since", type=date.fromisoformat, metavar="DATE",
-                        help="verify: only the sessions loaded or computed from this day, without counting the tables")
+                        help="verify, restore: only the sessions loaded or computed from this day (verify then counts no table)")
     parser.add_argument("--min-free-gb", type=float, default=min_free_gb,
                         help="stop under this much free disk")
     parser.add_argument("--min-memory-gb", type=float, default=5.0,
@@ -408,13 +559,19 @@ def add_arguments(parser: argparse.ArgumentParser, root: Optional[Path] = None, 
 
 def run(args: argparse.Namespace, conninfo: str = "") -> int:
     """0: up to date. 1: a problem was found. 3: stopped before the end, run it again."""
-    if args.action != "status" and store() is Store.FILES:
-        logger.error("OPTION_STORE=files: the tables are no longer written, there is nothing to %s the files %s",
-                     args.action, "from" if args.action == "copy" else "against")
+    if args.action == "copy" and store() is Store.FILES:
+        logger.error("OPTION_STORE=files: the tables are no longer written, there is nothing to copy from them")
+        return 1
+    if args.action == "restore" and store() is not Store.FILES_FIRST:
+        logger.error("restore needs OPTION_STORE=files-first: the loads then write the tables again, and nothing "
+                     "reads them yet (docs/option-parquet.md, \"Going back\")")
         return 1
     tables = args.table or TABLES
     limits = Limits(args.min_free_gb, args.min_memory_gb, args.max_copy_gb)
-    with connect(conninfo) as conn:
+    if args.action == "restore":
+        _create_missing(conninfo, tables)
+    with psycopg.connect(conninfo, options="-c timezone=UTC -c datestyle=ISO -c extra_float_digits=1") if (
+            args.action == "restore") else connect(conninfo) as conn:
         try:
             if args.action == "copy":
                 report = copy(conn, args.root, tables, limits, args.prune)
@@ -422,6 +579,12 @@ def run(args: argparse.Namespace, conninfo: str = "") -> int:
                             report.sessions, report.rows, report.bytes / 1e9, report.current)
             elif args.action == "verify":
                 report = verify(conn, args.root, tables, max(1, args.every), limits, args.loaded_since)
+            elif args.action == "check":
+                report = check(conn, args.root, tables, limits)
+                logger.info("%d files read whole, %d sessions, %d rows", report.current, report.sessions, report.rows)
+            elif args.action == "restore":
+                report = restore(conn, args.root, tables, limits, args.loaded_since)
+                logger.info("%d sessions (%d rows) written to Postgres", report.sessions, report.rows)
             else:
                 report = status(conn, args.root, tables)
         except Stop as why:

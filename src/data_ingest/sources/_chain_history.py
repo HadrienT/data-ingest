@@ -290,6 +290,8 @@ class ChainHistoryLoader(Source):
         each unit is written here: its files' locks are held until its
         transaction is committed (`options/option_store.py`)."""
         store = option_store.store()
+        with db.connect() as conn:
+            option_store.require_tables(conn, self.table.name, LOADS_TABLE, self.table.schema)
         if not store.writes_files:
             return None
         written = 0

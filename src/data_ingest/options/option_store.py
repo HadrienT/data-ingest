@@ -11,16 +11,18 @@
 | `files-first` | tables and files | files |
 | `files` | files | files |
 
-Every step up to `files-first` is undone by setting the previous one. After
-`files` the tables miss what was loaded since, so going back means loading it
-again. The registries (`chain_history_loads`, `chain_history_iv_loads`), the
-expiries and the dividends stay in Postgres at every step.
+Every step up to `files-first` is undone by setting the previous one. Under
+`files` the tables age: they miss what is loaded and keep the old rows of what is
+loaded again. Going back takes `ingest parquet-copy restore` too
+(docs/option-parquet.md, "Going back"). The registries (`chain_history_loads`,
+`chain_history_iv_loads`), the expiries and the dividends stay in Postgres at
+every step.
 
 **A write** holds the lock of every file it touches, changes Postgres, prepares
 the files under temporary names, checks them, gives them their names and then
 commits. A failure before the names leaves both sides as they were. Between the
 names and the commit, a crash leaves files ahead of the registry: readers refuse
-them, and the load or computation, which is not registered, is due again.
+them, and the load or computation is due again.
 """
 
 from __future__ import annotations
@@ -133,6 +135,39 @@ def rows(conn: psycopg.Connection, table: str, source: str, ticker: str, first: 
     return (found if where is None else found.filter(where)).select(list(columns)).to_pandas()
 
 
+def require_tables(conn: psycopg.Connection, table: str, registry_table: str, schema: str = "options") -> None:
+    """Where the setting uses the tables, refuses to go on without the one whose
+    registry has rows: it was dropped, and the setting was lost. An empty table
+    in its place would read as a history that never was."""
+    if store() is Store.FILES:
+        return
+    there = [conn.execute("SELECT to_regclass(%s)", (f'"{schema}"."{name}"',)).fetchone()[0] is not None
+             for name in (table, registry_table)]
+    if there == [False, True] and conn.execute(
+            f'SELECT EXISTS (SELECT 1 FROM "{schema}"."{registry_table}")').fetchone()[0]:
+        raise Mismatch(f"{schema}.{table} is gone and {registry_table} is not empty: set OPTION_STORE=files "
+                       f"(it is {store().value})")
+
+
+def ahead(conn: psycopg.Connection, table: str, sources: Iterable[str], first: date, last: date,
+          schema: str = "options") -> set:
+    """The (source, ticker, date) that the files and the registry do not give
+    alike, between two dates: what a crash between the names and the commit left."""
+    known: Dict[Part, Sessions] = {}
+    for source, ticker, day, count, loaded in conn.execute(
+            f"SELECT source, ticker, date, row_count, (extract(epoch FROM loaded_at) * 1000000)::bigint "
+            f'FROM "{schema}"."{table}_loads" WHERE source = ANY(%s) AND date BETWEEN %s AND %s',
+            (list(sources), first, last)):
+        known.setdefault((table, source, ticker, f"{day:%Y-%m}"), {})[day.isoformat()] = [count, loaded]
+    out = set()
+    for part, sessions in known.items():
+        path = path_of(root(), part)
+        held = ((footer(path) if path.exists() else None) or {}).get("sessions", {})
+        out |= {(part[1], part[2], date.fromisoformat(day)) for day, counted in sessions.items()
+                if counted[0] and held.get(day) != counted}
+    return out
+
+
 # ------------------------------------------------------------------ the rows
 
 
@@ -207,6 +242,12 @@ def footer(path: Path) -> Optional[dict]:
         return None
 
 
+def read_file(path: Path) -> pa.Table:
+    """The whole file, every page against its checksum."""
+    with pq.ParquetFile(path, page_checksum_verification=True) as file:
+        return file.read().replace_schema_metadata(None)
+
+
 def same(sent: pa.Table, stored: pa.Table) -> bool:
     """Every value identical, a NaN being equal to a NaN, a NULL only to a NULL."""
     if sent.num_rows != stored.num_rows or set(sent.column_names) != set(stored.column_names):
@@ -257,12 +298,13 @@ def prepare(folder: Path, part: Part, content: pa.Table, sessions: Sessions) -> 
     text = {"format": FORMAT, "sessions": dict(sorted(sessions.items())),
             "copied_at": datetime.now().astimezone().isoformat(timespec="seconds")}
     try:
-        with pq.ParquetWriter(partial, content.schema, compression="zstd", compression_level=3) as writer:
+        with pq.ParquetWriter(partial, content.schema, compression="zstd", compression_level=3,
+                              write_page_checksum=True) as writer:
             writer.write_table(content, row_group_size=ROW_GROUP)
             writer.add_key_value_metadata({FOOTER: json.dumps(text).encode()})
         with open(partial, "rb") as f:
             os.fsync(f.fileno())
-        if footer(partial) != text or not same(content, pq.read_table(partial, partitioning=None)):
+        if footer(partial) != text or not same(content, read_file(partial)):
             raise Mismatch(f"{'/'.join(part)}: the file does not read back as written")
     except BaseException:
         partial.unlink(missing_ok=True)
@@ -330,10 +372,11 @@ def _merged(path: Path, part: Part, days: Mapping[str, Change]) -> Tuple[Optiona
     if path.exists():
         text = footer(path)
         if text is None or text.get("format") != FORMAT:
-            raise Mismatch(f"{name}: the file in place is not readable, nothing is written over it")
+            raise Mismatch(f"{name}: the file in place is not readable or of an older format, nothing is written over "
+                           "it; while Postgres has the rows, `ingest parquet-copy copy` writes it again")
         sessions = {day: counted for day, counted in text["sessions"].items() if day not in days}
         if sessions:
-            kept = pq.read_table(path, partitioning=None).replace_schema_metadata(None)
+            kept = read_file(path)
             replaced = pa.array([date.fromisoformat(day) for day in days], pa.date32())
             kept = kept.filter(pc.invert(pc.is_in(kept["date"], replaced)))
             if kept.num_rows != sum(counted[0] for counted in sessions.values()):

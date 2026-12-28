@@ -1052,15 +1052,29 @@ def _index_history(conn: psycopg.Connection, schema: str, session: date) -> pd.D
         if not _table_exists(conn, f"{schema}.{HISTORY_LOADS_TABLE}"):
             return pd.DataFrame(columns=columns)
         return history_files(conn, schema, HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session)
+    option_store.require_tables(conn, HISTORY_TABLE, HISTORY_LOADS_TABLE, schema)
     if not _table_exists(conn, f"{schema}.{HISTORY_TABLE}"):
         return pd.DataFrame(columns=columns)
-    return _read(
+    found = _read(
         conn,
         sql.SQL("SELECT {} FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s").format(
             sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(schema), sql.Identifier(HISTORY_TABLE)
         ),
         (HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session),
     )
+    if found.empty:
+        refuse_a_hole(conn, schema, HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session)
+    return found
+
+
+def refuse_a_hole(conn: psycopg.Connection, schema: str, source: str, tickers: List[str], day: date) -> None:
+    """A session the registry has and chain_history does not was loaded into the
+    files alone: reading on would take it for a session never loaded."""
+    if _table_exists(conn, f"{schema}.{HISTORY_LOADS_TABLE}") and conn.execute(
+        sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s)").format(
+            sql.Identifier(schema), sql.Identifier(HISTORY_LOADS_TABLE)), (source, tickers, day)).fetchone()[0]:
+        raise option_store.Mismatch(f"{schema}.{HISTORY_TABLE} has not the rows of {source} {day} its registry has: "
+                                    "run `ingest parquet-copy restore` (docs/option-parquet.md)")
 
 
 def _table_exists(conn: psycopg.Connection, qualified: str) -> bool:

@@ -352,8 +352,15 @@ class OptionsChainHistoryIV(Source):
                 [list(iv.EUROPEAN_UNDERLYING), *scope_params, window.start or date.min, window.end or date.max,
                  iv.METHOD_VERSION, iv.AMERICAN_METHOD_VERSION],
             ).fetchall()
-        return [(source, day, _european(source) if european_only else SCOPE[source])
-                for source, day, european_only in rows]
+        due = {(source, day): _european(source) if european_only else SCOPE[source]
+               for source, day, european_only in rows}
+        if option_store.store() is option_store.Store.FILES and iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
+            # Elsewhere `parquet-copy copy` repairs them from the table.
+            for source, ticker, day in option_store.ahead(conn, self.table.name, SCOPE, window.start or date.min,
+                                                          window.end or date.max, self.table.schema):
+                european_only = ticker in iv.EUROPEAN_UNDERLYING and (source, day) not in due
+                due[source, day] = _european(source) if european_only else SCOPE[source]
+        return [(source, day, tickers) for (source, day), tickers in sorted(due.items(), key=lambda d: d[0][::-1])]
 
     def compute_and_write(self, conn: psycopg.Connection, item: _Item) -> int:
         """One (source, day), from its stored chain to its stored rows, written
@@ -400,6 +407,8 @@ class OptionsChainHistoryIV(Source):
         date."""
         workers = workers_from_environment()
         with db.connect() as conn:
+            for table, loads in ((INPUT_TABLE, INPUT_LOADS_TABLE), (self.table.name, LOADS_TABLE)):
+                option_store.require_tables(conn, table, loads, self.table.schema)
             days = self.days_to_compute(conn, window)
         logger.info("%s: %d (source, day) to compute, %d processes", self.name, len(days), workers)
         if not days:
@@ -539,6 +548,8 @@ def _history_chain(conn: psycopg.Connection, schema: str, source: str, tickers: 
                 sql.Identifier(schema), sql.Identifier(INPUT_TABLE)),
             (source, tickers, day),
         ).fetchall()
+    if not rows:
+        iv.refuse_a_hole(conn, schema, source, tickers, day)
     columns = {name: np.frombuffer(b"".join(row[at] for row in rows), dtype=">f8").astype(float)
                for at, name in enumerate(("strike", "bid", "ask"), start=len(keys))}
     sizes = [len(row[len(keys)]) // 8 for row in rows]

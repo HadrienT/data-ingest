@@ -5,6 +5,7 @@ import dataclasses
 import datetime
 import importlib.util
 import multiprocessing
+import shutil
 from datetime import date
 from pathlib import Path
 
@@ -324,19 +325,129 @@ def test_two_writers_of_one_month_lose_nothing(tmp_path, monkeypatch):
     assert pq.read_metadata(path).num_rows == len(days) * len(index_chain())
 
 
-def test_the_copy_and_the_verification_stop_once_the_tables_do(db, tmp_path):
-    db.use("files")
-    load(db)
+def _command(action, *more, root=None):
     parser = parquet_copy.argparse.ArgumentParser()
     parquet_copy.add_arguments(parser)
+    return parquet_copy.run(parser.parse_args(
+        [action, str(root or option_store.root()), "--min-free-gb", "0", "--min-memory-gb", "0", *more]), dsn())
+
+
+def _flip(path, column):
+    """Turns one bit in the middle of a column's data."""
+    chunk = next(c for c in map(pq.read_metadata(path).row_group(0).column, range(100)) if c.path_in_schema == column)
+    content = bytearray(path.read_bytes())
+    content[chunk.data_page_offset + chunk.total_compressed_size // 2] ^= 4
+    path.write_bytes(content)
+
+
+def test_once_the_files_are_alone_they_are_checked_without_the_tables(db, tmp_path):
+    db.use("files")
+    load(db)
+    run_source(db, HistoryIV(), WINDOW)
     before = {p: p.stat().st_mtime_ns for p in option_store.root().rglob("*.parquet")}
-    for action, code in (("copy", 1), ("verify", 1), ("status", 1)):  # status: no vols yet
-        args = parser.parse_args([action, str(option_store.root()), "--min-free-gb", "0", "--min-memory-gb", "0"])
-        if action == "status":
-            run_source(db, HistoryIV(), WINDOW)
-            code = 0
-        assert parquet_copy.run(args, dsn()) == code
+    assert _command("copy") == 1  # the tables are the older side
+    assert _command("status") == _command("check") == 0
     assert {p: p.stat().st_mtime_ns for p in before} == before
+    backup = tmp_path / "backup"
+    shutil.copytree(option_store.root(), backup, ignore=shutil.ignore_patterns(".locks"))
+    assert _command("check", root=backup) == 0
+    assert not (backup / ".locks").exists()  # it may be mounted read-only
+    path = option_store.path_of(backup, ("chain_history_iv", "optionsdx", "^SPX", "2026-11"))
+    whole = path.read_bytes()
+    _flip(path, "implied_vol")
+    assert _command("status", root=backup) == 0  # the footer is whole
+    assert _command("check", root=backup) == 1
+    path.write_bytes(whole)
+    assert _command("check", root=backup) == 0
+    path.unlink()
+    assert _command("check", root=backup) == 1
+
+
+def test_a_flipped_bit_is_an_error_for_every_reader(db):
+    db.use("both")
+    load(db)
+    _flip(option_store.path_of(option_store.root(), ("chain_history", "optionsdx", "^SPX", "2026-11")), "bid")
+    db.use("files-first")
+    with pytest.raises(option_files.OptionFilesError, match="not readable"):
+        _rows(db, DAY)
+    assert _command("verify", "--table", "chain_history") == 1
+    with pytest.raises(OSError):  # nor is it written again under a good checksum
+        run_source(db, Loader("optionsdx", [DAY], index_chain().iloc[5:]), Window.everything())
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_going_back_from_the_files_alone(db, dropped):
+    db.use("files-first")
+    load(db, DAYS[:2])
+    run_source(db, HistoryIV(), WINDOW)
+    db.use("files")
+    load(db)  # a day the tables miss
+    run_source(db, Loader("optionsdx", [DAYS[1]], index_chain().iloc[5:]), Window.everything())  # and one they have wrong
+    run_source(db, HistoryIV(), WINDOW)
+    expected = answers(db)
+    if dropped:
+        with db.connect() as conn:
+            conn.execute(f"DROP TABLE {SCHEMA}.chain_history, {SCHEMA}.chain_history_iv")
+    assert _command("restore") == 1  # `files` still leaves them behind
+    db.use("files-first")
+    if not dropped:
+        assert _command("verify") == 1
+    assert _command("restore") == 0
+    assert _command("verify") == 0
+    db.use("postgres", "nowhere")
+    assert_same(answers(db), expected)
+
+
+def test_a_table_left_behind_does_not_read_as_a_day_without_quotes(db):
+    db.use("files-first")
+    load(db, DAYS[:2])
+    db.use("files")
+    load(db)
+    db.use("both")
+    with db.connect() as conn, pytest.raises(option_store.Mismatch, match="restore"):
+        hiv._history_chain(conn, SCHEMA, "optionsdx", ["^SPX", "SPY"], DAY)
+    with pytest.raises(option_store.Mismatch, match="restore"):
+        run_source(db, HistoryIV(), WINDOW)
+
+
+@pytest.mark.parametrize("way", ["postgres", "both", "files-first"])
+def test_a_lost_setting_does_not_create_the_dropped_tables_again(db, way):
+    db.use("files")
+    load(db, DAYS[:2])
+    db.use(way)
+    with pytest.raises(option_store.Mismatch, match="OPTION_STORE=files"):
+        load(db)
+    with pytest.raises(option_store.Mismatch, match="OPTION_STORE=files"):
+        run_source(db, HistoryIV(), WINDOW)
+    with db.connect() as conn:
+        if way != "files-first":  # which reads the files
+            with pytest.raises(option_store.Mismatch, match="OPTION_STORE=files"):
+                iv._index_history(conn, SCHEMA, DAY)
+        assert conn.execute("SELECT to_regclass(%s)", (f"{SCHEMA}.chain_history",)).fetchone()[0] is None
+
+
+def test_a_recompute_that_crashed_before_its_commit_is_due_again(db, monkeypatch):
+    db.use("files")
+    load(db)
+    run_source(db, HistoryIV(), WINDOW)
+    expected = answers(db)
+    with db.connect() as conn:
+        assert HistoryIV().days_to_compute(conn, WINDOW) == []
+    with monkeypatch.context() as broken:
+        whole = option_store.replace_sessions
+
+        def crash(*args):
+            whole(*args)
+            raise KeyboardInterrupt
+
+        broken.setattr(option_store, "replace_sessions", crash)
+        with pytest.raises(KeyboardInterrupt):
+            run_source(db, HistoryIV(), Window(start=WINDOW.start, end=WINDOW.end, full=True))
+    with db.connect() as conn:
+        assert HistoryIV().days_to_compute(conn, WINDOW)
+    run_source(db, HistoryIV(), WINDOW)
+    assert_same(answers(db), expected)
+    assert _command("check") == 0
 
 
 def test_an_unknown_setting_is_an_error(monkeypatch):

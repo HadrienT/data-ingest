@@ -4,7 +4,8 @@ ThetaData's chains of the day are stored.
 The loads write the files themselves, so this repairs nothing: it fails when a
 file is not what its load registry says and, while Postgres has the rows too,
 when a session loaded or computed in the last days is not the same on both
-sides, value by value. With `OPTION_STORE=postgres` there is nothing to check.
+sides, value by value. Once the files are alone, every one is read whole, each
+page against its checksum. With `OPTION_STORE=postgres` there is nothing to check.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ with DAG(
                 since = datetime.now(timezone.utc).date() - timedelta(days=DAYS_COMPARED)
                 report = parquet_copy.verify(conn, option_store.root(), loaded_since=since)
             else:
-                report = parquet_copy.status(conn, option_store.root())
+                report = parquet_copy.check(conn, option_store.root())
         if report.problems:
             raise RuntimeError(f"{len(report.problems)} problem(s): " + "; ".join(report.problems[:20]))
         return f"{report.current} files as their registry says, {report.sessions} sessions compared"

@@ -36,7 +36,9 @@ The columns are the table's, `source` and `ticker` included. Rows are in the
 order date, expiry, root, option type, strike. The footer (`data_ingest.copied_from`)
 lists the sessions with their row count and the `loaded_at` of their row in the load
 registry. **A file is good when its footer says what the registry says**: a reader
-refuses anything else.
+refuses anything else. Every page of a file has a checksum, which readers verify: a
+flipped bit on the disk is an error, not another price. (Format 2 of the footer: the
+files copied before 29 December 2026 are of format 1, and `copy` writes them again.)
 
 ## The settings
 
@@ -45,7 +47,7 @@ refuses anything else.
 | `postgres` (default) | the tables | the tables | |
 | `both` | the tables and the files | the tables | the setting |
 | `files-first` | the tables and the files | the files | the setting |
-| `files` | the files | the files | the setting, then the sessions loaded since are missing from the tables |
+| `files` | the files | the files | `parquet-copy restore`: see "Going back" |
 
 `PARQUET_DIR` is the folder, `PARQUET_MIN_FREE_GB` the free disk under which
 nothing is written (the run fails). The two consumers have their own setting, to be
@@ -55,10 +57,11 @@ quant-research (`postgres`, or `files`).
 A write changes the registry and the tables in a transaction, prepares every file
 under a temporary name, reads each back, gives them their names, then commits. A
 crash between the names and the commit leaves files ahead of the registry: readers
-refuse those sessions, and the load, not registered, is due again.
+refuse those sessions, and the load or the computation is due again.
 
 A recompute of the vols writes a month of a source at a time, in one transaction. A
-stopped one computes again at most the months in hand.
+stopped one computes again at most the months in hand. A process holds up to a
+gigabyte then: on the server, `CHAIN_HISTORY_IV_WORKERS=12`, not 24.
 
 ## The commands
 
@@ -67,22 +70,24 @@ ingest parquet-copy copy                    # writes the months that differ from
 ingest parquet-copy verify --every 10       # compares one session in ten with Postgres, and the row counts
 ingest parquet-copy verify --loaded-since 2027-01-04   # every session loaded or computed since
 ingest parquet-copy status                  # every file against its registry, from the footers only
+ingest parquet-copy check [FOLDER]          # reads every file whole, checksums included; needs no table
+ingest parquet-copy restore [--loaded-since 2027-01-04]   # gives the tables the rows of the files
 ```
 
-On the host, as the files' owner (`AIRFLOW_UID`):
-`docker compose run --rm --user "$(id -u):0" ingest parquet-copy status`. Add
+On the host: `docker compose run --rm ingest parquet-copy status`. The service runs
+as Airflow does (`AIRFLOW_UID`), since both write the files. Add
 `--min-memory-gb 2` when a GPU suite runs beside it.
 
 `copy` fills the files the first time, and repairs them while Postgres has the rows.
 It compares each file's footer with the registry, so it resumes, adds a day or takes
 in a recompute. If Postgres no longer has a session the files hold, the file stays
-and the command fails; `--prune` accepts the loss. `copy` and `verify` refuse to run
-with `OPTION_STORE=files`.
+and the command fails; `--prune` accepts the loss. `copy` refuses to run with
+`OPTION_STORE=files`: the tables are then the older side.
 
 The DAG `option_files_check` runs after each load of `options-chain-thetadata`. It
 fails when a file is not what its registry says and, while both sides are written,
-when a session loaded in the last seven days differs. With `postgres` it does
-nothing. **A new DAG starts paused**: unpause it at the step `both`.
+when a session loaded in the last seven days differs. With `files` it reads every
+file whole. With `postgres` it does nothing. **A new DAG starts paused**: unpause it at the step `both`.
 
 ## The switch
 
@@ -92,25 +97,33 @@ The order matters: a step starts when the previous one held.
 room for it: it deletes and inserts every row, and the tables grow by up to their
 size. After the switch it rewrites files of a few megabytes.
 
+Change the setting in `.env`, then run `scripts/deploy.sh`. **Never a bare `docker
+compose up -d`**: it would also start `ingest`, whose default is to run every source.
+
 1. **Deploy** the three repositories with the default settings. Nothing changes.
-2. **Both.** `OPTION_STORE=both` in `.env`, `docker compose up -d`, then `ingest
-   parquet-copy copy`, which takes in what was loaded since the last copy, and
-   `ingest parquet-copy verify`, whole this time. Unpause `option_files_check`. New
-   sessions add a few megabytes a day.
-3. **Read the files**, `OPTION_STORE=files-first`, then `QM_OPTION_HISTORY=files`
+   `deploy.sh` says so if the files do not belong to `AIRFLOW_UID`, with the command
+   that gives them to it.
+2. **Fill the files**, still on `postgres`: `ingest parquet-copy copy` writes again
+   those of format 1 (all of them, about 50 minutes) and what was loaded since, then
+   `ingest parquet-copy verify`, whole.
+3. **Both**, `OPTION_STORE=both`. Run `copy` once more, for a load that came in
+   between, and unpause `option_files_check`. New sessions add a few megabytes a day.
+4. **Read the files**, `OPTION_STORE=files-first`, then `QM_OPTION_HISTORY=files`
    and `QR_OPTION_HISTORY=files`. Keep it at least five sessions with
    `option_files_check` green, and compare the vols computed from either side:
    `python scripts/profile_chain_iv.py days --save old.pkl` with
    `OPTION_STORE=both`, then `--against old.pkl` with `files-first`.
-4. **Files alone**, `OPTION_STORE=files`: only when the step 5 is agreed, since
-   from here the tables age.
-5. **Drop the tables. This cannot be undone.** Before it:
-   - `ingest parquet-copy verify`, whole, the day `files` is set, before setting it;
-   - a backup of the files **on another disk**, about 5.6 GB, read back:
-     `rsync -a data/parquet/ /other/disk/parquet/`, then
-     `ingest parquet-copy verify /other/disk/parquet` against the tables (mount it in
-     the container: `-v /other/disk/parquet:/backup:ro ... verify /backup`);
-   - the maintainer's explicit agreement.
+5. **Back up, then the files alone.** While both sides are still written:
+   - `ingest parquet-copy verify`, whole;
+   - a copy of the files **on another disk**, about 5.6 GB:
+     `rsync -a data/parquet/ /other/disk/parquet/`;
+   - that copy read back whole: `docker compose run --rm -v
+     /other/disk/parquet:/backup:ro ingest parquet-copy check /backup`.
+
+   Then `OPTION_STORE=files`. From here the tables age.
+6. **Drop the tables. This cannot be undone**, and needs the maintainer's explicit
+   agreement that day. `ingest parquet-copy check` first, on the files and on the
+   backup, brought up to date by the same `rsync`.
 
    ```sql
    -- No CASCADE: a view that still reads them must stop this.
@@ -120,11 +133,26 @@ size. After the switch it rewrites files of a few megabytes.
    COMMIT;
    ```
 
-   The disk is free at once: a drop needs no room and no `VACUUM FULL`.
+   The disk is free at once: a drop needs no room and no `VACUUM FULL`. A process
+   that lost its setting then refuses to run, rather than create empty tables.
 
 From then on the files are the only copy on that disk: repeat the `rsync` on a
 schedule. A backup is not a mirror: without `--delete`, so that a file lost here is
 not removed there.
+
+## Going back
+
+From `both` or `files-first`, set the previous value. From `files`, the tables miss
+what was loaded and hold the old rows of what was computed again:
+
+1. `OPTION_STORE=files-first`: both sides are written again, the files are read.
+2. `ingest parquet-copy restore` replaces, in the tables, every session that differs
+   from the files; `--loaded-since` the day `files` was set makes it short. It creates
+   the tables again if they were dropped: that needs their 76 GB.
+3. `ingest parquet-copy verify`, whole, then `OPTION_STORE=both` or `postgres`.
+
+Skipping 2 is caught where it matters: a computation that finds no row for a session
+of the registry fails.
 
 ## Reading it in a backtest
 

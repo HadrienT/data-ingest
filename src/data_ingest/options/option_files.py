@@ -32,8 +32,9 @@ TABLES = ("chain_history", "chain_history_iv")
 #: columns, preceded by the date; text in the order of its bytes.
 KEY = ("source", "date", "ticker", "expiry", "root", "option_type", "strike")
 FOOTER = b"data_ingest.copied_from"
-#: Changed when a file written before must be written again.
-FORMAT = 1
+#: Changed when a file written before must be written again. 2: every page has a
+#: checksum. Without one, most flipped bits of a file read as other prices.
+FORMAT = 2
 
 #: One file: (table, source, ticker, month as YYYY-MM).
 Part = Tuple[str, str, str, str]
@@ -111,7 +112,7 @@ def _read_month(path: Path, wanted: Mapping[str, List[int]], first: date, last: 
                 columns: Optional[Sequence[str]], where: Optional[pc.Expression]) -> pa.Table:
     # One open file for the footer and the rows: a writer may replace it meanwhile.
     try:
-        opened = pq.ParquetFile(path)
+        opened = pq.ParquetFile(path, page_checksum_verification=True)
     except FileNotFoundError:
         raise OptionFilesError(f"{path}: missing") from None
     except (OSError, pa.ArrowInvalid) as error:

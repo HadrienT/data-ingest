@@ -139,14 +139,18 @@ services:
       PARQUET_DIR: /data/parquet
       OPTION_STORE: ${OPTION_STORE:-postgres}
       PARQUET_MIN_FREE_GB: ${PARQUET_MIN_FREE_GB:-}
+      HOME: /tmp
       THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
     volumes:
       - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
       - ${DERIBIT_DIR:-./data/deribit}:/data/deribit:ro
       # Files that may not be published, for sp500-sectors (data_ingest.config).
       - ${REFERENCE_DIR:-./data/reference}:/data/reference:ro
-      # Run parquet-copy as the files' owner: --user "$(id -u):$(id -g)".
+      # Written by Airflow's tasks too, hence `user` below.
       - ${PARQUET_DIR:-./data/parquet}:/data/parquet
+    # The same user as Airflow: a file or a lock of the option history left by
+    # root would stop the next load. /tmp for the caches: that user has no home.
+    user: "${AIRFLOW_UID:-50000}:0"
     # Runs to completion: for manual/ad-hoc runs only. The schedule itself is
     # Airflow's job now (airflow-scheduler below), not this container's.
     restart: "no"

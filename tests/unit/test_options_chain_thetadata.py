@@ -9,8 +9,10 @@ import requests
 from data_ingest.core.source import Window
 from data_ingest.registry import dag_units, get_source
 from data_ingest.sources import options_chain_thetadata as theta
-from data_ingest.sources.options_chain_thetadata import MissingSessions, OptionsChainThetaData
+from data_ingest.sources.options_chain_thetadata import MissingSessions, OptionsChainThetaData, nyse_sessions
 from synthetic_history import THETA_HEADER, theta_line
+
+TICKERS = ["^SPX", "^XSP", "SPY", "QQQ", "IWM"]
 
 
 class _Response:
@@ -48,8 +50,9 @@ class _Source(OptionsChainThetaData):
         super().__init__(session=terminal, pace=0.0)
         self.stored = stored
 
-    def last_stored(self, db):
-        return self.stored
+    def registered(self, db):
+        days = nyse_sessions(date(2026, 11, 2), self.stored) if self.stored else []
+        return {(day, ticker) for day in days for ticker in TICKERS}
 
 
 def _run(source, window=Window(start=date(2026, 12, 7), end=date(2026, 12, 15))):
@@ -58,20 +61,31 @@ def _run(source, window=Window(start=date(2026, 12, 7), end=date(2026, 12, 15)))
 
 @pytest.fixture(autouse=True)
 def _today(monkeypatch):
-    real = OptionsChainThetaData.sessions
-    monkeypatch.setattr(OptionsChainThetaData, "sessions",
+    real = OptionsChainThetaData.due
+    monkeypatch.setattr(OptionsChainThetaData, "due",
                         lambda self, db, window, today=None: real(self, db, window, today or date(2026, 12, 15)))
 
 
 def test_asks_for_the_sessions_after_the_last_stored():
     source = _Source(_Terminal(), stored=date(2026, 12, 11))
     # Stored to Friday; today Tuesday: Monday only.
-    assert source.sessions(None, Window()) == [date(2026, 12, 14)]
-    assert _Source(_Terminal(), stored=date(2026, 12, 14)).sessions(None, Window()) == []
+    assert source.due(None, Window()) == {date(2026, 12, 14): TICKERS}
+    assert _Source(_Terminal(), stored=date(2026, 12, 14)).due(None, Window()) == {}
+    # Stored long ago: everything since.
+    assert list(_Source(_Terminal(), stored=date(2026, 12, 1)).due(None, Window())) == nyse_sessions(
+        date(2026, 12, 2), date(2026, 12, 14))
     # Nothing stored: the window's sessions.
-    assert _Source(_Terminal()).sessions(None, Window(start=date(2026, 12, 10))) == [
+    assert list(_Source(_Terminal()).due(None, Window(start=date(2026, 12, 10)))) == [
         date(2026, 12, 10), date(2026, 12, 11), date(2026, 12, 14)]
-    assert _Source(_Terminal()).sessions(None, Window.everything())[0] == date(2023, 6, 1)
+    assert list(_Source(_Terminal()).due(None, Window.everything()))[0] == date(2023, 6, 1)
+
+
+def test_a_run_that_stopped_between_two_tickers_leaves_the_others_due(monkeypatch):
+    source = _Source(_Terminal(), stored=date(2026, 12, 14))
+    whole = source.registered(None)
+    monkeypatch.setattr(source, "registered", lambda db: whole - {(date(2026, 12, 14), "SPY"), (date(2026, 12, 11), "IWM")})
+    assert source.due(None, Window()) == {date(2026, 12, 11): ["IWM"], date(2026, 12, 14): ["SPY"]}
+    assert [f["ticker"].iloc[0] for f, _ in _run(source)] == ["IWM", "SPY"]
 
 
 def test_writes_one_frame_per_ticker_and_session():

@@ -134,6 +134,35 @@ def test_a_session_gone_from_postgres_stays_in_the_copy_until_asked(db, tmp_path
     assert run("verify", tmp_path) == 0
 
 
+def test_prune_keeps_what_a_load_registered_meanwhile(db, tmp_path):
+    run("copy", tmp_path)
+    part = ("chain_history", "optionsdx", "^SPX", "2025-08")
+    with copying.connect(dsn()) as conn:
+        copying._prune(conn, tmp_path, part)
+        assert spx(tmp_path, "2025-08").exists()
+        db.execute(f"DELETE FROM {SCHEMA}.chain_history_loads WHERE ticker = '^SPX' AND date = '{AUGUST[0]}'")
+        copying._prune(conn, tmp_path, part)
+        assert not spx(tmp_path, "2025-08").exists()
+
+
+def test_status_waits_for_a_write_about_to_commit(db, tmp_path, monkeypatch):
+    """Its file has its name, its registry row is not there yet."""
+    monkeypatch.setenv("OPTION_STORE", "both")
+    run("copy", tmp_path)
+    part = ("chain_history", "optionsdx", "^SPX", "2025-07")
+    with copying.connect(dsn()) as conn:
+        old = copying.registry(conn, part[0])[part]
+        conn.rollback()
+        db.execute(f"UPDATE {SCHEMA}.chain_history_loads SET loaded_at = clock_timestamp() WHERE ticker = '^SPX'")
+        now = copying.registry(conn, part[0])[part]
+        conn.rollback()
+        assert not copying._settled(conn, tmp_path, part, now, None)
+    assert run("copy", tmp_path) == 0
+    with copying.connect(dsn()) as conn:
+        assert copying._settled(conn, tmp_path, part, old, None)  # what status had read is out of date
+    assert run("status", tmp_path) == 0
+
+
 def test_emptied_tables_empty_nothing(db, tmp_path):
     run("copy", tmp_path)
     before = stamps(tmp_path)
