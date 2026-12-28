@@ -65,25 +65,32 @@ figure in `detail`, and `fundamentals-items` prefers it.
 
 **Which filings.** The 10-Ks (and 10-K/As) of `fundamentals.sec_facts` whose
 latest fiscal year has no undimensioned cost of revenue, and those of
-`PARTIAL_TOTALS`: those filed in the
-window on a routine run, all of them with `--full` (one or two requests each,
-a few megabytes read and not kept). Quarters are not read: the signals that
-use the gross profit are annual.
+`PARTIAL_TOTALS`: on a routine run, those filed in the window and those never
+read; all of them with `--full` (one or two requests each, a few megabytes
+read and not kept). Quarters are not read: the signals that use the gross
+profit are annual.
+
+**A filing EDGAR does not serve** is skipped, tried once more at the end, and
+logged. It has no row, so the next routine run reads it. **A run that stopped
+is resumed by a run without `--full`**, which reads only what is missing.
+After `MAX_FAILURES_IN_A_ROW` filings EDGAR itself is down, and the run fails.
 """
 
 from __future__ import annotations
 
 import logging
+import zipfile
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from itertools import product
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from xml.etree.ElementTree import ParseError
 
 import pandas as pd
 from psycopg import sql
 
-from ._sec_common import SecClient
+from ._sec_common import EdgarUnavailable, SecClient
 from ._xbrl import Fact, FilingXbrl, Tree, fetch_filing
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
@@ -94,6 +101,9 @@ logger = logging.getLogger("data_ingest.sec_split_costs")
 ANNUAL_DAYS = (350, 380)
 #: Filings per frame written: a long run keeps what it has done.
 FILINGS_PER_FRAME = 100
+
+#: Beyond this many unreadable filings in a row, EDGAR is down: the run stops.
+MAX_FAILURES_IN_A_ROW = 5
 #: However coarse the rounding, a sum may not be off by more than this share.
 MAX_GAP = 0.002
 
@@ -468,22 +478,65 @@ class SecSplitCosts(Source):
         if not due:
             return
         client = SecClient()
-        for i in range(0, len(due), FILINGS_PER_FRAME):
-            rows = [row for filing in due[i:i + FILINGS_PER_FRAME] for row in self._rows(client, *filing)]
-            frame = pd.DataFrame(rows, columns=self.table.column_names)
-            logger.info("%s: %d of %d filings read, %s", self.name, min(i + FILINGS_PER_FRAME, len(due)), len(due),
+        skipped: List[tuple] = []
+        yield from self._read(client, due, skipped)
+        if skipped:
+            logger.info("%s: %d filings skipped, tried once more", self.name, len(skipped))
+            missing: List[tuple] = []
+            try:
+                yield from self._read(client, skipped, missing)
+            except EdgarUnavailable as exc:  # all the others are read: not a failed run
+                logger.warning("%s: %s", self.name, exc)
+            if missing:
+                logger.warning("%s: %d of %d filings not read, left to the next run: %s", self.name, len(missing),
+                               len(due), ", ".join(f"{cik} {accession}" for cik, accession, *_ in missing))
+
+    def _read(self, client: SecClient, filings: Sequence[tuple], skipped: List[tuple]) -> Iterator[pd.DataFrame]:
+        """The rows of the filings, a frame for each `FILINGS_PER_FRAME`; those
+        that could not be read are added to `skipped`, and with them all those
+        that remain when it gives up."""
+        in_a_row = 0
+        for i in range(0, len(filings), FILINGS_PER_FRAME):
+            rows: List[tuple] = []
+            for n, filing in enumerate(filings[i:i + FILINGS_PER_FRAME], start=i + 1):
+                try:
+                    rows.extend(self._rows(client, *filing))
+                    in_a_row = 0
+                except (EdgarUnavailable, zipfile.BadZipFile, ParseError) as exc:
+                    logger.warning("%s: filing %s %s skipped: %s", self.name, filing[0], filing[1], exc)
+                    skipped.append(filing)
+                    in_a_row += 1
+                    if in_a_row == MAX_FAILURES_IN_A_ROW:
+                        # What was read is kept.
+                        skipped.extend(filings[n:])
+                        if rows:
+                            yield self._frame(rows)
+                        raise EdgarUnavailable(f"{in_a_row} filings in a row could not be read; "
+                                               "run again without --full to resume") from exc
+            frame = self._frame(rows)
+            logger.info("%s: %d of %d filings done, %d skipped so far, %s", self.name,
+                        min(i + FILINGS_PER_FRAME, len(filings)), len(filings), len(skipped),
                         frame["status"].value_counts().to_dict())
-            # NULL where refused, not NaN.
-            yield frame.astype(object).where(frame.notna(), None)
+            yield frame
+
+    def _frame(self, rows: List[tuple]) -> pd.DataFrame:
+        frame = pd.DataFrame(rows, columns=self.table.column_names)
+        # NULL where refused, not NaN.
+        return frame.astype(object).where(frame.notna(), None)
 
     def _due(self, conn, since: Optional[date]) -> List[tuple]:
         """(cik, accession, form, filed, period_start, period_end) of the
-        10-Ks whose latest fiscal year has an income and no total cost."""
+        10-Ks whose latest fiscal year has an income and no total cost: all of
+        them, or those filed since `since` and those never read."""
+        unread = sql.SQL("TRUE")
+        if conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is not None:
+            unread = sql.SQL("NOT EXISTS (SELECT 1 FROM {} s WHERE s.cik = f.cik AND s.accession = f.accession)").format(
+                sql.Identifier(self.table.schema, self.table.name))
         query = sql.SQL("""
             WITH annual AS (
-                SELECT cik, accession, form, filed, period_start, period_end, concept FROM {facts}
+                SELECT cik, accession, form, filed, period_start, period_end, concept FROM {facts} f
                 WHERE form IN ('10-K', '10-K/A') AND unit = 'USD' AND duration_days BETWEEN %(low)s AND %(high)s
-                  AND concept = ANY(%(concepts)s) AND (%(since)s::date IS NULL OR filed >= %(since)s)
+                  AND concept = ANY(%(concepts)s) AND (%(since)s::date IS NULL OR filed >= %(since)s OR {unread})
             ), latest AS (
                 SELECT DISTINCT ON (cik, accession) cik, accession, form, filed, period_start, period_end
                 FROM annual ORDER BY cik, accession, period_end DESC, period_start
@@ -492,7 +545,7 @@ class SecSplitCosts(Source):
                 SELECT 1 FROM annual a WHERE a.cik = l.cik AND a.accession = l.accession
                   AND a.period_end = l.period_end AND a.concept = ANY(%(costs)s))
             ORDER BY filed, cik, accession
-        """).format(facts=sql.Identifier(*self.facts))
+        """).format(facts=sql.Identifier(*self.facts), unread=unread)
         return conn.execute(query, {
             "low": ANNUAL_DAYS[0], "high": ANNUAL_DAYS[1], "since": since, "costs": list(COST_TAGS),
             "partial": list(PARTIAL_TOTALS),
