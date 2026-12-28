@@ -18,7 +18,7 @@ the summary, how to read the tables, and what was measured.
 | `preferred_stock` | redemption, else liquidating, else par value | `PreferredStockRedemptionAmount`, `PreferredStockLiquidationPreferenceValue`, `PreferredStockValue`, `PreferredStockValueOutstanding` |
 | `book_equity` | Fama-French: SEQ + TXDITC - PS | needs `stockholders_equity`; the other two count as zero when not tagged |
 | `revenue` | Compustat REVT | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueGoodsNet + SalesRevenueServicesNet`, `RevenuesNetOfInterestExpense` |
-| `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else, for a fiscal year, the verified sum of `fundamentals.sec_split_costs` ([below](#costs-split-by-product-92)) |
+| `cost_of_goods_sold` | Compustat COGS | `CostOfRevenue`, `CostOfGoodsAndServicesSold`, `CostOfGoodsSold + CostOfServices`, `CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization`; else, for a fiscal year, the verified sum of `fundamentals.sec_split_costs` ([below](#costs-split-by-product-92)); the rules of their own of four companies until 2012-2018 ([below](#one-tag-per-cost-line-156)) |
 | `gross_profit` | Novy-Marx (2013): REVT - COGS | `GrossProfit`, else `revenue - cost_of_goods_sold` |
 | `net_income` | attributable to the parent | `NetIncomeLoss`, `NetIncomeLossAvailableToCommonStockholdersBasic`, `ProfitLoss` |
 | `dividends` | common dividends (Compustat DVC) | `PaymentsOfDividendsCommonStock`, `PaymentsOfDividends`, `DividendsCommonStockCash`, `DividendsCommonStock` |
@@ -390,9 +390,43 @@ each 10-K for GE (2009 to 2020), Uber and Airbnb, which use tags of their own.
 The last three rows are the debatable ones: some would call these lines
 overheads. Fifteen of the 18 lose the gross profit of their latest year (Duke,
 GE and Williams had none), about 3 points of the 2026 coverage given above,
-which was measured before.
+which was measured before. On the server on 2026-12-28, after this change and
+the full load of the split costs, 343 of the 503 members have a gross profit
+(68.2 %), 336 an annual one (66.8 %).
 
-The search finds the large cases, not a line that is 10 % too low. It cannot
+### One tag per cost line (#156)
+
+Four companies tagged each line of their cost of revenue apart in their older
+filings, and the order of preference read one line only. `COMPANY_COSTS` gives
+them rules of their own, up to the last period concerned, for the 10-Qs as for
+the 10-Ks. The tags only they need are stored for them alone
+(`COMPANY_CONCEPTS` of `sec-fundamentals`). When one of the lines is not
+tagged there is no row, rather than a part of the cost.
+
+| Company | Until | Cost of revenue | Last fiscal year: before, now (millions) |
+|---|---|---|---|
+| C.H. Robinson | 2018-03-31 | all its costs less personnel and other overheads | 2017: 1,244, 12,501 |
+| Cadence | 2012-12-29 | products + services + maintenance | 2012: 73, 191 |
+| IQVIA | 2017-12-31 | services + reimbursed expenses, which are in its revenue | 2017: 4,622, 6,301 |
+| SBA | 2012-12-31 | `CostOfGoodsAndServicesSold` before `CostOfRevenue` (0.2 million); towers + services in the filings before mid-2011 | 2012: 0.2, 280 |
+
+C.H. Robinson's purchased transportation has a tag of its own, which the
+company facts API leaves out, hence the difference: its statement has four
+lines of costs. It equals the revenue net of transportation and products the
+company publishes for 2014 to 2017, and, for 2025, the split cost its 10-K
+proves (13,503). It is not derived for the filings that do not tag the cost of
+the products: its 10-Qs of August and November 2018 tag the net revenue as
+`Revenues` (574 for 3,710), so their `revenue` item is too low.
+
+Checked on 2026-12-28 on the company facts of the four: 300 costs and as many
+gross profits change, none appears or disappears, and no other item moves. For
+Cadence, IQVIA and SBA, revenue less this cost and the other tagged lines gives
+the operating income of every fiscal year, except Cadence's 2008, where some
+50 million of 2,612 is left without a tag.
+
+### What the search does not find
+
+It finds the large cases, not a line that is 10 % too low. It cannot
 judge a year with neither an operating income nor a total of the costs (33
 companies, 17 of them for every year), and the past members were not searched.
 

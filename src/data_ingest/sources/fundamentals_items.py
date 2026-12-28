@@ -82,7 +82,9 @@ Income statement and cash flows (durations):
   proves to be a part of the cost (American Tower, Crown Castle, Regeneron).
   Where the statement shows other costs of what is sold and the whole cannot
   be proved, the tag is not read and there is no row (`PARTIAL_COSTS`, 18
-  companies, #148), unless the filing tags its own `GrossProfit`.
+  companies, #148), unless the filing tags its own `GrossProfit`. Four
+  companies tagged each line of their cost apart in their older filings: their
+  lines are added up, up to a date (`COMPANY_COSTS`, #156).
 - `gross_profit` (Novy-Marx 2013: revenue minus cost of goods sold):
   `GrossProfit`, else `revenue - cost_of_goods_sold` as mapped above (both
   needed, from the same filing and period).
@@ -208,11 +210,13 @@ CIKS_PER_FRAME = 50
 class Rule:
     """One way of getting an item: the tags it adds and subtracts. Every tag
     in `plus` and `minus` must be present, except those in `optional`, which
-    count as zero when absent. `concept` names the tags actually used."""
+    count as zero when absent. Those in `requires` must be present too, and are
+    not added. `concept` names the tags actually used."""
 
     plus: Tuple[str, ...]
     minus: Tuple[str, ...] = ()
     optional: Tuple[str, ...] = ()
+    requires: Tuple[str, ...] = ()
 
 
 def tag(name: str) -> Rule:
@@ -253,6 +257,42 @@ PARTIAL_COSTS: Dict[int, Optional[date]] = {
     40545: None,  # General Electric: insurance losses
     1543151: None,  # Uber: operations and support
     1559720: None,  # Airbnb: operations and support
+}
+
+
+#: Companies that tagged each line of their cost of revenue apart, where the
+#: order of `DURATION_ITEMS` reads one line only: the last period end concerned,
+#: and the rules that replace it until then. No rule applies: no row, not one line.
+#: Checked against the other lines of the statement (docs/fundamentals-items.md, #156).
+COMPANY_COSTS: Dict[int, Tuple[date, Sequence[Rule]]] = {
+    # C.H. Robinson: products sold, and purchased transportation (nine times
+    # larger), a tag of its own that the company facts leave out. They are all
+    # its costs but two, the personnel and the other overheads. Only where the
+    # products are tagged: its 10-Qs of 2018 without them tag as `Revenues` the
+    # revenue net of the transportation.
+    1043277: (date(2018, 3, 31), (
+        Rule(("CostsAndExpenses",), ("LaborAndRelatedExpense", "OtherSellingGeneralAndAdministrativeExpense"),
+             requires=("CostOfGoodsSold",)),
+        Rule(("CostsAndExpenses",), ("LaborAndRelatedExpense", "SellingGeneralAndAdministrativeExpense"),
+             requires=("CostOfGoodsSold",)),
+    )),
+    # Cadence: products, services, maintenance.
+    813672: (date(2012, 12, 29), (
+        Rule(("CostOfGoodsSold", "TechnologyServicesCosts", "CostOfServicesMaintenanceCosts")),
+    )),
+    # IQVIA (Quintiles): services, and the expenses its clients reimburse, which
+    # are in its revenue. `CostOfRevenue` (2013) and the last tag (from 2019) are totals.
+    1478242: (date(2017, 12, 31), (
+        Rule(("CostOfServices", "CostOfReimbursableExpense")),
+        tag("CostOfRevenue"),
+        tag("CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization"),
+    )),
+    # SBA: towers and site development. Its `CostOfRevenue` is 0.2 million then;
+    # later it is the total, and `CostOfGoodsAndServicesSold` a part.
+    1034054: (date(2012, 12, 31), (
+        tag("CostOfGoodsAndServicesSold"),
+        Rule(("CostOfServices", "DirectCostsOfLeasedAndRentedPropertyOrEquipment")),
+    )),
 }
 
 
@@ -338,7 +378,8 @@ ITEMS: Tuple[str, ...] = (
 def usd_concepts_read() -> List[str]:
     """The XBRL concepts the mapping reads in USD."""
     names = {"GrossProfit", "DebtLongtermAndShorttermCombinedAmount"}
-    for rules in (*INSTANT_ITEMS.values(), *DEBT_CURRENT_PARTS, *DURATION_ITEMS.values()):
+    for rules in (*INSTANT_ITEMS.values(), *DEBT_CURRENT_PARTS, *DURATION_ITEMS.values(),
+                  *(rules for _, rules in COMPANY_COSTS.values())):
         for rule in rules:
             names.update(rule.plus)
             names.update(rule.minus)
@@ -366,6 +407,8 @@ def _apply(wide: pd.DataFrame, rule: Rule) -> Tuple[pd.Series, pd.Series]:
     terms = [(c, 1.0) for c in rule.plus] + [(c, -1.0) for c in rule.minus]
     value = pd.Series(0.0, index=wide.index)
     applies = pd.Series(True, index=wide.index)
+    for concept in rule.requires:
+        applies &= wide[concept].notna() if concept in wide.columns else False
     used = pd.Series("", index=wide.index, dtype=object)
     any_present = pd.Series(False, index=wide.index)
     for concept, sign in terms:
@@ -454,6 +497,18 @@ def _partial_cost(wide: pd.DataFrame) -> np.ndarray:
     return partial & wide["GrossProfit"].isna().to_numpy() if "GrossProfit" in wide.columns else partial
 
 
+def _company_costs(wide: pd.DataFrame, value: pd.Series, concept: pd.Series) -> Tuple[pd.Series, pd.Series]:
+    """The cost of revenue, with the rules of `COMPANY_COSTS` where they hold."""
+    ciks = wide.index.get_level_values("cik")
+    ends = pd.to_datetime(wide.index.get_level_values("period_end"))
+    for cik, (until, rules) in COMPANY_COSTS.items():
+        concerned = (ciks == cik) & (ends <= pd.Timestamp(until))
+        if concerned.any():
+            v, c = _coalesce(wide, (tag(SPLIT_COST), *rules))
+            value, concept = value.where(~concerned, v), concept.where(~concerned, c)
+    return value, concept
+
+
 def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> List[pd.DataFrame]:
     """The items read in USD, one frame per item (none when no row)."""
     if facts.empty:
@@ -475,8 +530,10 @@ def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> Li
         results[item] = (v.where(instant), c.where(instant))
     for item, rules in DURATION_ITEMS.items():
         v, c = _coalesce(wide, rules)
-        if item == "cost_of_goods_sold" and formulas is not None:
-            c = c.where(c != SPLIT_COST, formulas)
+        if item == "cost_of_goods_sold":
+            v, c = _company_costs(wide, v, c)
+            if formulas is not None:
+                c = c.where(c != SPLIT_COST, formulas)
         results[item] = (v.where(~instant), c.where(~instant))
 
     tagged_v, tagged_c = results["debt_current"]
@@ -494,8 +551,8 @@ def _usd_items(facts: pd.DataFrame, splits: Optional[pd.DataFrame] = None) -> Li
     rev_v, rev_c = results["revenue"]
     cogs_v, cogs_c = results["cost_of_goods_sold"]
     both = rev_v.notna() & cogs_v.notna()
-    if formulas is not None:  # "revenue - (A + B)"
-        cogs_c = cogs_c.where(~cogs_c.eq(formulas), "(" + formulas + ")")
+    several = cogs_c.str.contains(" ", regex=False, na=False)  # "revenue - (A + B)"
+    cogs_c = cogs_c.where(~several, "(" + cogs_c.fillna("") + ")")
     gp_v = gp_tag.where(gp_tag.notna(), (rev_v - cogs_v).where(both))
     gp_c = pd.Series(np.where(gp_tag.notna(), "GrossProfit",
                               np.where(both, rev_c.fillna("") + " - " + cogs_c.fillna(""), None)),
