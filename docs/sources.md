@@ -545,6 +545,19 @@ rows at all.
 - **ETFs and stocks have no tighter rule**: a split or a special dividend moves
   the strikes of real contracts off the listing grid.
   `scripts/check_strike_grid.py` counts theirs that are not multiples of 0.50.
+- **What the scan of 28 December 2026 found** (`scripts/check_strike_grid.py
+  --files`, the four tables, every ticker): two sessions, both in the history,
+  none in the snapshot. The vendors' files hold exactly as many of these rows as
+  the tables, so the load is not at fault.
+  - 2024-07-09, ThetaData: 4,927 of ^SPX's 27,776 raw rows and 4,497 of ^XSP's
+    17,523. The file is corrupt.
+  - 2023-08-16: 38 raw rows of ^SPX, in ThetaData's file and in OptionsDX's, from
+    1,206 to 5,628 in both. Two vendors with the same rows point to what they
+    share, the exchange's feed or a listing made by mistake, not to a corrupt file.
+    Which one is not known; they are flagged all the same.
+  - QQQ has strikes that are not multiples of 0.50 in 2014-2016 and from 2023, with
+    the same counts from ThetaData and the GitHub mirror in 2023 and 2024
+    (18,414 and 527,326 rows): real contracts, which a tighter rule would lose.
 - **A corrupt strike that falls on the grid is not seen.** A session with many
   strikes off it is to be reloaded, not only filtered.
 - **Sessions computed before the rule keep their rows** until they are
