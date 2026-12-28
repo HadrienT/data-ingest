@@ -58,7 +58,7 @@ import pandas as pd
 from ._expiries import monthly_expiry
 from ._yfinance_common import download_daily_ohlcv
 from ..core.source import Source, Window
-from ..core.spec import Column, TableSpec, WriteMode
+from ..core.spec import Column, Dataset, TableSpec, WriteMode
 
 logger = logging.getLogger("data_ingest.index_futures")
 
@@ -101,6 +101,12 @@ class IndexFuturesDaily(Source):
     schedule_timezone = "America/New_York"
     lookback_days = 5
     catch_up_on = "date"
+    #: The whole table, and each root on its own (`index-futures-daily:MES`): when
+    #: one root is late, its dataset says so, the whole table's does not (#65).
+    coverage = (
+        Dataset("index-futures-daily"),
+        *(Dataset(f"index-futures-daily:{root}", where=(("root", root),)) for root in ROOTS),
+    )
 
     table = TableSpec(
         schema="prices",
