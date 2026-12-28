@@ -84,6 +84,7 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
             "CostOfServices",
             "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
             "GrossProfit",
+            "CostsAndExpenses",
             "ResearchAndDevelopmentExpense",
             "SellingGeneralAndAdministrativeExpense",
             "OperatingIncomeLoss",
@@ -162,8 +163,7 @@ CONCEPTS: Tuple[Tuple[str, str], ...] = tuple(
 COMPANY_CONCEPTS: Dict[int, Tuple[Tuple[str, str], ...]] = {
     cik: tuple(("us-gaap", c) for c in concepts)
     for cik, concepts in {
-        1043277: ("CostsAndExpenses", "LaborAndRelatedExpense",  # C.H. Robinson
-                  "OtherSellingGeneralAndAdministrativeExpense"),
+        1043277: ("LaborAndRelatedExpense", "OtherSellingGeneralAndAdministrativeExpense"),  # C.H. Robinson
         813672: ("TechnologyServicesCosts", "CostOfServicesMaintenanceCosts"),  # Cadence
         1478242: ("CostOfReimbursableExpense",),  # IQVIA
         1034054: ("DirectCostsOfLeasedAndRentedPropertyOrEquipment",),  # SBA
