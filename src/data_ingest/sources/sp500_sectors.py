@@ -71,7 +71,7 @@ from the day of the filing to the next 10-K that shows another.
   `Other` in the twelve industries. The two schemes do not agree by design.
 - The CIK of a stay is that of its last years (`sp500-delistings`): before a
   change of registrant the SIC is unknown (Alphabet before 2016), and so it
-  is for the members of the 1990s whose company no free list names.
+  is before a company's first 10-K on EDGAR, in 1993 to 1997.
 
 **Two files, one published.** scripts/refresh_sp500_sectors.py regenerates
 both, after refresh_sp500_membership.py and refresh_sp500_ciks.py:

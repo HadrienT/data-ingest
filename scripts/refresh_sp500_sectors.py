@@ -7,7 +7,7 @@ files of which one is published:
 
 Run by hand after refresh_sp500_membership.py and refresh_sp500_ciks.py:
 
-    SEC_USER_AGENT="Name email" python scripts/refresh_sp500_sectors.py [--cache DIR] [--full]
+    SEC_USER_AGENT="Name email" python scripts/refresh_sp500_sectors.py [--cache DIR] [--full] [--sic-only]
 
 Sources, both free:
   gics   English Wikipedia (CC BY-SA 4.0), the history of "List of S&P 500
@@ -26,6 +26,7 @@ Downloads: about 70 requests of 25 revisions to Wikipedia, seven seconds
 apart (its API answers 429 to a faster reader), and from EDGAR one listing per
 company plus one header per new 10-K. Without --full the SIC codes of the
 committed file are kept and only the 10-Ks filed since it was made are read; a
+--sic-only leaves Wikipedia and the gics file alone. A
 full run reads about 15,000 headers, an hour and a half at three a second.
 Do not run it at the same time as the SEC sources (Saturday 04:30 and 05:00
 UTC, Sunday 06:00): they share the address the SEC counts requests by, and it
@@ -420,13 +421,13 @@ def french_industries(n: int) -> List[Tuple[str, int, int]]:
 
 def build(stays: pd.DataFrame, ciks: Dict[tuple, int], revisions, sics: Dict[int, List[Seen]], ff12, ff49,
           as_of: date) -> pd.DataFrame:
-    """Both schemes over every stay."""
-    sub_sector = sub_industry_sectors(revisions)
+    """Both schemes over every stay, or `sic` alone when `revisions` is None."""
+    sub_sector = sub_industry_sectors(revisions) if revisions is not None else {}
     rows = []
     for stay in stays.itertuples(index=False):
         start, end = stay.date_added, stay.date_removed
         seen = []
-        for day, revid, members in revisions:
+        for day, revid, members in revisions or ():
             if day < start or (end is not None and day >= end):
                 continue
             sector, sub = members.get(symbol_on(stay.ticker, day), (None, None))
@@ -436,6 +437,8 @@ def build(stays: pd.DataFrame, ciks: Dict[tuple, int], revisions, sics: Dict[int
         cik = ciks.get((stay.ticker, stay.date_added))
         for scheme, spells in (("gics", gics_spells(start, end, seen)),
                                ("sic", sic_spells(start, end, sics.get(cik, []), ff12, ff49))):
+            if scheme == "gics" and revisions is None:
+                continue
             rows += [{"scheme": scheme, "ticker": stay.ticker, **spell} for spell in spells]
     frame = pd.DataFrame(rows).sort_values(["scheme", "ticker", "valid_from"]).reset_index(drop=True)
     frame = frame.astype(object).where(frame.notna(), None)
@@ -451,7 +454,7 @@ def coverage(frame: pd.DataFrame, stays: pd.DataFrame, years: Iterable[int]) -> 
         day = max(date(year, 1, 2), date(1996, 1, 2))
         members = sp500_membership.members_on(stays, day)
         row = {"year": year, "members": len(members)}
-        for scheme in ("gics", "sic"):
+        for scheme in sorted(set(frame["scheme"])):
             sectors = sp500_sectors.sectors_on(frame, scheme, day)
             if set(sectors) != members:
                 raise RuntimeError(f"{scheme} on {day}: rows for {sorted(set(sectors) ^ members)[:5]} and no stay, or the reverse")
@@ -464,6 +467,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cache", type=Path, help="keep Wikipedia's revisions in this directory")
     parser.add_argument("--full", action="store_true", help="read the SIC code of every 10-K again")
+    parser.add_argument("--sic-only", action="store_true", help="leave the gics file as it is, and Wikipedia unread")
     args = parser.parse_args()
     if args.cache:
         args.cache.mkdir(parents=True, exist_ok=True)
@@ -485,12 +489,15 @@ def main() -> int:
         since = old["as_of"].max()
         known = known_sics(old, stays, ciks)
 
-    frame = build(stays, ciks, Wikipedia(args.cache).revisions(), read_sics(SecClient(), spans, known, since),
+    frame = build(stays, ciks, None if args.sic_only else Wikipedia(args.cache).revisions(),
+                  read_sics(SecClient(), spans, known, since),
                   french_industries(12), french_industries(49), today)
     print(coverage(frame, stays, range(1996, today.year + 1)).to_string(index=False))
     print(Counter(zip(frame["scheme"], frame["evidence"])))
     GICS_FILE.parent.mkdir(parents=True, exist_ok=True)
     for scheme, path in (("gics", GICS_FILE), ("sic", SIC_FILE)):
+        if scheme == "gics" and args.sic_only:
+            continue
         part = frame[frame["scheme"] == scheme]
         part.to_csv(path, index=False)
         print(f"{path}: {len(part)} spells")
