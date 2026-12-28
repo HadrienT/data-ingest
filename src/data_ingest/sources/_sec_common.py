@@ -38,7 +38,9 @@ FORM_INDEX_URL = "https://www.sec.gov/Archives/edgar/full-index/{year}/QTR{quart
 
 #: Seconds between two requests: ~7 per second, under the SEC's limit of 10.
 MIN_INTERVAL = 0.15
-MAX_RETRIES = 4
+MAX_RETRIES = 6
+#: Before the second try, then doubled: 2, 4, 8, 16, 32 seconds. EDGAR answered
+#: 502 four times in 12 seconds for one filing on 2026-12-28, and was fine later.
 RETRY_BACKOFF_SECONDS = 2.0
 
 #: The annual and quarterly reports, and their amendments. 20-F / 40-F
@@ -54,6 +56,10 @@ def normalize_ticker(ticker: str) -> str:
 def sp500_tickers() -> List[str]:
     """Today's members of the S&P 500."""
     return sp500_members()
+
+
+class EdgarUnavailable(RuntimeError):
+    """EDGAR did not answer a request, after every retry."""
 
 
 class SecClient:
@@ -109,8 +115,9 @@ class SecClient:
                 if response.status_code < 400:
                     return response
                 logger.warning("%s: HTTP %d (attempt %d)", url, response.status_code, attempt)
-            time.sleep(RETRY_BACKOFF_SECONDS * attempt)
-        raise RuntimeError(f"EDGAR request failed {MAX_RETRIES} times: {url}")
+            if attempt < MAX_RETRIES:
+                time.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
+        raise EdgarUnavailable(f"EDGAR request failed {MAX_RETRIES} times: {url}")
 
     def ticker_to_cik(self) -> Dict[str, int]:
         """Every ticker EDGAR knows, normalised, mapped to its CIK."""

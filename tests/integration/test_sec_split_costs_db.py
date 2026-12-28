@@ -15,6 +15,7 @@ from data_ingest.core.database import Database
 from data_ingest.core.runner import run_source
 from data_ingest.core.source import Window
 from data_ingest.sources import sec_split_costs
+from data_ingest.sources._sec_common import EdgarUnavailable
 from data_ingest.sources._xbrl import Fact, FilingXbrl
 from data_ingest.sources.fundamentals_items import FundamentalsItems
 from data_ingest.sources.sec_fundamentals import SecFundamentals
@@ -107,15 +108,74 @@ def test_only_the_10ks_without_a_total_cost_are_read(db, edgar):
     _write_facts(db, ("no-cost", NEW, "10-K", income), ("tagged", NEW, "10-K", {**income, "CostOfRevenue": 600}),
                  ("quarter", NEW, "10-Q", income), ("old", OLD, "10-K", income))
     filings["no-cost"] = _filing(600, 300, 950)
-    run_source(db, _Splits(), Window.recent(30))
-    assert asked == ["no-cost"]
-    assert _query(db, "SELECT accession, status, value FROM {s}.sec_split_costs") == [("no-cost", "verified", 900)]
-
-    asked.clear()
     run_source(db, _Splits(), Window.everything())
     assert asked == ["old", "no-cost"]
+    assert _query(db, "SELECT accession, status, value FROM {s}.sec_split_costs WHERE accession = 'no-cost'") == [
+        ("no-cost", "verified", 900)]
     assert _query(db, "SELECT accession, status, value, detail FROM {s}.sec_split_costs WHERE accession = 'old'") == [
         ("old", "no_split_cost", None, "no XBRL instance")]
+
+
+def test_a_routine_run_reads_the_recent_10ks_and_those_never_read(db, edgar):
+    _, asked = edgar
+    income = {"NetIncomeLoss": 10, "Revenues": 1000}
+    _write_facts(db, ("old", OLD, "10-K", income))
+    run_source(db, _Splits(), Window.recent(30))  # no table yet
+    _write_facts(db, ("old", OLD, "10-K", income), ("older", OLD - timedelta(days=365), "10-K", income),
+                 ("new", NEW, "10-K", income))
+    asked.clear()
+    run_source(db, _Splits(), Window.recent(30))
+    assert asked == ["older", "new"]
+    asked.clear()
+    run_source(db, _Splits(), Window.recent(30))
+    assert asked == ["new"]
+
+
+def _broken(monkeypatch, failures):
+    """EDGAR fails `failures[accession]` times for a filing. Returns those asked for."""
+    asked = []
+
+    def fetch(client, cik, accession):
+        asked.append(accession)
+        if failures.get(accession, 0) > 0:
+            failures[accession] -= 1
+            raise EdgarUnavailable("HTTP 502")
+        return None
+
+    monkeypatch.setattr(sec_split_costs, "fetch_filing", fetch)
+    return asked
+
+
+def test_a_filing_edgar_does_not_serve_is_skipped_and_read_later(db, monkeypatch, caplog):
+    income = {"NetIncomeLoss": 10}
+    _write_facts(db, *((a, OLD, "10-K", income) for a in ("a", "b", "c")))
+    asked = _broken(monkeypatch, {"a": 1, "b": 2})
+    run_source(db, _Splits(), Window.everything())
+    assert asked == ["a", "b", "c", "a", "b"]  # once more at the end
+    assert _query(db, "SELECT accession FROM {s}.sec_split_costs ORDER BY 1") == [("a",), ("c",)]
+    assert "1 filings not read, left to the next run: 1 b" in caplog.text
+    asked.clear()
+    run_source(db, _Splits(), Window.recent(30))
+    assert asked == ["b"]
+
+
+def test_a_failed_reread_keeps_the_row_already_stored(db, edgar, monkeypatch):
+    edgar[0]["a"] = _filing(600, 300, 950)
+    _write_facts(db, ("a", OLD, "10-K", {"NetIncomeLoss": 10}))
+    run_source(db, _Splits(), Window.everything())
+    _broken(monkeypatch, {"a": 9})
+    run_source(db, _Splits(), Window.everything())
+    assert _query(db, "SELECT status, value FROM {s}.sec_split_costs") == [("verified", 900)]
+
+
+def test_the_run_stops_when_edgar_is_down_and_keeps_what_it_read(db, monkeypatch):
+    names = [f"f{i:02d}" for i in range(2 + sec_split_costs.MAX_FAILURES_IN_A_ROW)]
+    _write_facts(db, *((a, OLD, "10-K", {"NetIncomeLoss": 10}) for a in names))
+    asked = _broken(monkeypatch, {a: 9 for a in names[1:]})
+    with pytest.raises(EdgarUnavailable, match="without --full"):
+        run_source(db, _Splits(), Window.everything())
+    assert asked == names[:-1]
+    assert _query(db, "SELECT accession FROM {s}.sec_split_costs") == [("f00",)]
 
 
 def test_every_10k_of_a_company_with_partial_totals_is_read(db, edgar, monkeypatch):
