@@ -483,18 +483,22 @@ class SecSplitCosts(Source):
         if skipped:
             logger.info("%s: %d filings skipped, tried once more", self.name, len(skipped))
             missing: List[tuple] = []
-            yield from self._read(client, skipped, missing)
+            try:
+                yield from self._read(client, skipped, missing)
+            except EdgarUnavailable as exc:  # all the others are read: not a failed run
+                logger.warning("%s: %s", self.name, exc)
             if missing:
-                logger.warning("%s: %d filings not read, left to the next run: %s", self.name, len(missing),
-                               ", ".join(f"{cik} {accession}" for cik, accession, *_ in missing))
+                logger.warning("%s: %d of %d filings not read, left to the next run: %s", self.name, len(missing),
+                               len(due), ", ".join(f"{cik} {accession}" for cik, accession, *_ in missing))
 
     def _read(self, client: SecClient, filings: Sequence[tuple], skipped: List[tuple]) -> Iterator[pd.DataFrame]:
         """The rows of the filings, a frame for each `FILINGS_PER_FRAME`; those
-        that could not be read are added to `skipped`."""
+        that could not be read are added to `skipped`, and with them all those
+        that remain when it gives up."""
         in_a_row = 0
         for i in range(0, len(filings), FILINGS_PER_FRAME):
             rows: List[tuple] = []
-            for filing in filings[i:i + FILINGS_PER_FRAME]:
+            for n, filing in enumerate(filings[i:i + FILINGS_PER_FRAME], start=i + 1):
                 try:
                     rows.extend(self._rows(client, *filing))
                     in_a_row = 0
@@ -504,13 +508,15 @@ class SecSplitCosts(Source):
                     in_a_row += 1
                     if in_a_row == MAX_FAILURES_IN_A_ROW:
                         # What was read is kept.
+                        skipped.extend(filings[n:])
                         if rows:
                             yield self._frame(rows)
                         raise EdgarUnavailable(f"{in_a_row} filings in a row could not be read; "
                                                "run again without --full to resume") from exc
             frame = self._frame(rows)
-            logger.info("%s: %d of %d filings read, %s", self.name, min(i + FILINGS_PER_FRAME, len(filings)),
-                        len(filings), frame["status"].value_counts().to_dict())
+            logger.info("%s: %d of %d filings done, %d skipped so far, %s", self.name,
+                        min(i + FILINGS_PER_FRAME, len(filings)), len(filings), len(skipped),
+                        frame["status"].value_counts().to_dict())
             yield frame
 
     def _frame(self, rows: List[tuple]) -> pd.DataFrame:

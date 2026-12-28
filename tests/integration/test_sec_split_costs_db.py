@@ -153,10 +153,21 @@ def test_a_filing_edgar_does_not_serve_is_skipped_and_read_later(db, monkeypatch
     run_source(db, _Splits(), Window.everything())
     assert asked == ["a", "b", "c", "a", "b"]  # once more at the end
     assert _query(db, "SELECT accession FROM {s}.sec_split_costs ORDER BY 1") == [("a",), ("c",)]
-    assert "1 filings not read, left to the next run: 1 b" in caplog.text
+    assert "1 of 3 filings not read, left to the next run: 1 b" in caplog.text
     asked.clear()
     run_source(db, _Splits(), Window.recent(30))
     assert asked == ["b"]
+
+
+def test_many_filings_still_unreadable_at_the_end_do_not_fail_the_run(db, monkeypatch, caplog):
+    # Never enough in a row to stop the first pass; all in a row in the second.
+    names = [f"f{i:02d}" for i in range(2 * sec_split_costs.MAX_FAILURES_IN_A_ROW + 4)]
+    bad = names[1::2]
+    _write_facts(db, *((a, OLD, "10-K", {"NetIncomeLoss": 10}) for a in names))
+    _broken(monkeypatch, {a: 9 for a in bad})
+    run_source(db, _Splits(), Window.everything())
+    assert [a for a, in _query(db, "SELECT accession FROM {s}.sec_split_costs ORDER BY 1")] == names[::2]
+    assert f"{len(bad)} of {len(names)} filings not read" in caplog.text
 
 
 def test_a_failed_reread_keeps_the_row_already_stored(db, edgar, monkeypatch):
