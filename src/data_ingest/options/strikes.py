@@ -23,6 +23,9 @@ are not multiples of 0.50, so that a rule can be measured before it is written.
 What this cannot see: a corrupt strike that falls on the grid. A session with
 many strikes off it is to be reloaded, not only filtered.
 
+Nor is it proof of a corrupt file: the 38 rows of 2023-08-16 are in two vendors'
+files alike (docs/sources.md, "Impossible strikes").
+
 Sources. SPX: an interval of no less than $5.00 is the general rule for index
 options (SEC release 34-104390, 3 December 2025, p. 2), and every ^SPX session
 stored from 2010-01-04 to 2026-12-18 but the two of #124 obeys it (23.8 M
