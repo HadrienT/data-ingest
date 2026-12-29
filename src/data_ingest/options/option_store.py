@@ -285,6 +285,16 @@ def locked(folder: Path, parts: Iterable[Part], wait: bool = True) -> Iterator[N
             lock.close()
 
 
+def let_read(path: Path) -> None:
+    """Lets every user of the machine read a file or enter a folder, whatever
+    the umask of its writer: the consumers' containers run as another one
+    (quant-modeling's API). Only its owner can."""
+    mode = path.stat().st_mode & 0o7777
+    wanted = mode | (0o555 if path.is_dir() else 0o444)
+    if mode != wanted:
+        path.chmod(wanted)
+
+
 def _partial(path: Path) -> Path:
     return path.with_suffix(".partial")
 
@@ -294,6 +304,8 @@ def prepare(folder: Path, part: Part, content: pa.Table, sessions: Sessions) -> 
     holds its lock."""
     path = path_of(folder, part)
     path.parent.mkdir(parents=True, exist_ok=True)
+    for made in (folder, *(folder.joinpath(*part[:n]) for n in (1, 2, 3))):
+        let_read(made)
     partial = _partial(path)
     text = {"format": FORMAT, "sessions": dict(sorted(sessions.items())),
             "copied_at": datetime.now().astimezone().isoformat(timespec="seconds")}
@@ -302,6 +314,7 @@ def prepare(folder: Path, part: Part, content: pa.Table, sessions: Sessions) -> 
                               write_page_checksum=True) as writer:
             writer.write_table(content, row_group_size=ROW_GROUP)
             writer.add_key_value_metadata({FOOTER: json.dumps(text).encode()})
+        let_read(partial)
         with open(partial, "rb") as f:
             os.fsync(f.fileno())
         if footer(partial) != text or not same(content, read_file(partial)):

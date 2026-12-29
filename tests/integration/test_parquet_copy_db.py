@@ -163,6 +163,21 @@ def test_status_waits_for_a_write_about_to_commit(db, tmp_path, monkeypatch):
     assert run("status", tmp_path) == 0
 
 
+def test_other_users_may_read_whatever_the_umask(db, tmp_path):
+    root = tmp_path / "files"
+    before = os.umask(0o077)
+    try:
+        assert run("copy", root) == 0
+        held = [root, *(p for t in copying.TABLES for p in (root / t, *(root / t).rglob("*")))]
+        assert len(held) > 8 and all(p.stat().st_mode & 0o005 == (0o005 if p.is_dir() else 0o004) for p in held)
+        for p in held:
+            p.chmod(0o700 if p.is_dir() else 0o600)
+        assert run("copy", root) == 0  # which has nothing to write
+        assert all(p.stat().st_mode & 0o004 for p in held)
+    finally:
+        os.umask(before)
+
+
 def test_emptied_tables_empty_nothing(db, tmp_path):
     run("copy", tmp_path)
     before = stamps(tmp_path)

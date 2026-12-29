@@ -40,6 +40,10 @@ refuses anything else. Every page of a file has a checksum, which readers verify
 flipped bit on the disk is an error, not another price. (Format 2 of the footer: the
 files copied before 29 December 2026 are of format 1, and `copy` writes them again.)
 
+They belong to `AIRFLOW_UID` and every user of the machine may read them, whatever
+the writer's umask: quant-modeling's container runs as another user. `copy` gives
+that right again to files that lack it.
+
 ## The settings
 
 | `OPTION_STORE` | The loads and the vols write | They read | Back to the previous step |

@@ -49,7 +49,7 @@ from psycopg import sql
 
 from . import option_files
 from .option_files import FORMAT, TABLES, Part, Sessions, path_of
-from .option_store import Mismatch, Store, check_keys, footer, locked, prepare, publish, read_file, same, store
+from .option_store import Mismatch, Store, check_keys, footer, let_read, locked, prepare, publish, read_file, same, store
 
 logger = logging.getLogger("data_ingest.parquet_copy")
 
@@ -225,6 +225,8 @@ def copy(conn: psycopg.Connection, root: Path, tables: Sequence[str] = TABLES, l
     root.mkdir(parents=True, exist_ok=True)
     with only_one(root):
         _remove_partials(root)
+        for held in (root, *(p for table in TABLES for p in (root / table, *(root / table).rglob("*")) if p.exists())):
+            let_read(held)
         for table in tables:
             schema, wanted = schema_of(conn, table), registry(conn, table)
             conn.rollback()
