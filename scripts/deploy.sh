@@ -103,6 +103,24 @@ if [[ -d "$deribit_dir" ]]; then
     fail "$deribit_dir is owned by uid $owner, the Deribit recorder runs as $capture_uid: chown the directory"
 fi
 
+# The option history's files (docs/option-parquet.md), written by Airflow.
+parquet_dir="$(env_value PARQUET_DIR)"
+parquet_dir="${parquet_dir:-./data/parquet}"
+[[ $CHECK_ONLY -eq 1 ]] || mkdir -p "$parquet_dir"
+if [[ -d "$parquet_dir" ]]; then
+  # The folder and its locks included. A load may rename a file meanwhile, and a
+  # folder may be closed to this user: neither is a reason to stop a deploy.
+  stray="$(find "$parquet_dir" -ignore_readdir_race ! -uid "$uid" -print -quit 2>/dev/null || true)"
+  if [[ -n "$stray" ]]; then
+    problem="$stray is not owned by uid $uid, as whom Airflow writes the option history: docker run --rm -v \"$(realpath "$parquet_dir"):/p\" alpine chown -R $uid:0 /p"
+    # Until the files are written, their owner stops nothing.
+    case "$(env_value OPTION_STORE)" in
+      "" | postgres) echo "⚠ $problem" ;;
+      *) fail "$problem" ;;
+    esac
+  fi
+fi
+
 COMMIT_SHA="$(git rev-parse --short HEAD)"
 if [[ $CHECK_ONLY -eq 1 ]]; then
   echo "✓ ready to deploy $COMMIT_SHA (--check: nothing built or restarted)"

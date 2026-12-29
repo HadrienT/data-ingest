@@ -34,6 +34,11 @@ back, over the source's lookback. For a source that declares `catch_up_on`
 (the daily price sources), that run starts at the last date stored instead
 when it is older: a two-week outage is fetched whole, not left as a hole.
 
+`option_files_check` (`airflow/dags/option_files_dag.py`) is the one DAG of this
+repository that is not a source: after each ThetaData load, it checks the
+Parquet files of the option history against their registries and the tables
+([`option-parquet.md`](option-parquet.md)).
+
 ### Jobs for other projects
 
 Two DAGs schedule work that belongs to other repositories and import nothing from

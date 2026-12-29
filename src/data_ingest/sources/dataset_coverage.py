@@ -48,7 +48,7 @@ logger = logging.getLogger("data_ingest.dataset_coverage")
 def last_day(conn: psycopg.Connection, source: Source, dataset: Dataset):
     """The latest date of `dataset` in `source`'s table, None when the table
     does not exist or the slice is empty."""
-    table = source.table
+    table = source.dated_table
     if conn.execute("SELECT to_regclass(%s)", (table.qualified,)).fetchone()[0] is None:
         return None
     where = sql.SQL("")

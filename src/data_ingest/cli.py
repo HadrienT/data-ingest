@@ -7,6 +7,7 @@
     ingest run dtcc-swap-rates --since 2025-06-02 --until 2025-06-13 --dry-run
                                       what a run would change, writing nothing
     ingest status                     what is stored, per source
+    ingest parquet-copy copy          fill the Parquet files of the option history from Postgres
     ingest capture                    record Bitstamp order books until stopped
     ingest capture-verify FILE        replay a recorded day against the exchange's snapshots
 """
@@ -24,10 +25,11 @@ from pathlib import Path
 from typing import List, Optional
 
 from .config import (CAPTURE_DIR, CAPTURE_MAX_DAYS, CAPTURE_MAX_GB, DERIBIT_BOARDS_MAX_GB, DERIBIT_DIR,
-                     DERIBIT_TRADES_MAX_GB, LOG_FORMAT, LOG_LEVEL, dsn)
+                     DERIBIT_TRADES_MAX_GB, LOG_FORMAT, LOG_LEVEL, PARQUET_DIR, PARQUET_MIN_FREE_GB, dsn)
 from .core.database import Database, read_only
 from .core.runner import routine_window, run_order, run_source
 from .core.source import Window
+from .options import parquet_copy
 from .registry import all_sources, get_source
 
 logger = logging.getLogger("data_ingest")
@@ -139,7 +141,8 @@ def stored(db: Database, source, exact_limit: int = EXACT_COUNT_LIMIT) -> Stored
             rows, how = db.row_count(source.table, where), "counted"
     if dated is None:
         return Stored(rows, how)
-    found = db.bounds(source.table, dated, where, indexed_only=rows >= exact_limit)
+    large = rows >= exact_limit and source.load_registry is None
+    found = db.bounds(source.dated_table, dated, where, indexed_only=large)
     if found is None:
         return Stored(rows, how, bounded=False)
     return Stored(rows, how, *found)
@@ -155,11 +158,16 @@ def status_line(name: str, table: str, s: Stored) -> str:
 def cmd_status(_args: argparse.Namespace) -> int:
     db = Database(dsn())
     for source in all_sources():
-        if not db.table_exists(source.table):
+        if not db.table_exists(source.dated_table):
             print(f"{source.name:<16} {source.table.qualified:<22} not created yet")
             continue
         print(status_line(source.name, source.table.qualified, stored(db, source)))
     return 0
+
+
+def cmd_parquet_copy(args: argparse.Namespace) -> int:
+    parquet_copy.stop_on_signals()
+    return parquet_copy.run(args, dsn())
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
@@ -229,6 +237,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.set_defaults(func=cmd_run)
 
     sub.add_parser("status", help="show what is stored").set_defaults(func=cmd_status)
+
+    parquet = sub.add_parser("parquet-copy", help="the Parquet copy of the option history (docs/option-parquet.md)")
+    parquet_copy.add_arguments(parquet, PARQUET_DIR, PARQUET_MIN_FREE_GB)
+    parquet.set_defaults(func=cmd_parquet_copy)
 
     capture = sub.add_parser("capture", help="record an order book feed until stopped")
     capture.add_argument("--pair", default="btcusd", metavar="PAIR[,PAIR...]",

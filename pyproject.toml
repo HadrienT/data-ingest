@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-mock", "flake8", "lxml"]  # lxml: scripts/refresh_index_constituents.py
+dev = ["pytest", "pytest-mock", "flake8", "lxml", "duckdb"]  # lxml: scripts/refresh_index_constituents.py; duckdb: the reader of docs/option-parquet.md
 
 [project.scripts]
 ingest = "data_ingest.cli:main"

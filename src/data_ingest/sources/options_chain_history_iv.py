@@ -56,6 +56,10 @@ Tables, in `options`: `chain_history_iv` (the columns of `chain_iv` plus
 key led by `source`. A load row says which `chain_history_loads` load it was
 computed from (`input_loaded_at`), so a reloaded chain is recomputed.
 
+The quotes go to that table, to Parquet files or to both, and the chains are
+read from where `OPTION_STORE` says (`options/option_store.py`). The three
+companions stay in Postgres.
+
 Runs: manual (`schedule = None`). `ingest run options-chain-history-iv
 --since A --until B` computes the days of [A, B] not yet computed, computed
 by another method version, or whose chain was reloaded since; `--full`
@@ -78,6 +82,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 import psycopg
+import pyarrow as pa
+import pyarrow.compute as pc
 from psycopg import sql
 
 from ..config import LOG_FORMAT
@@ -85,6 +91,7 @@ from ..core import binary_copy
 from ..core.database import Database
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
+from ..options import option_store
 from . import options_chain_iv as iv
 
 logger = logging.getLogger("data_ingest.options_chain_history_iv")
@@ -149,6 +156,7 @@ class OptionsChainHistoryIV(Source):
     write_mode = WriteMode.SNAPSHOT
     schedule = None
     lookback_days = 0
+    load_registry = LOADS_TABLE
 
     table = TableSpec(
         schema="options",
@@ -161,6 +169,13 @@ class OptionsChainHistoryIV(Source):
 
     def fetch(self, window: Window) -> pd.DataFrame:
         raise TypeError(f"{self.name} is computed from stored tables: run it through run(db, window)")
+
+    def stored_rows(self, db) -> Optional[int]:
+        with db.connect() as conn:
+            if not iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
+                return None
+            return conn.execute(sql.SQL("SELECT COALESCE(SUM(row_count), 0)::bigint FROM {}").format(
+                self._qualified(LOADS_TABLE))).fetchone()[0]
 
     # ------------------------------------------------------------ tables
 
@@ -178,7 +193,8 @@ class OptionsChainHistoryIV(Source):
                         self._qualified(name)))
 
     def write_day(self, conn: psycopg.Connection, source: str, quotes: pd.DataFrame, pending: iv._Day,
-                  inputs_loaded: Dict[str, object], curve_input: Optional[str]) -> int:
+                  inputs_loaded: Dict[str, object], curve_input: Optional[str],
+                  changes: Optional[Dict[Tuple[str, date], option_store.Change]] = None) -> int:
         """Replaces what is stored of one (source, day) by its quotes, expiries,
         dividends and registry rows, in the caller's transaction. A ticker that
         kept no quote loses the rows and registry row an earlier run stored for
@@ -186,15 +202,21 @@ class OptionsChainHistoryIV(Source):
 
         The quotes go straight to the table, not through the staging table of
         `Database.write`: they are one source and one day, so nothing has to
-        be staged to know which rows they replace."""
+        be staged to know which rows they replace.
+
+        With files to write (`changes` given), each session's rows are added to
+        it for `option_store.replace_sessions`, None for a ticker that kept
+        none; with files alone, the table is not touched."""
+        to_table = option_store.store().writes_tables
         tickers = [load["ticker"] for load in pending.loads] + list(pending.unusable) + list(pending.withheld)
         kept = set(quotes["ticker"]) if "ticker" in quotes else set()
         with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL("DELETE FROM {} WHERE source = %s AND date = %s AND ticker = ANY(%s)").format(
-                    self._qualified(self.table.name)),
-                (source, pending.day, sorted(kept.union(tickers))),
-            )
+            if to_table:
+                cur.execute(
+                    sql.SQL("DELETE FROM {} WHERE source = %s AND date = %s AND ticker = ANY(%s)").format(
+                        self._qualified(self.table.name)),
+                    (source, pending.day, sorted(kept.union(tickers))),
+                )
             empty = [t for t in tickers if t not in kept]
             if empty:
                 cur.execute(
@@ -202,10 +224,23 @@ class OptionsChainHistoryIV(Source):
                         self._qualified(LOADS_TABLE)),
                     (source, pending.day, empty),
                 )
-            if not quotes.empty:
+            if not quotes.empty and to_table:
                 binary_copy.write(cur, self._qualified(self.table.name), self.table.columns, quotes.assign(source=source))
             self._write_companions(cur, source, pending, tickers)
-            self._record_loads(cur, source, pending, inputs_loaded, curve_input)
+            rows: Dict[str, pa.Table] = {}
+            if changes is not None:
+                changes.update({(ticker, pending.day): None for ticker in tickers})
+                if not quotes.empty:
+                    whole = option_store.to_arrow(self.table, quotes.assign(source=source))
+                    rows = {t: whole.filter(pc.field("ticker") == t) for t in sorted(kept)}
+            for ticker, count, loaded in self._record_loads(cur, source, pending, inputs_loaded, curve_input,
+                                                            None if to_table else rows):
+                if changes is None or ticker not in rows:
+                    continue
+                if rows[ticker].num_rows != count:
+                    raise option_store.Mismatch(f"{self.name} {source} {pending.day} {ticker}: "
+                                                f"{rows[ticker].num_rows} rows, {count} in the table")
+                changes[ticker, pending.day] = (rows[ticker], loaded)
         return len(quotes)
 
     def _write_companions(self, cur: psycopg.Cursor, source: str, pending: iv._Day, tickers: List[str]) -> None:
@@ -229,26 +264,42 @@ class OptionsChainHistoryIV(Source):
                 copy.write_row(row)
 
     def _record_loads(self, cur: psycopg.Cursor, source: str, pending: iv._Day, inputs_loaded,
-                      curve_input: Optional[str]) -> None:
+                      curve_input: Optional[str], rows: Optional[Dict[str, pa.Table]] = None) -> List[tuple]:
+        """Registers each ticker with the count and the checksum of its rows in
+        the table, or of `rows` when they go to the files alone. Returns
+        (ticker, row_count, loaded_at in microseconds) of each."""
+        recorded = []
         cur.execute("SET LOCAL extra_float_digits = 1")
         cur.execute("SET LOCAL DateStyle = 'ISO, MDY'")
         cur.execute("SET LOCAL TimeZone = 'UTC'")
         row = sql.SQL("ROW({})::text").format(
             sql.SQL(", ").join(sql.SQL("c.{}").format(sql.Identifier(n)) for n in iv._CHECKSUM_COLUMNS)
         )
+        if rows is None:
+            counted = sql.SQL(
+                "count(c.*), md5(string_agg({row}, '|' ORDER BY c.expiry, c.root COLLATE \"C\", "
+                "c.option_type COLLATE \"C\", c.strike))").format(row=row)
+            stored = sql.SQL(
+                "FROM {} c WHERE c.source = %(source)s AND c.ticker = %(ticker)s AND c.date = %(date)s").format(
+                self._qualified(self.table.name))
+        else:
+            counted, stored = sql.SQL("%(rows)s::bigint, %(checksum)s::text"), sql.SQL("")
         for load in pending.loads:
+            values = {}
+            if rows is not None:
+                held = rows.get(load["ticker"])
+                values = {"rows": 0 if held is None else held.num_rows,
+                          "checksum": None if held is None else option_store.checksum(held, iv._CHECKSUM_COLUMNS)}
             cur.execute(
                 sql.SQL(
                     "INSERT INTO {loads} (source, ticker, date, loaded_at, input_loaded_at, row_count, checksum, "
                     "method_version, valuation_time, curve_source, curve_date, spot_date, spot_gap_bp, curve_input_source, "
                     "dividend_date, dividend_source, dividend_count) "
-                    "SELECT %(source)s, %(ticker)s, %(date)s, now(), %(input_loaded_at)s, count(c.*), "
-                    "md5(string_agg({row}, '|' ORDER BY c.expiry, c.root COLLATE \"C\", "
-                    "c.option_type COLLATE \"C\", c.strike)), "
+                    "SELECT %(source)s, %(ticker)s, %(date)s, now(), %(input_loaded_at)s, {counted}, "
                     "%(method_version)s, %(valuation_time)s, %(curve_source)s, %(curve_date)s, %(spot_date)s, "
                     "%(spot_gap_bp)s, "
                     "%(curve_input_source)s, %(dividend_date)s, %(dividend_source)s, %(dividend_count)s "
-                    "FROM {chain} c WHERE c.source = %(source)s AND c.ticker = %(ticker)s AND c.date = %(date)s "
+                    "{stored} "
                     "ON CONFLICT (source, ticker, date) DO UPDATE SET loaded_at = EXCLUDED.loaded_at, "
                     "input_loaded_at = EXCLUDED.input_loaded_at, row_count = EXCLUDED.row_count, "
                     "checksum = EXCLUDED.checksum, method_version = EXCLUDED.method_version, "
@@ -256,11 +307,14 @@ class OptionsChainHistoryIV(Source):
                     "curve_date = EXCLUDED.curve_date, spot_date = EXCLUDED.spot_date, "
                     "spot_gap_bp = EXCLUDED.spot_gap_bp, "
                     "curve_input_source = EXCLUDED.curve_input_source, dividend_date = EXCLUDED.dividend_date, "
-                    "dividend_source = EXCLUDED.dividend_source, dividend_count = EXCLUDED.dividend_count"
-                ).format(loads=self._qualified(LOADS_TABLE), row=row, chain=self._qualified(self.table.name)),
-                dict(load, source=source, input_loaded_at=inputs_loaded[load["ticker"]],
+                    "dividend_source = EXCLUDED.dividend_source, dividend_count = EXCLUDED.dividend_count "
+                    "RETURNING ticker, row_count, (extract(epoch FROM loaded_at) * 1000000)::bigint"
+                ).format(loads=self._qualified(LOADS_TABLE), counted=counted, stored=stored),
+                dict(load, **values, source=source, input_loaded_at=inputs_loaded[load["ticker"]],
                      curve_input_source=curve_input if load["curve_source"] != "fred" else None),
             )
+            recorded += cur.fetchall()
+        return recorded
 
     # -------------------------------------------------------------- days
 
@@ -298,17 +352,44 @@ class OptionsChainHistoryIV(Source):
                 [list(iv.EUROPEAN_UNDERLYING), *scope_params, window.start or date.min, window.end or date.max,
                  iv.METHOD_VERSION, iv.AMERICAN_METHOD_VERSION],
             ).fetchall()
-        return [(source, day, _european(source) if european_only else SCOPE[source])
-                for source, day, european_only in rows]
+        due = {(source, day): _european(source) if european_only else SCOPE[source]
+               for source, day, european_only in rows}
+        if option_store.store() is option_store.Store.FILES and iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
+            # Elsewhere `parquet-copy copy` repairs them from the table.
+            for source, ticker, day in option_store.ahead(conn, self.table.name, SCOPE, window.start or date.min,
+                                                          window.end or date.max, self.table.schema):
+                european_only = ticker in iv.EUROPEAN_UNDERLYING and (source, day) not in due
+                due[source, day] = _european(source) if european_only else SCOPE[source]
+        return [(source, day, tickers) for (source, day), tickers in sorted(due.items(), key=lambda d: d[0][::-1])]
 
     def compute_and_write(self, conn: psycopg.Connection, item: _Item) -> int:
         """One (source, day), from its stored chain to its stored rows, written
         in one transaction. The tables are known to exist: adding a column
         locks a whole table, even when it is there already, and two workers
         would block each other. Returns the quotes written."""
+        written = self._compute_day(conn, item, None)
+        conn.commit()
+        return written
+
+    def compute_and_write_month(self, conn: psycopg.Connection, items: Sequence[_Item]) -> int:
+        """The days of one source and month, in one transaction, and their files
+        written once each (a file is a month): a stopped run computes again at
+        most the months in hand."""
+        name, source = self.table.name, items[0][0]
+        sessions = [(ticker, day) for _, day, tickers in items for ticker in tickers]
+        changes: Dict[Tuple[str, date], option_store.Change] = {}
+        with option_store.locked(option_store.root(), option_store.parts_of(name, source, sessions)):
+            written = sum(self._compute_day(conn, item, changes) for item in items)
+            option_store.replace_sessions(name, source, changes)
+            conn.commit()
+        return written
+
+    def _compute_day(self, conn: psycopg.Connection, item: _Item,
+                     changes: Optional[Dict[Tuple[str, date], option_store.Change]]) -> int:
         source, day, tickers = item
         inputs, loaded, curve_input = load_inputs(conn, source, day, self.table.schema, tickers)
-        conn.commit()
+        if changes is None:
+            conn.commit()  # no transaction is held open over the computation
         quotes, pending = iv.compute(inputs)
         accepted = int((pending.expiries["status"] == "accepted").sum()) if not pending.expiries.empty else 0
         logger.info(
@@ -316,35 +397,48 @@ class OptionsChainHistoryIV(Source):
             len(quotes), len(pending.expiries), accepted,
             pending.loads[0]["curve_source"] if pending.loads else None, curve_input,
         )
-        written = self.write_day(conn, source, quotes, pending, loaded, curve_input)
-        conn.commit()
-        return written
+        return self.write_day(conn, source, quotes, pending, loaded, curve_input, changes)
 
     def run(self, db, window: Window) -> Optional[int]:
         """The days are computed and written by `CHAIN_HISTORY_IV_WORKERS`
-        processes, a day by one of them and in one transaction. They finish in
+        processes, a day by one of them and in one transaction, or a month of a
+        source when files are written (`compute_and_write_month`). They finish in
         any order: a stopped run resumes from the load registry, not from a
         date."""
         workers = workers_from_environment()
         with db.connect() as conn:
+            for table, loads in ((INPUT_TABLE, INPUT_LOADS_TABLE), (self.table.name, LOADS_TABLE)):
+                option_store.require_tables(conn, table, loads, self.table.schema)
             days = self.days_to_compute(conn, window)
         logger.info("%s: %d (source, day) to compute, %d processes", self.name, len(days), workers)
         if not days:
             return 0
         # Before the workers, which would all create the tables at once.
-        db.ensure_table(self.table, self.write_mode, companions=self.ensure_companions)
+        store = option_store.store()
+        if store.writes_tables:
+            db.ensure_table(self.table, self.write_mode, companions=self.ensure_companions)
+        else:
+            with db.connect() as conn:
+                self.ensure_companions(conn)
+        units: List[Tuple[_Item, ...]] = [(item,) for item in days]
+        if store.writes_files:
+            months: Dict[Tuple[str, str], List[_Item]] = {}
+            for item in days:
+                months.setdefault((f"{item[1]:%Y-%m}", item[0]), []).append(item)
+            units = [tuple(items) for items in months.values()]
         written = 0
         if workers == 1:
-            for item in days:
-                with db.connect() as conn:
-                    written += self.compute_and_write(conn, item)
+            for unit in units:
+                written += _write_unit(self, db, unit)
             return written
         with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), _start_worker, (logger.getEffectiveLevel(),)) as pool:
             try:
-                futures = [pool.submit(_compute_and_write, db.dsn, self.table, item) for item in days]
-                for done, future in enumerate(as_completed(futures), start=1):
+                futures = {pool.submit(_compute_and_write, db.dsn, self.table, unit): len(unit) for unit in units}
+                done = 0
+                for future in as_completed(futures):
                     written += future.result()
-                    if done % 100 == 0 or done == len(days):
+                    before, done = done, done + futures[future]
+                    if done // 100 > before // 100 or done == len(days):
                         logger.info("%s: %d of %d done, %d rows", self.name, done, len(days), written)
             except BaseException:
                 # The days in hand end before the caller goes on; the others do not start.
@@ -367,12 +461,18 @@ def _start_worker(level: int) -> None:
     threading.Thread(target=end_with_the_parent, daemon=True).start()
 
 
-def _compute_and_write(dsn: str, table: TableSpec, item: _Item) -> int:
+def _write_unit(source: "OptionsChainHistoryIV", db, unit: Sequence[_Item]) -> int:
+    with db.connect() as conn:
+        if option_store.store().writes_files:
+            return source.compute_and_write_month(conn, unit)
+        return sum(source.compute_and_write(conn, item) for item in unit)
+
+
+def _compute_and_write(dsn: str, table: TableSpec, unit: Sequence[_Item]) -> int:
     """What a worker runs."""
     source = OptionsChainHistoryIV()
     source.table = table
-    with Database(dsn).connect() as conn:
-        return source.compute_and_write(conn, item)
+    return _write_unit(source, Database(dsn), unit)
 
 
 #: Environment variable: how many processes compute and write days at once.
@@ -437,6 +537,8 @@ def _history_chain(conn: psycopg.Connection, schema: str, source: str, tickers: 
     sends each (ticker, expiry, root, side) as one row whose strikes, bids and
     asks are strings of big-endian doubles: some three hundred rows to convert
     instead of sixty thousand."""
+    if option_store.store().reads_files:
+        return iv.history_files(conn, schema, source, tickers, day)
     keys = ["ticker", "expiry", "root", "option_type"]
     with conn.cursor(binary=True) as cur:
         rows = cur.execute(
@@ -446,6 +548,8 @@ def _history_chain(conn: psycopg.Connection, schema: str, source: str, tickers: 
                 sql.Identifier(schema), sql.Identifier(INPUT_TABLE)),
             (source, tickers, day),
         ).fetchall()
+    if not rows:
+        iv.refuse_a_hole(conn, schema, source, tickers, day)
     columns = {name: np.frombuffer(b"".join(row[at] for row in rows), dtype=">f8").astype(float)
                for at, name in enumerate(("strike", "bid", "ask"), start=len(keys))}
     sizes = [len(row[len(keys)]) // 8 for row in rows]

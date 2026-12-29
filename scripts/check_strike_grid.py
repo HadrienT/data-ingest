@@ -1,6 +1,6 @@
 """Scan the stored option chains for strikes no listed contract can have (#124).
 
-Reads the database only, in read-only transactions, and prints counts and
+Reads the database (and the Parquet files when `OPTION_STORE` reads them), in read-only transactions, and prints counts and
 strike ranges, no price: the output can go in an issue. The rule is
 `data_ingest/options/strikes.py`.
 
@@ -42,7 +42,7 @@ import psycopg
 from psycopg import sql
 
 from data_ingest.config import dsn
-from data_ingest.options import strikes
+from data_ingest.options import option_files, option_store, strikes
 from data_ingest.sources.options_chain_iv import Flag
 
 #: table -> (has a source column, has flags)
@@ -94,6 +94,27 @@ def parts(conn: psycopg.Connection, table: str, by_source: bool, tickers: Option
     return [tuple(r) for r in rows]
 
 
+def _scan_files(conn: psycopg.Connection, schema: str, name: str, source: str, ticker: str, first: date, last: date,
+                flags: bool) -> List[tuple]:
+    """What `scan`'s query returns, for the rows kept in Parquet files, a month at a time."""
+    out = []
+    columns = ["date", "root", "strike", *(["flags", "method_version"] if flags else [])]
+    registry = option_store.registry(conn, name, source, ticker, first, last, schema)
+    for _, rows in option_files.months(option_store.root(), name, source, ticker, first, last, registry, columns):
+        frame = rows.to_pandas()
+        strike = frame["strike"]
+        frame["off"] = strikes.off_grid_rows(frame)
+        frame["off_step"] = (strike - (strike / MEASURED_STEP).round() * MEASURED_STEP).abs() > strikes.TOLERANCE
+        for day, g in frame.groupby("date", sort=True):
+            off = g.loc[g["off"], "strike"]
+            of_flags = (int((g["off"] & (g["flags"] & RECOMMENDED == 0)).sum()),
+                        int((g["flags"] & int(Flag.OFF_GRID_STRIKE) != 0).sum()),
+                        int(g["method_version"].max())) if flags else (None, None, None)
+            out.append((day, len(g), len(off), off.min() if len(off) else None, off.max() if len(off) else None,
+                        int(g["off_step"].sum()), *of_flags))
+    return out
+
+
 def scan(conn: psycopg.Connection, table: str, tickers: Optional[Sequence[str]] = None, since: date = date.min,
          until: date = date.max, has: Optional[Tuple[bool, bool]] = None) -> pd.DataFrame:
     """One row per (source, ticker, session) of `table`."""
@@ -112,10 +133,13 @@ def scan(conn: psycopg.Connection, table: str, tickers: Optional[Sequence[str]] 
         "GROUP BY date ORDER BY date"
     ).format(off=off, step=sql.Literal(MEASURED_STEP), tol=sql.Literal(strikes.TOLERANCE), flag_columns=flag_columns,
              table=_qualified(table), source=sql.SQL("source = %(source)s AND") if by_source else sql.SQL(""))
+    schema, name = table.split(".")
+    in_files = name in option_files.TABLES and option_store.store().reads_files
     out = []
     for source, ticker, year in parts(conn, table, by_source, list(tickers) if tickers else None, since, until):
         first, last = max(since, date(year, 1, 1)), min(until, date(year, 12, 31))
-        for row in conn.execute(query, dict(source=source, ticker=ticker, first=first, last=last)):
+        for row in (_scan_files(conn, schema, name, source, ticker, first, last, flags) if in_files
+                    else conn.execute(query, dict(source=source, ticker=ticker, first=first, last=last))):
             out.append((source or "", ticker, *row))
         print(f"{table} {source or ''} {ticker} {year} read", file=sys.stderr)
     return pd.DataFrame(out, columns=COLUMNS)
@@ -199,7 +223,8 @@ def main(argv=None) -> int:
         conn.execute("SET default_transaction_read_only = on")
         conn.execute("SET max_parallel_workers_per_gather = 0")
         for table in args.table or list(TABLES):
-            if not (_exists(conn, table) and _exists(conn, f"{table}_loads")):
+            kept_in_files = table.split(".")[1] in option_files.TABLES and option_store.store().reads_files
+            if not ((kept_in_files or _exists(conn, table)) and _exists(conn, f"{table}_loads")):
                 print(f"### {table}\n\nNot in this database.\n")
                 continue
             found = scan(conn, table, args.ticker, args.since, args.until)

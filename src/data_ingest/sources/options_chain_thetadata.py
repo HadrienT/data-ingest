@@ -20,8 +20,8 @@ later index quotes, #54). Yahoo's is kept; the consumer chooses.
 the free account serves it with a day's delay: the run goes the next
 morning (`schedule`, Tuesday to Saturday, New York time) and asks for every
 NYSE session after the last one stored for `thetadata` (the backfill files
-included, `chain-history-thetadata`), up to the last session before today;
-with nothing stored, the lookback's sessions; `--full`, from 2023-06-01, the
+included, `chain-history-thetadata`), ticker by ticker, up to the last session
+before today, and for those of the lookback that a ticker lacks; `--full`, from 2023-06-01, the
 first day the free account serves (about 5,000 requests: hours, from the
 command line, not from the DAG). One request per root and session, one
 every 3.2 s (the free account allows 20 a minute, one at a time); the rows
@@ -55,7 +55,7 @@ import logging
 import os
 import time
 from datetime import date, datetime, timedelta
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -63,7 +63,7 @@ import requests
 from psycopg import sql
 
 from ..core.source import Window
-from ._chain_history import ChainHistoryLoader, Unit, finish, nyse_sessions, parse_thetadata, ticker_of
+from ._chain_history import LOADS_TABLE, ChainHistoryLoader, Unit, finish, nyse_sessions, parse_thetadata, ticker_of
 
 logger = logging.getLogger("data_ingest.options_chain_thetadata")
 
@@ -111,28 +111,32 @@ class OptionsChainThetaData(ChainHistoryLoader):
 
     # ------------------------------------------------------------ sessions
 
-    def last_stored(self, db) -> Optional[date]:
+    def registered(self, db) -> Set[Tuple[date, str]]:
+        """The (session, ticker) stored, from the load registry."""
         with db.connect() as conn:
-            if conn.execute("SELECT to_regclass(%s)", (self.table.qualified,)).fetchone()[0] is None:
-                return None
-            return conn.execute(
-                sql.SQL("SELECT max(date) FROM {}.{} WHERE source = %s").format(
-                    sql.Identifier(self.table.schema), sql.Identifier(self.table.name)),
-                (self.history_source,),
-            ).fetchone()[0]
+            if conn.execute("SELECT to_regclass(%s)", (f"{self.table.schema}.{LOADS_TABLE}",)).fetchone()[0] is None:
+                return set()
+            return {(day, ticker) for day, ticker in conn.execute(
+                sql.SQL("SELECT date, ticker FROM {}.{} WHERE source = %s").format(
+                    sql.Identifier(self.table.schema), sql.Identifier(LOADS_TABLE)), (self.history_source,))}
 
-    def sessions(self, db, window: Window, today: Optional[date] = None) -> List[date]:
-        """The sessions to ask for: after the last stored (or from the
-        window's start, or FIRST with `full`), to the last session before
-        today in New York."""
+    def due(self, db, window: Window, today: Optional[date] = None) -> Dict[date, List[str]]:
+        """The tickers to ask for, by session, up to the last session before
+        today in New York: each one's sessions after its last stored, and those
+        of the lookback it lacks. A run that failed between two tickers of a day
+        leaves the others due. With `full`, everything from FIRST."""
         today = today or datetime.now(NEW_YORK).date()
-        if window.full:
-            first = FIRST
-        else:
-            stored = self.last_stored(db)
-            first = stored + timedelta(days=1) if stored else (window.start or today - timedelta(days=self.lookback_days))
-            first = max(first, FIRST)
-        return nyse_sessions(first, today - timedelta(days=1))
+        tickers = list(dict.fromkeys(ticker_of(root) for root in ROOTS))
+        stored = set() if window.full else self.registered(db)
+        lookback = window.start or today - timedelta(days=self.lookback_days)
+        out: Dict[date, List[str]] = {}
+        for ticker in tickers:
+            days = [day for day, of in stored if of == ticker]
+            first = FIRST if window.full else max(FIRST, min([lookback, *([max(days) + timedelta(days=1)] if days else [])]))
+            for day in nyse_sessions(first, today - timedelta(days=1)):
+                if (day, ticker) not in stored:
+                    out.setdefault(day, []).append(ticker)
+        return {day: out[day] for day in sorted(out)}
 
     # ---------------------------------------------------------------- HTTP
 
@@ -165,7 +169,8 @@ class OptionsChainThetaData(ChainHistoryLoader):
     # -------------------------------------------------------------- frames
 
     def frames(self, db, window: Window) -> Iterator[pd.DataFrame]:
-        days = self.sessions(db, window)
+        due = self.due(db, window)
+        days = list(due)
         logger.info("%s: %d session(s) to ask for%s", self.name, len(days),
                     f", {days[0]} to {days[-1]}" if days else "")
         groups: Dict[str, List[str]] = {}
@@ -173,7 +178,8 @@ class OptionsChainThetaData(ChainHistoryLoader):
             groups.setdefault(ticker_of(root), []).append(root)
         missing: List[Tuple[date, str, List[str]]] = []
         for day in days:
-            for ticker, roots in groups.items():
+            for ticker in due[day]:
+                roots = groups[ticker]
                 answers = {root: self.request(root, day) for root in roots}
                 lacking = [root for root, text in answers.items() if text is None]
                 if lacking:

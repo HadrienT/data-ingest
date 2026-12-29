@@ -118,18 +118,19 @@ import enum
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time as clock, timedelta
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import pandas_market_calendars as market_calendars
 import psycopg
+import pyarrow as pa
 from psycopg import sql
 
 from ..core.source import Source, Window
 from ..core.spec import Column, TableSpec, WriteMode
-from ..options import american, black, parity, rates, strikes
+from ..options import american, black, option_store, parity, rates, strikes
 from .options_chain import REGISTRY_TABLE as SNAPSHOT_REGISTRY
 
 logger = logging.getLogger("data_ingest.options_chain_iv")
@@ -1028,18 +1029,52 @@ def _fred(conn: psycopg.Connection, session: date) -> Dict[str, Tuple[date, floa
     return found
 
 
+HISTORY_COLUMNS = ["ticker", "expiry", "root", "option_type", "strike", "bid", "ask"]
+
+
+def history_files(conn: psycopg.Connection, schema: str, source: str, tickers: Sequence[str], day: date) -> pd.DataFrame:
+    """The quotes of one (source, day) of chain_history in its Parquet files, a
+    missing bid or ask as NaN."""
+    found = [rows for ticker in tickers
+             if (rows := option_store.files(conn, HISTORY_TABLE, source, ticker, day, day, HISTORY_COLUMNS,
+                                            schema=schema)) is not None]
+    if not found:
+        return pd.DataFrame({c: pd.Series(dtype=float if c in ("strike", "bid", "ask") else object)
+                             for c in HISTORY_COLUMNS})
+    frame = pa.concat_tables(found).to_pandas()
+    return frame.astype({c: object for c in ("ticker", "root", "option_type")})
+
+
 def _index_history(conn: psycopg.Connection, schema: str, session: date) -> pd.DataFrame:
     """The end-of-day European index chains of `session` in chain_history."""
-    columns = ["ticker", "expiry", "root", "option_type", "strike", "bid", "ask"]
+    columns = HISTORY_COLUMNS
+    if option_store.store().reads_files:
+        if not _table_exists(conn, f"{schema}.{HISTORY_LOADS_TABLE}"):
+            return pd.DataFrame(columns=columns)
+        return history_files(conn, schema, HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session)
+    option_store.require_tables(conn, HISTORY_TABLE, HISTORY_LOADS_TABLE, schema)
     if not _table_exists(conn, f"{schema}.{HISTORY_TABLE}"):
         return pd.DataFrame(columns=columns)
-    return _read(
+    found = _read(
         conn,
         sql.SQL("SELECT {} FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s").format(
             sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(schema), sql.Identifier(HISTORY_TABLE)
         ),
         (HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session),
     )
+    if found.empty:
+        refuse_a_hole(conn, schema, HISTORY_SOURCE, list(EUROPEAN_UNDERLYING), session)
+    return found
+
+
+def refuse_a_hole(conn: psycopg.Connection, schema: str, source: str, tickers: List[str], day: date) -> None:
+    """A session the registry has and chain_history does not was loaded into the
+    files alone: reading on would take it for a session never loaded."""
+    if _table_exists(conn, f"{schema}.{HISTORY_LOADS_TABLE}") and conn.execute(
+        sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{} WHERE source = %s AND ticker = ANY(%s) AND date = %s)").format(
+            sql.Identifier(schema), sql.Identifier(HISTORY_LOADS_TABLE)), (source, tickers, day)).fetchone()[0]:
+        raise option_store.Mismatch(f"{schema}.{HISTORY_TABLE} has not the rows of {source} {day} its registry has: "
+                                    "run `ingest parquet-copy restore` (docs/option-parquet.md)")
 
 
 def _table_exists(conn: psycopg.Connection, qualified: str) -> bool:

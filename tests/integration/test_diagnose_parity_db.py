@@ -14,6 +14,7 @@ from test_options_chain_history_iv_db import SCHEMA, _HistoryIV, _store_history,
 
 from data_ingest.core.runner import run_source
 from data_ingest.core.source import Window
+from data_ingest.options import parquet_copy
 from data_ingest.sources import options_chain_history_iv as hiv
 from data_ingest.sources import options_chain_iv as iv
 
@@ -42,7 +43,7 @@ def _rows(text: str) -> list:
     return rows
 
 
-def test_each_section_finds_the_planted_defect(db, clean, monkeypatch, capsys):  # noqa: F811
+def test_each_section_finds_the_planted_defect(db, clean, monkeypatch, capsys, tmp_path):  # noqa: F811
     monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT})
     # The close is 25 bp away from the quotes' moment.
     monkeypatch.setattr(hiv, "raw_closes", lambda *_: {"SPY": SPY_SPOT / 1.0025})
@@ -65,6 +66,22 @@ def test_each_section_finds_the_planted_defect(db, clean, monkeypatch, capsys): 
     for section in diagnose.SECTIONS:
         assert diagnose.main(["--section", section, "--every", "1"], schema=SCHEMA) == 0
         out[section] = _rows(capsys.readouterr().out)
+
+    # The same report from the Parquet files, the tables gone.
+    monkeypatch.setattr(parquet_copy, "SCHEMA", SCHEMA)
+    with db.connect() as conn:
+        conn.execute(f"UPDATE {SCHEMA}.chain_history_loads l SET row_count = (SELECT count(*) FROM {SCHEMA}.chain_history h "
+                     "WHERE (h.source, h.date, h.ticker) = (l.source, l.date, l.ticker))")
+    with parquet_copy.connect(db.dsn) as conn:
+        assert parquet_copy.copy(conn, tmp_path).problems == []
+    with db.connect() as conn:
+        conn.execute(f"DROP TABLE {SCHEMA}.chain_history, {SCHEMA}.chain_history_iv")
+    with monkeypatch.context() as files:
+        files.setenv("OPTION_STORE", "files")
+        files.setenv("PARQUET_DIR", str(tmp_path))
+        for section in diagnose.SECTIONS:
+            assert diagnose.main(["--section", section, "--every", "1"], schema=SCHEMA) == 0
+            assert _rows(capsys.readouterr().out) == out[section]
 
     versions = {(r["source"], r["index"], r["method_version"], r["loads"]) for r in out["versions"]}
     assert ("github-mirror", "False", str(iv.AMERICAN_METHOD_VERSION), "2") in versions

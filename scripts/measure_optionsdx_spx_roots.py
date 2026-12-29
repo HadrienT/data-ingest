@@ -33,16 +33,16 @@ import pandas as pd
 import psycopg
 
 from data_ingest.config import dsn
+from data_ingest.options import option_store
 from data_ingest.sources._chain_history import nyse_sessions
 from data_ingest.sources.chain_history_optionsdx import AMBIGUOUS_ROOT, monthly_settlement
 
-QUERY = ("SELECT date, expiry, root, option_type, strike, bid, ask FROM options.chain_history "
-         "WHERE source = %s AND date = %s AND ticker = '^SPX' AND expiry <= %s")
+COLUMNS = ["date", "expiry", "root", "option_type", "strike", "bid", "ask"]
 
 
 def chain(conn, source: str, day: date, until: date) -> pd.DataFrame:
-    cur = conn.execute(QUERY, (source, day, until))
-    frame = pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
+    frame = option_store.rows(conn, "chain_history", source, "^SPX", day, day, COLUMNS)
+    frame = frame[pd.to_datetime(frame["expiry"]) <= pd.Timestamp(until)].reset_index(drop=True)
     frame["mid"] = ((frame["bid"] + frame["ask"]) / 2).where((frame["bid"] > 0) & (frame["ask"] > 0))
     return frame
 

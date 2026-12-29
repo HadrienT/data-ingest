@@ -27,7 +27,7 @@ from datetime import date
 
 import pandas as pd
 
-from data_ingest.options import history_checks
+from data_ingest.options import history_checks, option_store
 from data_ingest.sources._chain_history import TABLE, finish, nyse_sessions
 from data_ingest.sources.chain_history_github_mirror import ChainHistoryGitHubMirror
 from data_ingest.sources.chain_history_optionsdx import ChainHistoryOptionsDX
@@ -52,10 +52,7 @@ def _from_db(index: int) -> list:
 
     source, day, ticker = _WORK[index]
     with psycopg.connect(dsn()) as conn:
-        cur = conn.execute(
-            f"SELECT {', '.join(TABLE.column_names)} FROM {TABLE.qualified} "
-            "WHERE source = %s AND date = %s AND ticker = %s", (source, day, ticker))
-        frame = pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
+        frame = option_store.rows(conn, TABLE.name, source, ticker, day, day, TABLE.column_names)
     return history_checks.day_stats(frame)
 
 

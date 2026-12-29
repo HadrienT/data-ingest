@@ -108,7 +108,8 @@ def test_the_chain_history_sources_read_their_own_slice(name, history):
     source = get_source(name)
     source.stored_rows = lambda db: 60_000_000  # the load registry
     stored(db, source)
-    assert db.calls == [("bounds", "date", (("source", history),), True)]
+    assert db.calls == [("bounds", "date", (("source", history),), False)]
+    assert source.dated_table.qualified == "options.chain_history_loads"
 
 
 def test_the_status_line_marks_how_the_rows_were_had():
