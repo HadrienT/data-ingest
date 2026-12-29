@@ -250,6 +250,7 @@ docker compose run --rm --no-deps ingest run options-chain-history-iv --since 20
 docker compose run --rm -T --no-deps ingest run options-chain-iv --since 2026-09-01 </dev/null
 
 # 2. The history, latest years first, vacuumed after each: 6 to 7 hours with 12 workers.
+#    Without the VACUUM once OPTION_STORE is files: the table is gone (option-parquet.md).
 for y in $(seq 2026 -1 2008); do
   docker compose run --rm -T --no-deps -e CHAIN_HISTORY_IV_WORKERS=12 ingest run options-chain-history-iv --since $y-01-01 --until $y-12-31 </dev/null || break
   docker exec data-ingest-postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "VACUUM (ANALYZE) options.chain_history_iv"' || break

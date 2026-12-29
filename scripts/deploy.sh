@@ -108,7 +108,9 @@ parquet_dir="$(env_value PARQUET_DIR)"
 parquet_dir="${parquet_dir:-./data/parquet}"
 [[ $CHECK_ONLY -eq 1 ]] || mkdir -p "$parquet_dir"
 if [[ -d "$parquet_dir" ]]; then
-  stray="$(find "$parquet_dir" ! -uid "$uid" -print -quit)" # the folder included
+  # The folder included, not its locks. A load may rename a file meanwhile, and a
+  # folder may be closed to this user: neither is a reason to stop a deploy.
+  stray="$(find "$parquet_dir" -ignore_readdir_race -name .locks -prune -o ! -uid "$uid" -print -quit 2>/dev/null || true)"
   if [[ -n "$stray" ]]; then
     problem="$stray is not owned by uid $uid, as whom Airflow writes the option history: docker run --rm -v \"$(realpath "$parquet_dir"):/p\" alpine chown -R $uid:0 /p"
     # Until the files are written, their owner stops nothing.

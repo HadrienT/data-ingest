@@ -37,7 +37,9 @@ order date, expiry, root, option type, strike. The footer (`data_ingest.copied_f
 lists the sessions with their row count and the `loaded_at` of their row in the load
 registry. **A file is good when its footer says what the registry says**: a reader
 refuses anything else. Every page of a file has a checksum, which readers verify: a
-flipped bit on the disk is an error, not another price. (Format 2 of the footer: the
+flipped bit in the data is an error, not another price. The checksum does not cover
+the few bytes of a page's header nor the footer: damage there is nearly always an
+error too, but only a comparison with the backup proves a file intact. (Format 2 of the footer: the
 files copied before 29 December 2026 are of format 1, and `copy` writes them again.)
 
 They belong to `AIRFLOW_UID` and every user of the machine may read them, whatever
@@ -61,7 +63,8 @@ quant-research (`postgres`, or `files`).
 A write changes the registry and the tables in a transaction, prepares every file
 under a temporary name, reads each back, gives them their names, then commits. A
 crash between the names and the commit leaves files ahead of the registry: readers
-refuse those sessions, and the load or the computation is due again.
+refuse those sessions, and the load or the computation is due again. After a forced
+one (`--full`), nothing is due: run it again, or `copy` while the tables are written.
 
 A recompute of the vols writes a month of a source at a time, in one transaction. A
 stopped one computes again at most the months in hand. A process holds up to a
@@ -104,7 +107,9 @@ size. After the switch it rewrites files of a few megabytes.
 Change the setting in `.env`, then run `scripts/deploy.sh`. **Never a bare `docker
 compose up -d`**: it would also start `ingest`, whose default is to run every source.
 
-1. **Deploy** the three repositories with the default settings. Nothing changes.
+1. **Deploy** the three repositories with the default settings. The tables stay what
+   is written and read. One change: a ticker ThetaData had no data for is asked again
+   for five days, and the task is red meanwhile; the hole used to stay, silently.
    `deploy.sh` says so if the files do not belong to `AIRFLOW_UID`, with the command
    that gives them to it.
 2. **Fill the files**, still on `postgres`: `ingest parquet-copy copy` writes again
@@ -120,7 +125,7 @@ compose up -d`**: it would also start `ingest`, whose default is to run every so
 5. **Back up, then the files alone.** While both sides are still written:
    - `ingest parquet-copy verify`, whole;
    - a copy of the files **on another disk**, about 5.6 GB:
-     `rsync -a data/parquet/ /other/disk/parquet/`;
+     `rsync -a --exclude .locks --exclude .lock --exclude '*.partial' data/parquet/ /other/disk/parquet/`;
    - that copy read back whole: `docker compose run --rm -v
      /other/disk/parquet:/backup:ro ingest parquet-copy check /backup`.
 
@@ -155,8 +160,13 @@ what was loaded and hold the old rows of what was computed again:
    the tables again if they were dropped: that needs their 76 GB.
 3. `ingest parquet-copy verify`, whole, then `OPTION_STORE=both` or `postgres`.
 
-Skipping 2 is caught where it matters: a computation that finds no row for a session
-of the registry fails.
+**Do not skip 2, and do not run `copy` before it is clean.** A computation that finds
+no row for a session of the registry fails, but a session computed again under `files`
+still has its old rows in the tables: they would be read, or copied over the good
+file, without an error. A file `restore` refuses comes back from the backup.
+
+A session removed under `files` (its recompute kept no quote) is not removed from the
+tables by `restore`; `verify` then reports it. Delete its rows by hand.
 
 ## Reading it in a backtest
 
