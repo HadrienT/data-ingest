@@ -35,9 +35,13 @@ Yahoo source of this repository: personal use, no redistribution.
   multiple of a cent.
 - The volume of the latest session is often the previous session's
   repeated (ESZ26 and ESH27 on 10 December 2026, read the next day). The
-  lookback rewrites the last five days on every run, so a value Yahoo
+  lookback rewrites the last fifteen days on every run, so a value Yahoo
   corrects later is corrected here; whether it always does was not seen.
   The settlement is the field to trust.
+- Yahoo can answer nothing at all to a short window: on 31 December 2026
+  every contract came back empty from 25 December on, and whole from
+  24 December (#164). Hence a lookback of fifteen days, and a run that does
+  not get the last session fails instead of passing for a success.
 - A session's bar is final once the next session has started, so a run
   stores the days before today (New York) only: today's bar may still be
   moving. The run is in the morning, after the night session opened.
@@ -55,7 +59,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from ._expiries import monthly_expiry
+from ._expiries import monthly_expiry, nyse_sessions
 from ._yfinance_common import download_daily_ohlcv
 from ..core.source import Source, Window
 from ..core.spec import Column, Dataset, TableSpec, WriteMode
@@ -99,7 +103,7 @@ class IndexFuturesDaily(Source):
     # Friday are closed and their bars final.
     schedule = "0 7 * * 2-6"
     schedule_timezone = "America/New_York"
-    lookback_days = 5
+    lookback_days = 15
     catch_up_on = "date"
     #: The whole table, and each root on its own (`index-futures-daily:MES`): when
     #: one root is late, its dataset says so, the whole table's does not (#65).
@@ -133,7 +137,24 @@ class IndexFuturesDaily(Source):
         listed = contracts(today if window.full else start, today)
         logger.info("Fetching %d contracts from %s", len(listed), start)
         raw = download_daily_ohlcv(list(listed), start.isoformat(), (today + timedelta(days=1)).isoformat())
-        return normalise(raw, listed, today)
+        frame = normalise(raw, listed, today)
+        require_last_session(frame, start, today)
+        return frame
+
+
+def require_last_session(frame: pd.DataFrame, start: date, today: date) -> None:
+    """Raises when no contract has the last session before `today`, if the
+    window holds one: Airflow then tries again and shows a failed run, hours
+    before a reader finds the day missing. These futures settle on NYSE's
+    sessions only: CME's short sessions of the US holidays have none."""
+    first, yesterday = max(start, today - timedelta(days=10)), today - timedelta(days=1)
+    due = nyse_sessions(first, yesterday) if first <= yesterday else []
+    if not due:
+        return
+    last = max(due)
+    if frame.empty or max(frame["date"]) < last:
+        got = "nothing" if frame.empty else f"nothing after {max(frame['date'])}"
+        raise RuntimeError(f"index-futures-daily: Yahoo returned {got}, the session of {last} is due")
 
 
 def normalise(raw: pd.DataFrame, listed: Dict[str, Tuple[str, str, date]], today: date) -> pd.DataFrame:
