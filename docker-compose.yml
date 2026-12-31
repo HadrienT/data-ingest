@@ -197,6 +197,57 @@ services:
       retries: 3
       start_period: 60s
 
+  # --- The paper market maker on the book being recorded. ------------------
+  # quant-microstructure's market maker, quoting on paper against the capture's
+  # files, which it only reads (src/data_ingest/paper_maker/,
+  # docs/paper-maker.md). No account, no order. Behind a profile: a deploy starts
+  # it only with PAPER_MAKER=1 in .env. Stopping it loses nothing: it replays
+  # the day when it starts.
+  paper-maker:
+    build:
+      context: .
+      dockerfile: Dockerfile.paper-maker
+    image: data-ingest-paper-maker:latest
+    profiles: ["paper-maker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    user: "${CAPTURE_UID:-1000}:${CAPTURE_GID:-1000}"
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${PGDATABASE:-dataingest}
+      PGUSER: ${PGUSER:-dataingest}
+      PGPASSWORD: ${PGPASSWORD}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CAPTURE_DIR: /data/capture
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+    volumes:
+      - ${CAPTURE_DIR:-./data/capture}:/data/capture:ro
+    command: ["paper-maker", "--port", "8080"]
+    # It must never slow the capture down: one core at most, and the last
+    # served when the machine is busy.
+    cpus: 1
+    cpu_shares: 128
+    mem_limit: 1g
+    networks:
+      default:
+      # Where quant-platform's probe can read /health/rows.
+      dataplatform:
+        aliases: [paper-market-maker]
+    expose:
+      - "8080"
+    healthcheck:
+      # 503 when the last minute written is late while the feed is alive.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health/rows', timeout=8)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      # The days missed are run first, about a minute each.
+      start_period: 1200s
+
   # --- Deribit: the option boards every five minutes, the trades every day. ---
   # A service rather than a DAG for the same reasons as the capture: it writes
   # files the Airflow containers only read, and needs neither Postgres nor an
