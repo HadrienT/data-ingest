@@ -1136,6 +1136,8 @@ interest, and the latest session's volume is sometimes the previous one
 repeated. CME's own files cannot be fetched by a script under its terms.
 `refdata.dataset_coverage` has its last day as a whole and per root,
 `index-futures-daily:MES`: when one root is late, only its own row says so.
+A run that does not get the last NYSE session for any contract fails (#164): Yahoo
+answered nothing to a short window on 31 December 2026, so the lookback is 15 days.
 
 `final-settlements` is the cash settlement value of each expired index
 derivative series family, `refdata.final_settlements (trading_class, expiry,

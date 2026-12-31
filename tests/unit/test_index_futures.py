@@ -4,9 +4,16 @@ Yahoo's rows become settlements."""
 from datetime import date
 
 import pandas as pd
+import pytest
 
 from data_ingest.sources._expiries import monthly_expiry, nyse_sessions, third_friday
-from data_ingest.sources.index_futures import ROOTS, IndexFuturesDaily, contracts, normalise
+from data_ingest.sources.index_futures import (
+    ROOTS,
+    IndexFuturesDaily,
+    contracts,
+    normalise,
+    require_last_session,
+)
 
 
 def test_third_friday_and_holiday_expiries():
@@ -65,3 +72,41 @@ def test_each_root_has_a_last_day_of_its_own():
         "index-futures-daily": ("date", ()),
         **{f"index-futures-daily:{r}": ("date", (("root", r),)) for r in ROOTS},
     }
+
+
+def rows_until(last):
+    return pd.DataFrame({"date": [date(2026, 12, 24), last]})
+
+
+def test_a_run_without_the_last_session_fails():
+    start, today = date(2026, 12, 16), date(2026, 12, 31)
+    require_last_session(rows_until(date(2026, 12, 30)), start, today)
+    with pytest.raises(RuntimeError, match="nothing after 2026-12-29, the session of 2026-12-30"):
+        require_last_session(rows_until(date(2026, 12, 29)), start, today)
+    with pytest.raises(RuntimeError, match="returned nothing, the session of 2026-12-30"):
+        require_last_session(pd.DataFrame(columns=["date"]), start, today)
+
+
+def test_a_holiday_or_a_window_without_a_session_asks_for_nothing_more():
+    year_end = rows_until(date(2026, 12, 31))
+    require_last_session(year_end, date(2026, 12, 18), date(2027, 1, 2))
+    require_last_session(year_end, date(2026, 12, 20), date(2027, 1, 4))
+    require_last_session(pd.DataFrame(columns=["date"]), date(2027, 1, 2), date(2027, 1, 4))
+    require_last_session(pd.DataFrame(columns=["date"]), date(2027, 1, 4), date(2027, 1, 4))
+
+
+def test_the_window_is_wide_enough_for_yahoo(monkeypatch):
+    """It answered from 24 December but not from 25 December (#164)."""
+    from data_ingest.sources import index_futures
+
+    asked = {}
+
+    def nothing(tickers, start, end):
+        asked["start"] = start
+        return pd.DataFrame()
+
+    monkeypatch.setattr(index_futures, "download_daily_ohlcv", nothing)
+    source = IndexFuturesDaily()
+    with pytest.raises(RuntimeError, match="is due"):
+        source.fetch(source.default_window())
+    assert source.lookback_days == 15 and asked
