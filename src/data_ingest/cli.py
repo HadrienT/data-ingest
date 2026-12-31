@@ -9,6 +9,7 @@
     ingest status                     what is stored, per source
     ingest parquet-copy copy          fill the Parquet files of the option history from Postgres
     ingest capture                    record Bitstamp order books until stopped
+    ingest paper-maker                run the paper market maker on the recorded book until stopped
     ingest capture-verify FILE        replay a recorded day against the exchange's snapshots
 """
 
@@ -199,6 +200,19 @@ def cmd_capture_verify(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_paper_maker(args: argparse.Namespace) -> int:
+    import threading
+
+    from .paper_maker.service import run
+
+    stop = threading.Event()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: stop.set())
+    run(Path(args.dir), args.pair, Database(dsn()), args.port, stop)
+    logger.info("Paper market maker stopped")
+    return 0
+
+
 def cmd_deribit_record(args: argparse.Namespace) -> int:
     from .deribit.service import run
 
@@ -263,6 +277,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="write the time without data into the sidecar of a day that is over and has none "
                             "(recorded before it was counted)")
     check.set_defaults(func=cmd_capture_verify)
+
+    maker = sub.add_parser("paper-maker", help="run the paper market maker on the recorded order book until stopped")
+    maker.add_argument("--pair", default="btcusd", help="a pair the capture records (default: btcusd)")
+    maker.add_argument("--dir", default=str(CAPTURE_DIR), help="where the day files are (default: CAPTURE_DIR)")
+    maker.add_argument("--port", type=int, default=0, help="port of the health page (default: 0, no page)")
+    maker.set_defaults(func=cmd_paper_maker)
 
     deribit = sub.add_parser("deribit-record", help="record Deribit's bitcoin option boards and trades until stopped")
     deribit.add_argument("--dir", default=str(DERIBIT_DIR), help="where the files go (default: DERIBIT_DIR)")

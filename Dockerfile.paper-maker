@@ -1,0 +1,20 @@
+# The paper market maker (docs/paper-maker.md): data_ingest and, unlike its other
+# images, quant-microstructure, whose market maker it runs. Built from source at
+# one commit, whose sha is written in every row. After a change of the pin the
+# day in progress is replayed with the new version; the days before keep theirs.
+# CI installs the library at this same commit for the tests.
+FROM python:3.11-slim-bookworm AS microstructure
+ARG QUANT_MICROSTRUCTURE_COMMIT=515723a3506b13fa2b05afd299ae191de36711a3
+RUN apt-get update && apt-get install -y --no-install-recommends g++ git \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels \
+    "git+https://github.com/HadrienT/quant-microstructure@${QUANT_MICROSTRUCTURE_COMMIT}"
+
+FROM python:3.11-slim-bookworm
+WORKDIR /app
+COPY --from=microstructure /wheels /wheels
+COPY pyproject.toml README.md LICENSE ./
+COPY src/ ./src/
+RUN pip install --no-cache-dir . /wheels/*.whl
+ENTRYPOINT ["ingest"]
+CMD ["paper-maker", "--port", "8080"]

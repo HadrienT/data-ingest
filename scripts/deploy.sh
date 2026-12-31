@@ -37,6 +37,7 @@ STORE=(postgres airflow-postgres)
 AIRFLOW=(airflow-apiserver airflow-scheduler airflow-dag-processor airflow-triggerer)
 CAPTURE=(capture)
 DERIBIT=(deribit)
+MAKER=(paper-maker)
 
 fail() {
   echo "✗ $*" >&2
@@ -130,6 +131,12 @@ fi
 # ── Build and restart ────────────────────────────────────────────────────────
 echo "→ deploying $COMMIT_SHA"
 docker compose build
+# Behind a profile: named, it is built and started; otherwise neither.
+if [[ "$(env_value PAPER_MAKER)" == "1" ]]; then
+  docker compose build "${MAKER[@]}"
+else
+  MAKER=()
+fi
 docker compose up -d "${STORE[@]}" airflow-init "${AIRFLOW[@]}" "${CAPTURE[@]}" "${DERIBIT[@]}"
 
 # ── Health gate ──────────────────────────────────────────────────────────────
@@ -189,6 +196,16 @@ id="$(docker compose ps -q "${DERIBIT[@]}")"
 [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == "true" ]] ||
   fail "the Deribit recorder is not running: docker compose logs --tail 30 deribit"
 echo "→ Deribit recorder running, writing to $deribit_dir"
+
+if [[ ${#MAKER[@]} -gt 0 ]]; then
+  # Started after the rest and without its database again: whatever happens to it
+  # is said, and does not undo the deploy of the recorders.
+  if docker compose up -d --no-deps "${MAKER[@]}"; then
+    echo "→ paper market maker started (docker compose logs paper-maker)"
+  else
+    echo "⚠ the paper market maker did not start: docker compose logs --tail 30 paper-maker"
+  fi
+fi
 
 docker image prune -f >/dev/null
 # What runs now, for scripts/auto-deploy.sh: HEAD alone does not say it.

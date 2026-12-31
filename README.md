@@ -122,6 +122,10 @@ stream is checked as it is recorded, and `ingest capture-verify` replays a day
 and compares it with the exchange's own snapshots. Format, quality checks and
 retention are in [`docs/order-book-capture.md`](docs/order-book-capture.md).
 
+`ingest paper-maker` is optional: it runs the market maker of
+`quant-microstructure` on those files as they are written, on paper, and stores
+its account every minute ([`docs/paper-maker.md`](docs/paper-maker.md)).
+
 ## Deribit recorder
 
 A second service, `ingest deribit-record`, records Deribit's bitcoin options
