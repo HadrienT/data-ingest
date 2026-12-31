@@ -191,4 +191,11 @@ and bounds are compared, not just row counts.
 
 ## License
 
-[MIT](LICENSE)
+The author's own code is under the [MIT licence](LICENSE). The licence covers that code only, and the author
+claims no right over anything else found here:
+
+- **Data**: the market data this code collects, the lists of index members and companies in this repository, and the
+  figures computed from them are not under the MIT licence. They belong to their providers or owners, whose terms apply.
+- **Papers, books and regulatory texts** cited, quoted or indexed belong to their authors and publishers.
+- **Names and trademarks** belong to their owners.
+- **Third-party software** keeps its own licence.
