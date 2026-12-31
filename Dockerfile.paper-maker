@@ -4,7 +4,7 @@
 # day in progress is replayed with the new version; the days before keep theirs.
 # CI installs the library at this same commit for the tests.
 FROM python:3.11-slim-bookworm AS microstructure
-ARG QUANT_MICROSTRUCTURE_COMMIT=__PIN__
+ARG QUANT_MICROSTRUCTURE_COMMIT=515723a3506b13fa2b05afd299ae191de36711a3
 RUN apt-get update && apt-get install -y --no-install-recommends g++ git \
     && rm -rf /var/lib/apt/lists/*
 RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels \
