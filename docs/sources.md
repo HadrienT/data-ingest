@@ -103,6 +103,20 @@ repository**: it is built on the server, in `REFERENCE_DIR`
 for internal use like the rest. The SIC codes are the SEC's, in the public domain. French's
 industry definitions are downloaded by the refresh script and not committed.
 
+**The recorded BTC/USD book (Bitstamp).** Decided by the maintainer on 2026-12-31
+(#167), for a public page of quant-modeling:
+
+| What | Public? |
+|---|---|
+| (a) Results computed from it: the account of the paper market maker, markouts, fitted curves and daily measures | Yes |
+| (b) One-minute bars (`microstructure.bars_1m`), and any price of the market | No, for now |
+| (c) The live book | No, for now |
+
+The API page (read on 2026-12-31, § "Commercial Use of Bitstamp's Exchange Data")
+covers commercial use, under an agreement to sign. The terms of use and legal pages
+could not be read by a program: (b) and (c) wait until they are read. The recorded
+files stay on the server.
+
 Some upstreams may not be read by a program at all. OCC's website terms
 forbid "any automated system, including robots, spiders, or offline readers"
 (Terms and Conditions, clause (p)), so its Information Memos, which announce
