@@ -131,3 +131,9 @@ def test_the_check_of_the_files_runs_after_a_load_that_publishes_its_asset(dags)
     _, built, Asset = dags
     after = built["option_files_check"].kwargs["schedule"]
     assert after == built["ingest_options_chain_thetadata"].task["outlets"] == [Asset("data-ingest/options-chain-thetadata")]
+
+
+def test_every_dag_tells_when_it_fails(dags):
+    _, built, _ = dags
+    assert built
+    assert all(callable(dag.kwargs["default_args"]["on_failure_callback"]) for dag in built.values())

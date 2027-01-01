@@ -39,6 +39,22 @@ repository that is not a source: after each ThetaData load, it checks the
 Parquet files of the option history against their registries and the tables
 ([`option-parquet.md`](option-parquet.md)).
 
+### Alerts
+
+When a source's run fails after its last retry, `core/alerts.py` sends one message
+to the ntfy topic `NTFY_URL` of `.env` (#174), the one where quant-platform's alerts
+go. Empty, nothing is sent and a failure only shows as a red run in Airflow.
+
+- One message per series of failures: none while the run before failed too. A run
+  started by another source's (`options-chain-iv`) or by hand without a date is
+  always told.
+- It names the DAG and the run, not the error: ntfy.sh is outside the server.
+- A scheduler that is stopped sends nothing, nor does a message that could not be
+  sent come again (Airflow's task log says so).
+
+The variable is read by the Airflow containers, so after a change:
+`scripts/deploy.sh`.
+
 ### Jobs for other projects
 
 Two DAGs schedule work that belongs to other repositories and import nothing from
@@ -85,7 +101,8 @@ terminal runs as the compose service `theta-terminal`:
   behaviour. Two checks see it: the container's healthcheck asks the terminal by
   its network address, as Airflow does (`docker compose ps theta-terminal` says
   `unhealthy`), and `scripts/deploy.sh` says whether Airflow reaches it, without
-  failing the deploy. Neither sends an alert (#174).
+  failing the deploy. Neither sends an alert; the collection that then fails does
+  ("Alerts" above).
 - **The version is not pinned.** ThetaData's way to avoid the updates is to run
   the jar of one version, from the `lib` directory beside `ThetaTerminalv3.jar`
   ([Getting Started](https://thetadata.net/docs/Articles/Getting-Started/Getting-Started.html),

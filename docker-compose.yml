@@ -64,6 +64,8 @@ x-airflow-common:
     PARQUET_MIN_FREE_GB: ${PARQUET_MIN_FREE_GB:-}
     # The Theta Terminal on this stack's network (theta-terminal below).
     THETADATA_URL: ${THETADATA_URL:-http://theta-terminal:25503}
+    # Where a source that starts to fail is told (docs/operations.md). Empty: nowhere.
+    NTFY_URL: ${NTFY_URL:-}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - ./airflow/logs:/opt/airflow/logs
