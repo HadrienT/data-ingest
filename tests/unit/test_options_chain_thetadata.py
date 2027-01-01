@@ -12,7 +12,7 @@ from data_ingest.sources import options_chain_thetadata as theta
 from data_ingest.sources.options_chain_thetadata import MissingSessions, OptionsChainThetaData, nyse_sessions
 from synthetic_history import THETA_HEADER, theta_line
 
-TICKERS = ["^SPX", "^XSP", "SPY", "QQQ", "IWM"]
+TICKERS = ["^SPX", "^XSP", "SPY", "QQQ", "IWM", "MSFT"]
 
 
 class _Response:
@@ -91,12 +91,12 @@ def test_a_run_that_stopped_between_two_tickers_leaves_the_others_due(monkeypatc
 def test_writes_one_frame_per_ticker_and_session():
     terminal = _Terminal()
     frames = _run(_Source(terminal, stored=date(2026, 12, 11)))
-    assert [f["ticker"].iloc[0] for f, _ in frames] == ["^SPX", "^XSP", "SPY", "QQQ", "IWM"]
+    assert [f["ticker"].iloc[0] for f, _ in frames] == TICKERS
     spx, origin = frames[0]
     assert sorted(spx["root"].unique()) == ["SPX", "SPXW"] and set(spx["date"]) == {date(2026, 12, 14)}
     assert set(spx["source"]) == {"thetadata"} and len(spx) == 4
     assert origin == "v1:api:SPXW/2026-12-14+SPX/2026-12-14"
-    assert len(terminal.calls) == 6
+    assert len(terminal.calls) == len(theta.ROOTS)
 
 
 def test_a_missing_session_fails_the_run_after_the_others_are_written():
@@ -106,7 +106,7 @@ def test_a_missing_session_fails_the_run_after_the_others_are_written():
     with pytest.raises(MissingSessions, match=r"2026-12-14 \^SPX \(SPX\)"):
         for frame in source.frames(None, Window()):
             written.append(frame["ticker"].iloc[0])
-    assert written == ["^XSP", "SPY", "QQQ", "IWM"]
+    assert written == TICKERS[1:]
 
 
 def test_transient_errors_are_retried(monkeypatch):
@@ -114,7 +114,7 @@ def test_transient_errors_are_retried(monkeypatch):
     terminal = _Terminal(script={("SPY", "20261214"): [
         (478, "Invalid session ID"), requests.ConnectionError("refused")]})
     frames = _run(_Source(terminal, stored=date(2026, 12, 11)))
-    assert len(frames) == 5
+    assert len(frames) == len(TICKERS)
     assert terminal.calls.count(("SPY", "20261214")) == 3
 
 

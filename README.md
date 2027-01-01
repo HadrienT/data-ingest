@@ -26,7 +26,7 @@ one source among 51.
 |---|---|---|
 | US equities | Daily prices, raw prices with dividends and splits kept apart, S&P 500 membership since 1996, why members stopped trading, and their sector at the time | Yahoo Finance, SEC EDGAR, Wikipedia |
 | International equities | CAC 40, DAX, FTSE 100 and Nikkei 225: constituents and indices since 2000 | Yahoo Finance |
-| Options | Daily chain snapshots on liquid names and SPX/XSP, dividend yields; implied vols, forwards and discounts computed from them; end-of-day chain history of SPX, XSP, SPY, QQQ and IWM since 2008, and ThetaData's end-of-day chains of them every session | Yahoo Finance, ThetaData, OptionsDX, a GitHub mirror of `options-dataset-hist` |
+| Options | Daily chain snapshots on liquid names and SPX/XSP, dividend yields; implied vols, forwards and discounts computed from them; end-of-day chain history of SPX, XSP, SPY, QQQ and IWM since 2008, and ThetaData's end-of-day chains of them and of MSFT every session | Yahoo Finance, ThetaData, OptionsDX, a GitHub mirror of `options-dataset-hist` |
 | Rates and macro | Treasury curve, SOFR, VIX, credit spreads by rating; EUR, GBP, CHF and JPY rates and government curves | FRED, ECB, Bank of England, SNB, Bank of Japan, Japan MoF |
 | US Treasuries | Daily prices of every bill, note, bond, TIPS and floating-rate note since 2008, and the terms and results of their auctions since 1979 (run by hand) | TreasuryDirect |
 | Traded derivatives | Swaptions, par swap curves, FX options | DTCC public dissemination |
