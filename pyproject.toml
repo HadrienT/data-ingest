@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Extensible data ingestion into a local Postgres"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "pandas",
     "psycopg[binary]",
