@@ -39,6 +39,22 @@ repository that is not a source: after each ThetaData load, it checks the
 Parquet files of the option history against their registries and the tables
 ([`option-parquet.md`](option-parquet.md)).
 
+### Alerts
+
+When a source's run fails after its last retry, `core/alerts.py` sends one message
+to the ntfy topic `NTFY_URL` of `.env` (#174), the one where quant-platform's alerts
+go. Empty, nothing is sent and a failure only shows as a red run in Airflow.
+
+- One message per series of failures: none while the run before failed too. A run
+  started by another source's (`options-chain-iv`) or by hand without a date is
+  always told.
+- It names the DAG and the run, not the error: ntfy.sh is outside the server.
+- A scheduler that is stopped sends nothing, nor does a message that could not be
+  sent come again (Airflow's task log says so).
+
+The variable is read by the Airflow containers, so after a change:
+`scripts/deploy.sh`.
+
 ### Jobs for other projects
 
 Two DAGs schedule work that belongs to other repositories and import nothing from
@@ -62,11 +78,16 @@ Two DAGs schedule work that belongs to other repositories and import nothing fro
 (a Java program), for the end-of-day chains of the last sessions (#62). The
 terminal runs as the compose service `theta-terminal`:
 
-- **Not reachable from the network.** The terminal listens on every
-  interface whatever its `config.toml` says (#50), so the service publishes
-  no port: only this stack's containers reach it, at
-  `http://theta-terminal:25503` (`THETADATA_URL` in the Airflow and `ingest`
-  services). Nothing listens on the host's 25503 or 25520.
+- **`host = "0.0.0.0"` in `config.toml`.** It is the address the terminal
+  listens on inside its container. With `127.0.0.1`, as
+  ours said until 2027-01-01, every other container is refused, Airflow
+  included. Version `20261117` ignored the setting (#50); `20261223` follows
+  it, and two collections failed before anyone saw it (#173). After a change,
+  `docker compose --profile thetadata restart theta-terminal`.
+- **Not reachable from the network.** The service publishes no port: only this
+  stack's containers reach it, at `http://theta-terminal:25503`
+  (`THETADATA_URL` in the Airflow and `ingest` services). Nothing listens on
+  the host's 25503 or 25520.
 - **Its files stay on the host.** `THETA_TERMINAL_DIR` (default
   `~/ThetaTerminal`: `ThetaTerminalv3.jar`, `config.toml` and `creds.txt`,
   the account's login) is mounted into a stock Java image
@@ -76,6 +97,21 @@ terminal runs as the compose service `theta-terminal`:
   account log each other out (HTTP 478). The service is behind the compose
   profile `thetadata`, so a deploy never starts it: it is started once by
   hand, and `restart: unless-stopped` keeps it up across reboots.
+- **It updates itself at each start**, so a reboot of the server can change its
+  behaviour. Two checks see it: the container's healthcheck asks the terminal by
+  its network address, as Airflow does (`docker compose ps theta-terminal` says
+  `unhealthy`), and `scripts/deploy.sh` says whether Airflow reaches it, without
+  failing the deploy. Neither sends an alert; the collection that then fails does
+  ("Alerts" above).
+- **The version is not pinned.** ThetaData's way to avoid the updates is to run
+  the jar of one version, from the `lib` directory beside `ThetaTerminalv3.jar`
+  ([Getting Started](https://thetadata.net/docs/Articles/Getting-Started/Getting-Started.html),
+  read on 2027-01-01), instead of the launcher. Not done, and not tried here: how
+  long ThetaData's servers accept an old version is not documented, and the
+  launcher's fallback to the previous version would be lost.
+
+A change of the service in `docker-compose.yml` reaches the running terminal only
+when it is started again with the first command below: a deploy leaves it alone.
 
 ```bash
 docker compose --profile thetadata up -d theta-terminal    # start (once)

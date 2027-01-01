@@ -43,6 +43,7 @@ import pendulum
 from airflow.sdk import DAG, Asset, Param, task
 
 from data_ingest.config import dsn
+from data_ingest.core.alerts import run_failed
 from data_ingest.core.database import Database
 from data_ingest.core.runner import routine_window, run_source
 from data_ingest.core.source import Window
@@ -53,6 +54,7 @@ logger = logging.getLogger("data_ingest")
 DEFAULT_ARGS = {
     "retries": 3,
     "retry_delay": timedelta(minutes=2),
+    "on_failure_callback": run_failed,
 }
 
 RUN_TIMEOUT = timedelta(minutes=30)

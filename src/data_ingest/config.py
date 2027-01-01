@@ -11,6 +11,10 @@ PGDATABASE = os.getenv("PGDATABASE", "dataingest")
 PGUSER = os.getenv("PGUSER", "dataingest")
 PGPASSWORD = os.getenv("PGPASSWORD", "")
 
+#: The ntfy topic told of a source that starts to fail (core/alerts.py), address
+#: included. Empty: nobody is told. Whoever knows it can read the topic.
+NTFY_URL = os.getenv("NTFY_URL", "")
+
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 

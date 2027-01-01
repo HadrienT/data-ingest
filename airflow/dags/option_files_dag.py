@@ -16,6 +16,7 @@ import pendulum
 from airflow.sdk import DAG, Asset, task
 
 from data_ingest.config import dsn
+from data_ingest.core.alerts import run_failed
 from data_ingest.options import option_store, parquet_copy
 
 #: A weekend, a holiday and a failed run apart.
@@ -28,7 +29,12 @@ with DAG(
     start_date=pendulum.datetime(2025, 1, 1, tz="America/New_York"),
     catchup=False,
     max_active_runs=1,
-    default_args={"retries": 1, "retry_delay": timedelta(minutes=10), "execution_timeout": timedelta(hours=2)},
+    default_args={
+        "retries": 1,
+        "retry_delay": timedelta(minutes=10),
+        "execution_timeout": timedelta(hours=2),
+        "on_failure_callback": run_failed,
+    },
     tags=["data-ingest", "options"],
 ) as dag:
 

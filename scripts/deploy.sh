@@ -207,6 +207,21 @@ if [[ ${#MAKER[@]} -gt 0 ]]; then
   fi
 fi
 
+# ThetaData's terminal, where it was started (docs/operations.md). It updates
+# itself at each start, so it can begin to refuse Airflow with no commit of this
+# repository (#173): said, and no reason to undo the deploy.
+id="$(docker compose --profile thetadata ps -q theta-terminal || true)"
+if [[ -n "$id" ]]; then
+  # Any HTTP answer will do. The variable is the one of Airflow's container.
+  # shellcheck disable=SC2016
+  if docker compose exec -T airflow-scheduler \
+    sh -c 'curl -s -o /dev/null --max-time 10 "$THETADATA_URL/"'; then
+    echo "→ Airflow reaches the Theta Terminal"
+  else
+    echo "⚠ Airflow does not reach the Theta Terminal, so no option chain is collected: docs/operations.md, \"ThetaData\""
+  fi
+fi
+
 docker image prune -f >/dev/null
 # What runs now, for scripts/auto-deploy.sh: HEAD alone does not say it.
 git rev-parse HEAD >"$(git rev-parse --absolute-git-dir)/deployed-commit"
