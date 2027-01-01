@@ -170,6 +170,30 @@ def test_a_change_of_the_european_method_recomputes_the_index_alone(db, clean, m
         assert source.days_to_compute(conn, window) == [("optionsdx", DAY, hiv.SCOPE["optionsdx"])]
 
 
+def test_a_ticker_added_to_the_scope_is_computed_alone_on_the_same_curve(db, clean, monkeypatch):
+    """A stock whose history is loaded after the index's leaves the index's rows
+    as they are, and gets the numbers a run of the whole day gives it."""
+    monkeypatch.setattr(iv, "_closes", lambda *_: {"^GSPC": SPOT})
+    monkeypatch.setattr(hiv, "raw_closes", lambda *_: {"SPY": SPY_SPOT})
+    both = _spx_and_spy()
+    source, window = _HistoryIV(), Window(start=DAY, end=DAY)
+    spx, spy = ("thetadata", "^SPX", DAY), ("thetadata", "SPY", DAY)
+    _store_history(db, "thetadata", chain=both)
+    run_source(db, source, window)
+    whole = _loads(db)
+    with db.connect() as conn:
+        for table in ("chain_history_iv", hiv.EXPIRIES_TABLE, hiv.LOADS_TABLE):
+            conn.execute(f"""DELETE FROM "{SCHEMA}".{table} WHERE ticker = 'SPY'""")
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == [("thetadata", DAY, ("SPY",))]
+    run_source(db, source, window)
+    alone = _loads(db)
+    assert alone[spx] == whole[spx]
+    assert alone[spy][1:4] == whole[spy][1:4]  # rows, checksum, version
+    with db.connect() as conn:
+        assert source.days_to_compute(conn, window) == []
+
+
 def test_the_day_count_of_the_curve_recomputes_the_index_and_the_etfs(db, clean, monkeypatch):
     """#111: the ETFs read the index's curve. A day of versions 7 (index) and 6
     (ETFs), those before the change, is due for both, and no row keeps an old

@@ -1198,7 +1198,7 @@ whole (snapshot mode).
 
 | Source value | Loaded by | Tickers | Period | Quote time |
 |---|---|---|---|---|
-| `thetadata` | `chain-history-thetadata` (backfill files of #50), then `options-chain-thetadata` every session (#62) | ^SPX (SPX, SPXW), ^XSP, SPY, QQQ, IWM | from 2023-06-01 | 17:15 New York report: last NBBO by then |
+| `thetadata` | `chain-history-thetadata` (backfill files of #50), then `options-chain-thetadata` every session (#62) | ^SPX (SPX, SPXW), ^XSP, SPY, QQQ, IWM; MSFT (daily source only) | from 2023-06-01 | 17:15 New York report: last NBBO by then |
 | `optionsdx` | `chain-history-optionsdx` | ^SPX, SPY, QQQ (`OPTIONSDX_UNDERLYINGS`) | 2010 (QQQ 2012) to 2023 | 16:00 New York |
 | `github-mirror` | `chain-history-github-mirror` | SPY, QQQ, IWM | 2008 (QQQ 2011) to 2025-12 | the close, said by its README; not stored |
 
@@ -1269,7 +1269,7 @@ and `chain_history_iv_loads`. They have the columns of their `chain_iv`
 counterparts, plus `source` at the head of every key, so each `(source,
 date)` is its own computation. The load row's `input_loaded_at` is the
 `chain_history_loads.loaded_at` it read, and `curve_input_source` the source
-whose ^SPX chain gave the curve. Scope: ^SPX, SPY, QQQ and IWM wherever a
+whose ^SPX chain gave the curve. Scope: ^SPX, SPY, QQQ, IWM and MSFT wherever a
 source has them (`SCOPE`). Differences from the snapshot:
 
 - the curve comes from the chain's own ^SPX; the GitHub mirror, which has no

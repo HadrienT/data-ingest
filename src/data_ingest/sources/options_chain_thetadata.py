@@ -1,4 +1,4 @@
-"""Daily end-of-day option chains of SPX, SPXW, XSP, SPY, QQQ and IWM from
+"""Daily end-of-day option chains of SPX, SPXW, XSP, SPY, QQQ, IWM and MSFT from
 ThetaData, into `options.chain_history` (source `thetadata`), next to
 Yahoo's `options.chain_snapshot` (#62).
 
@@ -27,6 +27,9 @@ command line, not from the DAG). One request per root and session, one
 every 3.2 s (the free account allows 20 a minute, one at a time); the rows
 are parsed by the backfill loader's parser and written one (ticker, session)
 at a time, the SPX and SPXW roots of a session together (both are ^SPX).
+A root added to `ROOTS` gets its history with `ingest run
+options-chain-thetadata --since 2023-06-01`: only the (session, ticker) not
+stored are asked for, some 900 requests, so about 50 minutes a root.
 The load registry, `options.chain_history_loads`, gets the origin
 `api:<root>/<day>`.
 
@@ -68,7 +71,7 @@ from ._chain_history import LOADS_TABLE, ChainHistoryLoader, Unit, finish, nyse_
 logger = logging.getLogger("data_ingest.options_chain_thetadata")
 
 #: The roots asked for, grouped by the ticker they are stored under.
-ROOTS = ("SPXW", "SPX", "XSP", "SPY", "QQQ", "IWM")
+ROOTS = ("SPXW", "SPX", "XSP", "SPY", "QQQ", "IWM", "MSFT")
 #: The first session the free account serves.
 FIRST = date(2023, 6, 1)
 PACE_SECONDS = 3.2
@@ -92,7 +95,7 @@ class MissingSessions(RuntimeError):
 
 class OptionsChainThetaData(ChainHistoryLoader):
     name = "options-chain-thetadata"
-    description = "Daily end-of-day option chains of SPX/SPXW/XSP/SPY/QQQ/IWM from the Theta Terminal"
+    description = "Daily end-of-day option chains of SPX/SPXW/XSP/SPY/QQQ/IWM/MSFT from the Theta Terminal"
     history_source = "thetadata"
     # The morning after the session: the free account serves a session's
     # report the next day (docs/operations.md, "ThetaData").

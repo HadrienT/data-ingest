@@ -7,8 +7,8 @@ the option-strategy backtests (quant-backtest B18, lots 3 and 4). One method
 across sources: a vendor's own implied vols are not stored (docs/sources.md,
 "The option chain history").
 
-Scope (`SCOPE`, #51): ^SPX (roots SPX and SPXW), SPY, QQQ and IWM, wherever a
-source has them: **OptionsDX** (2010-2023, 16:00 New York), **ThetaData**
+Scope (`SCOPE`, #51): ^SPX (roots SPX and SPXW), SPY, QQQ and IWM, and the
+stock MSFT (ThetaData only, for covered calls), wherever a source has them: **OptionsDX** (2010-2023, 16:00 New York), **ThetaData**
 (from 2023-06, the 17:15 report) and the **GitHub mirror** (ETFs only,
 2008-2025). The mirror has no index options: its curve is the same session's
 ^SPX chain of ThetaData, else OptionsDX (`CURVE_SOURCES`), recorded in
@@ -100,7 +100,7 @@ logger = logging.getLogger("data_ingest.options_chain_history_iv")
 #: every ticker each source has but ^XSP.
 SCOPE: Dict[str, Tuple[str, ...]] = {
     "optionsdx": ("^SPX", "SPY", "QQQ"),
-    "thetadata": ("^SPX", "SPY", "QQQ", "IWM"),
+    "thetadata": ("^SPX", "SPY", "QQQ", "IWM", "MSFT"),
     "github-mirror": ("SPY", "QQQ", "IWM"),
 }
 #: Where a source without index options takes the day's discount curve: the
@@ -324,10 +324,13 @@ class OptionsChainHistoryIV(Source):
         [start, end] with a ticker not yet computed, reloaded since, or
         computed by another method version.
 
-        The tickers are the source's whole scope, whose ETFs take their curve
-        from the day's ^SPX chain, except when only the method of the
-        European chains changed: the chains, so the curve, are then the same
-        and ^SPX alone is recomputed."""
+        The tickers are the source's whole scope, whose ETFs and stocks take
+        their curve from the day's ^SPX chain, with two exceptions. When only
+        the method of the European chains changed, the chains, so the curve,
+        are the same and ^SPX alone is recomputed. When American tickers alone are
+        new (one added to the scope, or reloaded), they alone are computed:
+        ^SPX's chain is read for its curve (`load_inputs`) and its rows are
+        left as they are."""
         if not iv._table_exists(conn, f"{self.table.schema}.{INPUT_LOADS_TABLE}"):
             return []
         in_scope = " OR ".join("(h.source = %s AND h.ticker = ANY(%s))" for _ in SCOPE)
@@ -335,15 +338,16 @@ class OptionsChainHistoryIV(Source):
         inputs = self._qualified(INPUT_LOADS_TABLE)
         if window.full or not iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
             rows = conn.execute(
-                sql.SQL("SELECT h.source, h.date, FALSE FROM {} h WHERE (" + in_scope + ") "
+                sql.SQL("SELECT h.source, h.date, FALSE, NULL::text[] FROM {} h WHERE (" + in_scope + ") "
                         "AND (%s OR h.date BETWEEN %s AND %s) GROUP BY 1, 2 ORDER BY 2, 1").format(inputs),
                 [*scope_params, window.full, window.start or date.min, window.end or date.max],
             ).fetchall()
         else:
             rows = conn.execute(
                 sql.SQL(
-                    "SELECT source, date, bool_and(european AND NOT new) FROM ("
-                    "SELECT h.source, h.date, h.ticker = ANY(%s) AS european, "
+                    "SELECT source, date, bool_and(european AND NOT new), "
+                    "CASE WHEN bool_and(new AND NOT european) THEN array_agg(ticker) END FROM ("
+                    "SELECT h.source, h.date, h.ticker, h.ticker = ANY(%s) AS european, "
                     "i.ticker IS NULL OR i.input_loaded_at < h.loaded_at AS new, i.method_version "
                     "FROM {} h LEFT JOIN {} i ON i.source = h.source AND i.ticker = h.ticker AND i.date = h.date "
                     "WHERE (" + in_scope + ") AND h.date BETWEEN %s AND %s) t "
@@ -352,13 +356,17 @@ class OptionsChainHistoryIV(Source):
                 [list(iv.EUROPEAN_UNDERLYING), *scope_params, window.start or date.min, window.end or date.max,
                  iv.METHOD_VERSION, iv.AMERICAN_METHOD_VERSION],
             ).fetchall()
-        due = {(source, day): _european(source) if european_only else SCOPE[source]
-               for source, day, european_only in rows}
+        due = {(source, day): _european(source) if european_only
+               else tuple(t for t in SCOPE[source] if american is None or t in american)
+               for source, day, european_only, american in rows}
         if option_store.store() is option_store.Store.FILES and iv._table_exists(conn, f"{self.table.schema}.{LOADS_TABLE}"):
             # Elsewhere `parquet-copy copy` repairs them from the table.
             for source, ticker, day in option_store.ahead(conn, self.table.name, SCOPE, window.start or date.min,
                                                           window.end or date.max, self.table.schema):
-                european_only = ticker in iv.EUROPEAN_UNDERLYING and (source, day) not in due
+                held = due.get((source, day))
+                if held is not None and ticker in held:
+                    continue
+                european_only = ticker in iv.EUROPEAN_UNDERLYING and held is None
                 due[source, day] = _european(source) if european_only else SCOPE[source]
         return [(source, day, tickers) for (source, day), tickers in sorted(due.items(), key=lambda d: d[0][::-1])]
 
@@ -524,7 +532,8 @@ def load_inputs(conn: psycopg.Connection, source: str, day: date,
     inputs.fred = iv._fred(conn, session)
     if not present & set(iv.EUROPEAN_UNDERLYING):
         curve_input = None
-        for other in CURVE_SOURCES:
+        own = (source,) if "^SPX" in SCOPE[source] else ()
+        for other in dict.fromkeys((*own, *CURVE_SOURCES)):
             index = _history_chain(conn, schema, other, ["^SPX"], session)
             if not index.empty:
                 inputs.index_history, curve_input = index, other
