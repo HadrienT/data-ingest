@@ -35,3 +35,12 @@ def test_a_set_reference_dir_is_used(reload_config):
 def test_compose_tells_the_containers_where_the_reference_files_are_mounted():
     compose = (Path(__file__).parents[2] / "docker-compose.yml").read_text()
     assert compose.count(":/data/reference:ro") == compose.count("REFERENCE_DIR: /data/reference") == 2
+
+
+def test_the_terminals_healthcheck_asks_the_address_other_containers_use():
+    # On 127.0.0.1 it stayed green while Airflow was refused (#173).
+    compose = (Path(__file__).parents[2] / "docker-compose.yml").read_text()
+    terminal = compose.split("\n  theta-terminal:\n")[1].split("\n  # ---")[0]
+    check = next(line for line in terminal.splitlines() if "test:" in line)
+    assert "$$(hostname -i" in check
+    assert "127.0.0.1" not in check
